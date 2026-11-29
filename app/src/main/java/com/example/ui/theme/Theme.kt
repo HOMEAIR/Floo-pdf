@@ -1,0 +1,138 @@
+package com.example.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+enum class FolioThemeMode(val displayName: String, val isDark: Boolean, val previewBg: Color, val previewAccent: Color) {
+    PREMIUM_ORANGE_LIGHT("Premium Orange", false, OrangeLightBackground, FolioOrangePrimary),
+    SOFT_VANILLA_CREAM("Soft Vanilla", false, VanillaSurface, FolioTerracotta),
+    DARK_GREY("Dark Grey", true, DarkGreyBackground, FolioEmberOrange),
+    PURE_DARK("Pure Dark", true, PureDarkBackground, FolioAmberOrange),
+    MINIMAL_WHITE("Minimal White", false, MinimalWhiteBackground, FolioOrangePrimary)
+}
+
+private val PremiumOrangeLightScheme = lightColorScheme(
+    primary = FolioOrangePrimary,
+    onPrimary = Color.White,
+    primaryContainer = FolioOrangeLight,
+    onPrimaryContainer = FolioOrangeDark,
+    secondary = FolioOrangeDark,
+    onSecondary = Color.White,
+    secondaryContainer = OrangeLightSurfaceVariant,
+    onSecondaryContainer = OrangeLightOnBackground,
+    background = OrangeLightBackground,
+    onBackground = OrangeLightOnBackground,
+    surface = OrangeLightSurface,
+    onSurface = OrangeLightOnBackground,
+    surfaceVariant = OrangeLightSurfaceVariant,
+    onSurfaceVariant = OrangeLightOnSurfaceVariant,
+    outline = OrangeLightOutline
+)
+
+private val SoftVanillaCreamScheme = lightColorScheme(
+    primary = FolioTerracotta,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFF5E3D3),
+    onPrimaryContainer = Color(0xFF7C2D12),
+    secondary = Color(0xFF78350F),
+    onSecondary = Color.White,
+    secondaryContainer = VanillaSurfaceVariant,
+    onSecondaryContainer = VanillaOnBackground,
+    background = VanillaBackground,
+    onBackground = VanillaOnBackground,
+    surface = VanillaSurface,
+    onSurface = VanillaOnBackground,
+    surfaceVariant = VanillaSurfaceVariant,
+    onSurfaceVariant = VanillaOnSurfaceVariant,
+    outline = VanillaOutline
+)
+
+private val DarkGreyScheme = darkColorScheme(
+    primary = FolioEmberOrange,
+    onPrimary = Color(0xFF18181B),
+    primaryContainer = Color(0xFF431407),
+    onPrimaryContainer = Color(0xFFFFEDD5),
+    secondary = FolioAmberOrange,
+    onSecondary = Color(0xFF18181B),
+    secondaryContainer = DarkGreySurfaceVariant,
+    onSecondaryContainer = DarkGreyOnBackground,
+    background = DarkGreyBackground,
+    onBackground = DarkGreyOnBackground,
+    surface = DarkGreySurface,
+    onSurface = DarkGreyOnBackground,
+    surfaceVariant = DarkGreySurfaceVariant,
+    onSurfaceVariant = DarkGreyOnSurfaceVariant,
+    outline = DarkGreyOutline
+)
+
+private val PureDarkScheme = darkColorScheme(
+    primary = FolioAmberOrange,
+    onPrimary = Color.Black,
+    primaryContainer = Color(0xFF3B1306),
+    onPrimaryContainer = Color(0xFFFFEDD5),
+    secondary = FolioEmberOrange,
+    onSecondary = Color.Black,
+    secondaryContainer = PureDarkSurfaceVariant,
+    onSecondaryContainer = PureDarkOnBackground,
+    background = PureDarkBackground,
+    onBackground = PureDarkOnBackground,
+    surface = PureDarkSurface,
+    onSurface = PureDarkOnBackground,
+    surfaceVariant = PureDarkSurfaceVariant,
+    onSurfaceVariant = PureDarkOnSurfaceVariant,
+    outline = PureDarkOutline
+)
+
+private val MinimalWhiteScheme = lightColorScheme(
+    primary = FolioOrangePrimary,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFF7ED),
+    onPrimaryContainer = FolioOrangeDark,
+    secondary = Color(0xFF334155),
+    onSecondary = Color.White,
+    secondaryContainer = MinimalWhiteSurfaceVariant,
+    onSecondaryContainer = MinimalWhiteOnBackground,
+    background = MinimalWhiteBackground,
+    onBackground = MinimalWhiteOnBackground,
+    surface = MinimalWhiteSurface,
+    onSurface = MinimalWhiteOnBackground,
+    surfaceVariant = MinimalWhiteSurfaceVariant,
+    onSurfaceVariant = MinimalWhiteOnSurfaceVariant,
+    outline = MinimalWhiteOutline
+)
+
+fun getColorSchemeForMode(mode: FolioThemeMode): ColorScheme {
+    return when (mode) {
+        FolioThemeMode.PREMIUM_ORANGE_LIGHT -> PremiumOrangeLightScheme
+        FolioThemeMode.SOFT_VANILLA_CREAM -> SoftVanillaCreamScheme
+        FolioThemeMode.DARK_GREY -> DarkGreyScheme
+        FolioThemeMode.PURE_DARK -> PureDarkScheme
+        FolioThemeMode.MINIMAL_WHITE -> MinimalWhiteScheme
+    }
+}
+
+@Composable
+fun FolioTheme(
+    themeMode: FolioThemeMode = FolioThemeMode.PREMIUM_ORANGE_LIGHT,
+    followSystemDark: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val systemDark = isSystemInDarkTheme()
+    val effectiveMode = if (followSystemDark) {
+        if (systemDark) FolioThemeMode.DARK_GREY else FolioThemeMode.PREMIUM_ORANGE_LIGHT
+    } else {
+        themeMode
+    }
+    val colorScheme = getColorSchemeForMode(effectiveMode)
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = Typography,
+        content = content
+    )
+}

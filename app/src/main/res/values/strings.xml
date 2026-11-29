@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Folio PDF</string>
+    <string name="nav_recent">Recent</string>
+    <string name="nav_all_pdfs">All PDFs</string>
+    <string name="nav_starred">Starred</string>
+    <string name="nav_folders">Folders</string>
+    <string name="nav_history">History</string>
+    <string name="action_search">Search</string>
+    <string name="action_open_pdf">Open PDF</string>
+    <string name="action_create_notebook">New Notebook</string>
+    <string name="action_image_to_pdf">Image to PDF</string>
+    <string name="action_doc_to_pdf">Doc to PDF</string>
+    <string name="action_pdf_tools">PDF Studio</string>
+    <string name="action_theme">Theme</string>
+    <string name="action_grid_view">Grid View</string>
+    <string name="action_list_view">List View</string>
+</resources>
