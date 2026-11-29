@@ -17,7 +17,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -301,6 +303,8 @@ fun ReaderEditorScreen(
     var isEditorDockExpanded by remember { mutableStateOf(document?.category == DocumentCategory.NOTEBOOK.name) }
     var showStrokeSliders by remember { mutableStateOf(false) }
     var showNotepadProSheet by remember { mutableStateOf(false) }
+    // Landscape-only side preference: default = Nav Rail on Left, Pen/Pencil/Color Editor Rail on Right (1-tap swappable!)
+    var landscapeEditorOnRight by remember { mutableStateOf(true) }
 
     val effectiveShowChrome = showChromeBars && !isFullScreenLocked
 
@@ -758,6 +762,8 @@ fun ReaderEditorScreen(
             settings.defaultReadingLayout == ReadingLayoutMode.SINGLE_VERTICAL
 
         // ==================== MAIN READING & EDITING STAGE ====================
+        val navRailPad = if (isLandscape && effectiveShowChrome) 60.dp else 0.dp
+        val editorRailPad = if (isLandscape && effectiveShowChrome && isEditorDockExpanded) 114.dp else 0.dp
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -765,16 +771,12 @@ fun ReaderEditorScreen(
                     if (effectiveShowChrome) WindowInsets.safeDrawing else WindowInsets.displayCutout
                 )
                 .padding(
-                    top = when {
-                        !effectiveShowChrome -> 0.dp
-                        isLandscape -> 46.dp
-                        else -> 60.dp
-                    },
-                    bottom = when {
-                        !effectiveShowChrome -> 0.dp
-                        isLandscape -> if (isEditorDockExpanded) 118.dp else 44.dp
-                        else -> if (isEditorDockExpanded) 158.dp else 58.dp
-                    }
+                    start = if (isLandscape) (if (landscapeEditorOnRight) navRailPad else editorRailPad) else 0.dp,
+                    end = if (isLandscape) (if (landscapeEditorOnRight) editorRailPad else navRailPad) else 0.dp,
+                    top = if (!isLandscape && effectiveShowChrome) 60.dp else 0.dp,
+                    bottom = if (!isLandscape && effectiveShowChrome) {
+                        if (isEditorDockExpanded) 158.dp else 58.dp
+                    } else 0.dp
                 )
         ) {
             when {
@@ -1194,9 +1196,131 @@ fun ReaderEditorScreen(
             )
         }
 
-        // ==================== FLOATING TOP READER BAR ====================
+        // ==================== LANDSCAPE-ONLY SIDE RAILS (NO TOP/BOTTOM BARS!) ====================
+        // 1. Reader Navigation, Edit Toggle, Zoom, Bookmark, Search, TOC, Settings & Save Rail (Left or Right)
         AnimatedVisibility(
-            visible = effectiveShowChrome,
+            visible = isLandscape && effectiveShowChrome,
+            enter = fadeIn(tween(180)) + slideInHorizontally(FolioMotion.silkySpring()) {
+                if (landscapeEditorOnRight) -it else it
+            },
+            exit = fadeOut(tween(150)) + slideOutHorizontally(tween(190)) {
+                if (landscapeEditorOnRight) -it else it
+            },
+            modifier = Modifier.align(if (landscapeEditorOnRight) Alignment.CenterStart else Alignment.CenterEnd)
+        ) {
+            LandscapeReaderNavRail(
+                onRightSide = !landscapeEditorOnRight,
+                currentPageIndex = currentPageIndex,
+                totalPages = totalPages,
+                zoomScale = zoomScale,
+                activeTool = activeTool,
+                isEditorDockExpanded = isEditorDockExpanded,
+                isBookmarked = isCurrentPageBookmarked,
+                landscapeTwoPageSpread = settings.landscapeTwoPageSpread,
+                hasAnnotations = annotations.isNotEmpty(),
+                onBack = { requestExitReader() },
+                onToggleEditorDock = {
+                    isEditorDockExpanded = !isEditorDockExpanded
+                    if (!isEditorDockExpanded) {
+                        viewModel.setActiveTool(AnnotationToolType.NONE)
+                    } else if (activeTool == AnnotationToolType.NONE) {
+                        viewModel.setActiveTool(AnnotationToolType.PEN)
+                    }
+                },
+                onGoToPage = { showGoToPageDialog = true },
+                onToggleSpreadOrExitEdit = {
+                    if (activeTool != AnnotationToolType.NONE) {
+                        viewModel.setActiveTool(AnnotationToolType.NONE)
+                    } else {
+                        viewModel.updateLandscapeTwoPageSpread(!settings.landscapeTwoPageSpread)
+                    }
+                },
+                onZoomIn = { zoomScale = (zoomScale + 0.5f).coerceAtMost(5.0f) },
+                onZoomResetToggle = {
+                    zoomScale = if (zoomScale > 1.15f) 1f else 2.2f
+                    panOffset = Offset.Zero
+                },
+                onZoomOut = {
+                    val nextZ = (zoomScale - 0.35f).coerceAtLeast(1f)
+                    zoomScale = nextZ
+                    if (nextZ <= 1.02f) panOffset = Offset.Zero
+                },
+                onToggleBookmark = { viewModel.toggleBookmarkOnCurrentPage() },
+                onSearch = { showInPdfSearchSheet = true },
+                onToc = { showTocBookmarksSheet = true },
+                onDisplaySettings = { showReadingDisplaySheet = true },
+                onRotateScreen = {
+                    val mode = viewModel.cycleOrientationLock()
+                    val act = context as? Activity
+                    act?.requestedOrientation = when (mode) {
+                        1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                },
+                onSave = { showFlattenDialog = true },
+                onMoreTools = { showWpsToolsSheet = true },
+                onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight }
+            )
+        }
+
+        // 2. Pen, Pencil, Highlighter, Marker, 16-Color Palette, Auto-Clean & Pro Pad Side Rail (Right or Left)
+        AnimatedVisibility(
+            visible = isLandscape && effectiveShowChrome && isEditorDockExpanded,
+            enter = fadeIn(tween(180)) + slideInHorizontally(FolioMotion.silkySpring()) {
+                if (landscapeEditorOnRight) it else -it
+            },
+            exit = fadeOut(tween(150)) + slideOutHorizontally(tween(190)) {
+                if (landscapeEditorOnRight) it else -it
+            },
+            modifier = Modifier.align(if (landscapeEditorOnRight) Alignment.CenterEnd else Alignment.CenterStart)
+        ) {
+            LandscapeAnnotationSideRail(
+                onRightSide = landscapeEditorOnRight,
+                activeTool = activeTool,
+                activeColorArgb = activeColorArgb,
+                activeStrokeWidth = activeStrokeWidth,
+                activeOpacity = activeOpacity,
+                showStrokeSliders = showStrokeSliders,
+                canUndo = canUndo,
+                canRedo = canRedo,
+                isNotebook = document.category == DocumentCategory.NOTEBOOK.name,
+                hasAnnotations = annotations.isNotEmpty(),
+                autoCleanEnabled = autoCleanHandwritingEnabled,
+                autoCleanLanguage = autoCleanLanguage,
+                autoStraightHighlight = autoStraightHighlightEnabled,
+                onSelectTool = { tool ->
+                    viewModel.setActiveTool(tool)
+                    when (tool) {
+                        AnnotationToolType.STAMP -> showStampConfigDialog = true
+                        AnnotationToolType.SIGNATURE -> showSignatureDialog = true
+                        AnnotationToolType.TEXT_EDIT -> {
+                            viewModel.showBanner("Tap any Bangla/English line on page to edit words, or tap 'Lines'.")
+                        }
+                        else -> Unit
+                    }
+                },
+                onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
+                onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
+                onOpenProPadSheet = { showNotepadProSheet = true },
+                onOpenPageLinesPicker = { showPageLinesPickerSheet = true },
+                onOpenStampConfig = { showStampConfigDialog = true },
+                onOpenSignaturePad = { showSignatureDialog = true },
+                onSelectColor = { viewModel.setActiveColor(it) },
+                onStrokeWidthChange = { viewModel.setActiveStrokeWidth(it) },
+                onOpacityChange = { viewModel.setActiveOpacity(it) },
+                onToggleStrokeSliders = { showStrokeSliders = !showStrokeSliders },
+                onUndo = { viewModel.undoAnnotation() },
+                onRedo = { viewModel.redoAnnotation() },
+                onAddNotebookPage = { viewModel.addPageToActiveNotebook() },
+                onFlatten = { showFlattenDialog = true },
+                onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight }
+            )
+        }
+
+        // ==================== FLOATING TOP READER BAR (PORTRAIT ONLY) ====================
+        AnimatedVisibility(
+            visible = !isLandscape && effectiveShowChrome,
             enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { -it },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { -it },
             modifier = Modifier.align(Alignment.TopCenter)
@@ -1397,9 +1521,9 @@ fun ReaderEditorScreen(
                 }
             }
 
-            // Ultra-Clean Non-Wrapping Annotation & WPS Editor Dock
+            // Ultra-Clean Non-Wrapping Annotation & WPS Editor Dock (PORTRAIT ONLY — Landscape uses Side Rail!)
             AnimatedVisibility(
-                visible = isEditorDockExpanded && effectiveShowChrome,
+                visible = !isLandscape && isEditorDockExpanded && effectiveShowChrome,
                 enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { it },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { it }
             ) {
@@ -1445,9 +1569,9 @@ fun ReaderEditorScreen(
                 )
             }
 
-            // Sleek Single-Row Bottom Reader Utility Bar (Explicit contentColor + safe horizontal/bottom insets!)
+            // Sleek Single-Row Bottom Reader Utility Bar (PORTRAIT ONLY — Landscape uses Side Rail!)
             AnimatedVisibility(
-                visible = effectiveShowChrome,
+                visible = !isLandscape && effectiveShowChrome,
                 enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { it },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { it }
             ) {
