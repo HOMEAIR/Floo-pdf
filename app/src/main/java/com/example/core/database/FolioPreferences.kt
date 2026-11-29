@@ -20,12 +20,15 @@ enum class ReadingLayoutMode(val displayName: String, val shortName: String) {
     CONTINUOUS_VERTICAL("Continuous Scroll", "Continuous")
 }
 
-enum class ReaderColorFilterMode(val displayName: String) {
-    NORMAL("Original"),
-    CREAM("Warm Cream"),
-    SEPIA("Vintage Sepia"),
-    EYE_CARE_GREEN("Eye-Care Green"),
-    NIGHT_INVERT("Night Dark")
+enum class ReaderColorFilterMode(val displayName: String, val swatchHex: Long) {
+    NORMAL("Original", 0xFFFFFFFF),
+    CREAM("Warm Cream", 0xFFF5EFE2),
+    EYE_RELAX_AMBER("Amber Relax", 0xFFF4E2BE),
+    EYE_CARE_GREEN("Sage Eye-Care", 0xFFDCECD9),
+    EYE_RELAX_MINT("Mint Calm", 0xFFDFEFEA),
+    SEPIA("Vintage Sepia", 0xFFE7D9BE),
+    EYE_RELAX_TWILIGHT("Twilight Dim", 0xFF1A2330),
+    NIGHT_INVERT("Night Dark", 0xFF101014)
 }
 
 enum class PageFitMode(val displayName: String) {

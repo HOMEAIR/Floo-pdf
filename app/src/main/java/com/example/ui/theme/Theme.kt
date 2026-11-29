@@ -11,6 +11,9 @@ import androidx.compose.ui.graphics.Color
 enum class FolioThemeMode(val displayName: String, val isDark: Boolean, val previewBg: Color, val previewAccent: Color) {
     PREMIUM_ORANGE_LIGHT("Premium Orange", false, OrangeLightBackground, FolioOrangePrimary),
     SOFT_VANILLA_CREAM("Soft Vanilla", false, VanillaSurface, FolioTerracotta),
+    EYE_RELAX_SAGE("Eye-Care Sage", false, EyeSageBackground, EyeSagePrimary),
+    EYE_RELAX_AMBER("Warm Amber", false, EyeAmberBackground, EyeAmberPrimary),
+    EYE_RELAX_TWILIGHT("Twilight Relax", true, EyeTwilightBackground, EyeTwilightPrimary),
     DARK_GREY("Dark Grey", true, DarkGreyBackground, FolioEmberOrange),
     PURE_DARK("Pure Dark", true, PureDarkBackground, FolioAmberOrange),
     MINIMAL_WHITE("Minimal White", false, MinimalWhiteBackground, FolioOrangePrimary)
@@ -50,6 +53,60 @@ private val SoftVanillaCreamScheme = lightColorScheme(
     surfaceVariant = VanillaSurfaceVariant,
     onSurfaceVariant = VanillaOnSurfaceVariant,
     outline = VanillaOutline
+)
+
+private val EyeRelaxSageScheme = lightColorScheme(
+    primary = EyeSagePrimary,
+    onPrimary = Color.White,
+    primaryContainer = EyeSagePrimaryContainer,
+    onPrimaryContainer = EyeSageOnBackground,
+    secondary = Color(0xFF1F5130),
+    onSecondary = Color.White,
+    secondaryContainer = EyeSageSurfaceVariant,
+    onSecondaryContainer = EyeSageOnBackground,
+    background = EyeSageBackground,
+    onBackground = EyeSageOnBackground,
+    surface = EyeSageSurface,
+    onSurface = EyeSageOnBackground,
+    surfaceVariant = EyeSageSurfaceVariant,
+    onSurfaceVariant = EyeSageOnSurfaceVariant,
+    outline = EyeSageOutline
+)
+
+private val EyeRelaxAmberScheme = lightColorScheme(
+    primary = EyeAmberPrimary,
+    onPrimary = Color.White,
+    primaryContainer = EyeAmberPrimaryContainer,
+    onPrimaryContainer = Color(0xFF5C2806),
+    secondary = Color(0xFF92400E),
+    onSecondary = Color.White,
+    secondaryContainer = EyeAmberSurfaceVariant,
+    onSecondaryContainer = EyeAmberOnBackground,
+    background = EyeAmberBackground,
+    onBackground = EyeAmberOnBackground,
+    surface = EyeAmberSurface,
+    onSurface = EyeAmberOnBackground,
+    surfaceVariant = EyeAmberSurfaceVariant,
+    onSurfaceVariant = EyeAmberOnSurfaceVariant,
+    outline = EyeAmberOutline
+)
+
+private val EyeRelaxTwilightScheme = darkColorScheme(
+    primary = EyeTwilightPrimary,
+    onPrimary = Color(0xFF0A2422),
+    primaryContainer = EyeTwilightPrimaryContainer,
+    onPrimaryContainer = Color(0xFFCCFBF1),
+    secondary = Color(0xFFFBBF24),
+    onSecondary = Color(0xFF1F1606),
+    secondaryContainer = EyeTwilightSurfaceVariant,
+    onSecondaryContainer = EyeTwilightOnBackground,
+    background = EyeTwilightBackground,
+    onBackground = EyeTwilightOnBackground,
+    surface = EyeTwilightSurface,
+    onSurface = EyeTwilightOnBackground,
+    surfaceVariant = EyeTwilightSurfaceVariant,
+    onSurfaceVariant = EyeTwilightOnSurfaceVariant,
+    outline = EyeTwilightOutline
 )
 
 private val DarkGreyScheme = darkColorScheme(
@@ -110,6 +167,9 @@ fun getColorSchemeForMode(mode: FolioThemeMode): ColorScheme {
     return when (mode) {
         FolioThemeMode.PREMIUM_ORANGE_LIGHT -> PremiumOrangeLightScheme
         FolioThemeMode.SOFT_VANILLA_CREAM -> SoftVanillaCreamScheme
+        FolioThemeMode.EYE_RELAX_SAGE -> EyeRelaxSageScheme
+        FolioThemeMode.EYE_RELAX_AMBER -> EyeRelaxAmberScheme
+        FolioThemeMode.EYE_RELAX_TWILIGHT -> EyeRelaxTwilightScheme
         FolioThemeMode.DARK_GREY -> DarkGreyScheme
         FolioThemeMode.PURE_DARK -> PureDarkScheme
         FolioThemeMode.MINIMAL_WHITE -> MinimalWhiteScheme

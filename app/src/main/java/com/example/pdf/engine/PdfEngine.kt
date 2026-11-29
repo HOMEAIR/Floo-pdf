@@ -35,8 +35,10 @@ import com.example.core.database.AnnotationToolType
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.StampPayload
+import com.example.core.database.TextEditAlignment
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
+import java.text.Normalizer
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -440,18 +442,24 @@ class PdfEngine(private val context: Context) {
                             if (minX < maxX && minY < maxY) {
                                 val avgPt = if (fontCount > 0) fontSizeSum / fontCount else 11f
                                 val lowerFont = sampleFontName.lowercase()
-                                val isBengali = cleanText.any { ch -> ch in '\u0980'..'\u09FF' }
+                                val normalizedText = runCatching {
+                                    Normalizer.normalize(cleanText, Normalizer.Form.NFC)
+                                }.getOrDefault(cleanText)
+                                val isBengali = normalizedText.any { ch -> ch in '\u0980'..'\u09FF' }
+                                // Bengali upper/lower matra glyphs extend further vertically than Latin
+                                val extraTop = if (isBengali) (avgPt * 0.18f / pageH) else 0f
+                                val extraBot = if (isBengali) (avgPt * 0.22f / pageH) else 0f
                                 rawLines.add(
                                     PositionedTextLine(
                                         id = nextId++,
-                                        text = cleanText,
+                                        text = normalizedText,
                                         leftNorm = (minX / pageW).coerceIn(0.01f, 0.96f),
-                                        topNorm = (minY / pageH).coerceIn(0.01f, 0.96f),
+                                        topNorm = ((minY / pageH) - extraTop).coerceIn(0.01f, 0.96f),
                                         rightNorm = (maxX / pageW).coerceIn(0.04f, 0.99f),
-                                        bottomNorm = (maxY / pageH).coerceIn(0.03f, 0.99f),
-                                        fontSizePt = avgPt.coerceIn(7f, 42f),
+                                        bottomNorm = ((maxY / pageH) + extraBot).coerceIn(0.03f, 0.99f),
+                                        fontSizePt = avgPt.coerceIn(7f, 46f),
                                         fontName = sampleFontName,
-                                        isBold = lowerFont.contains("bold") || lowerFont.contains("black") || lowerFont.contains("semi"),
+                                        isBold = lowerFont.contains("bold") || lowerFont.contains("black") || lowerFont.contains("semi") || lowerFont.contains("heavy"),
                                         isItalic = lowerFont.contains("italic") || lowerFont.contains("oblique"),
                                         isBengali = isBengali
                                     )
@@ -474,10 +482,10 @@ class PdfEngine(private val context: Context) {
             for (frag in rawLines) {
                 val prev = merged.lastOrNull()
                 val sameBaseline = prev != null &&
-                    abs(prev.topNorm - frag.topNorm) < 0.012f &&
-                    (frag.leftNorm - prev.rightNorm) in -0.02f..0.06f
+                    abs(prev.topNorm - frag.topNorm) < 0.014f &&
+                    (frag.leftNorm - prev.rightNorm) in -0.025f..0.065f
                 if (sameBaseline && prev != null) {
-                    val gap = if (frag.leftNorm - prev.rightNorm > 0.004f) " " else ""
+                    val gap = if (frag.leftNorm - prev.rightNorm > 0.0035f) " " else ""
                     merged[merged.lastIndex] = prev.copy(
                         text = prev.text + gap + frag.text,
                         leftNorm = min(prev.leftNorm, frag.leftNorm),
@@ -494,8 +502,9 @@ class PdfEngine(private val context: Context) {
         }
 
     /**
-     * Samples the local background color (around edges of bounding box) and foreground ink color
+     * Samples the local background color (around perimeter of bounding box) and foreground ink color
      * from the rendered page bitmap so in-place edited text matches the PDF background seamlessly.
+     * Returns Pair(bgColorArgb, inkColorArgb).
      */
     fun sampleLineColorsFromBitmap(bitmap: Bitmap?, line: PositionedTextLine): Pair<Int, Int> {
         if (bitmap == null || bitmap.isRecycled) {
@@ -509,25 +518,32 @@ class PdfEngine(private val context: Context) {
             val ty = (line.topNorm * h).toInt().coerceIn(2, h - 3)
             val by = (line.bottomNorm * h).toInt().coerceIn(ty + 1, h - 2)
 
-            // Sample corners slightly outside the glyphs for true background tone
+            // Sample 8 perimeter points slightly outside the glyphs for accurate paper/banner tone
+            val midX = (lx + rx) / 2
+            val midY = (ty + by) / 2
             val bgSamples = listOf(
-                bitmap.getPixel((lx - 2).coerceAtLeast(0), (ty - 1).coerceAtLeast(0)),
-                bitmap.getPixel((rx + 2).coerceAtMost(w - 1), (ty - 1).coerceAtLeast(0)),
-                bitmap.getPixel((lx - 2).coerceAtLeast(0), (by + 1).coerceAtMost(h - 1)),
-                bitmap.getPixel((rx + 2).coerceAtMost(w - 1), (by + 1).coerceAtMost(h - 1))
+                bitmap.getPixel((lx - 3).coerceAtLeast(0), (ty - 2).coerceAtLeast(0)),
+                bitmap.getPixel((rx + 3).coerceAtMost(w - 1), (ty - 2).coerceAtLeast(0)),
+                bitmap.getPixel((lx - 3).coerceAtLeast(0), (by + 2).coerceAtMost(h - 1)),
+                bitmap.getPixel((rx + 3).coerceAtMost(w - 1), (by + 2).coerceAtMost(h - 1)),
+                bitmap.getPixel(midX, (ty - 2).coerceAtLeast(0)),
+                bitmap.getPixel(midX, (by + 2).coerceAtMost(h - 1)),
+                bitmap.getPixel((lx - 3).coerceAtLeast(0), midY),
+                bitmap.getPixel((rx + 3).coerceAtMost(w - 1), midY)
             )
-            // Pick brightest or most common background pixel
-            val bgColor = bgSamples.maxByOrNull { c ->
-                Color.red(c) + Color.green(c) + Color.blue(c)
-            } ?: Color.WHITE
+            // Pick median luminance perimeter pixel (robust against dark borders & stray lines)
+            val sortedBg = bgSamples.sortedBy { c ->
+                Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114
+            }
+            val bgColor = sortedBg[sortedBg.size / 2]
 
             // Find the ink pixel with highest contrast against bgColor inside the box
             val bgLum = 0.299f * Color.red(bgColor) + 0.587f * Color.green(bgColor) + 0.114f * Color.blue(bgColor)
             var bestInkColor = if (bgLum < 128f) Color.WHITE else Color.parseColor("#1C1917")
-            var bestContrast = 45f
+            var bestContrast = 42f
 
-            val stepX = max(1, (rx - lx) / 28)
-            val stepY = max(1, (by - ty) / 10)
+            val stepX = max(1, (rx - lx) / 32)
+            val stepY = max(1, (by - ty) / 12)
             var y = ty
             while (y <= by) {
                 var x = lx
@@ -756,32 +772,51 @@ class PdfEngine(private val context: Context) {
                     canvas.restore()
                 }
                 AnnotationToolType.TEXT_EDIT -> {
-                    // In-place seamless Bengali & English PDF text replacement patch
+                    // Pro In-Place Seamless Bengali & English PDF Text Replacement Patch
                     val payload = TextEditPayload.decode(ann.textContent)
                     val p0 = points.first()
-                    val p1 = points.lastOrNull() ?: NormalizedPoint((p0.x + 0.5f).coerceAtMost(0.95f), (p0.y + 0.04f).coerceAtMost(0.98f))
-                    val padX = width * 0.006f
-                    val padY = height * 0.004f
-                    val left = (min(p0.x, p1.x) * width - padX).coerceAtLeast(0f)
-                    val top = (min(p0.y, p1.y) * height - padY).coerceAtLeast(0f)
-                    val right = (max(p0.x, p1.x) * width + padX).coerceAtMost(width)
-                    val bottom = (max(p0.y, p1.y) * height + padY).coerceAtMost(height)
+                    val p1 = points.lastOrNull() ?: NormalizedPoint((p0.x + 0.55f).coerceAtMost(0.96f), (p0.y + 0.045f).coerceAtMost(0.98f))
+                    val padScale = payload.bgFeatherPad.coerceIn(0.4f, 2.5f)
+                    val padX = width * 0.0065f * padScale
+                    val padY = height * 0.0045f * padScale
+                    val dxPx = payload.offsetXNorm * width
+                    val dyPx = payload.offsetYNorm * height
+                    val expandPx = payload.widthExpandNorm * width
 
-                    // 1. Seamless background cover-up matching sampled PDF paper/banner color
-                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.FILL
-                        color = payload.bgColorArgb
-                    }
-                    canvas.drawRect(left, top, right, bottom, bgPaint)
+                    val coverLeft = (min(p0.x, p1.x) * width - padX).coerceAtLeast(0f)
+                    val coverTop = (min(p0.y, p1.y) * height - padY).coerceAtLeast(0f)
+                    val coverRight = (max(p0.x, p1.x) * width + padX + max(0f, expandPx)).coerceAtMost(width)
+                    val baseCoverBottom = (max(p0.y, p1.y) * height + padY).coerceAtMost(height)
 
-                    // 2. Crisp HarfBuzz-shaped Bengali + English text using matched font & size
+                    // Prepare crisp HarfBuzz-shaped Bengali + English TextPaint
+                    val containsBengali = payload.editedText.any { it in '\u0980'..'\u09FF' }
                     val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                         color = ann.colorArgb
-                        textSize = (ann.strokeWidth * (width / 595f) * ann.scaleFactor).coerceAtLeast(10f)
+                        textSize = (ann.strokeWidth * (width / 595f) * ann.scaleFactor).coerceAtLeast(9f)
                         typeface = resolveEditTypeface(payload)
                         isFakeBoldText = payload.isBold
+                        // Static Noto Bengali TTF has no separate italic face -> apply subtle calligraphic skew
+                        if (payload.isItalic && containsBengali) {
+                            textSkewX = -0.18f
+                        }
+                        isUnderlineText = payload.isUnderline
+                        isStrikeThruText = payload.isStrikethrough
+                        letterSpacing = payload.letterSpacingEm
                     }
-                    val boxWidthPx = ((right - left).coerceAtLeast(width * 0.25f)).toInt().coerceAtLeast(60)
+
+                    val textLeft = (coverLeft + padX * 0.45f + dxPx).coerceIn(0f, width - 32f)
+                    val textTop = (coverTop + padY * 0.35f + dyPx).coerceIn(0f, height - 20f)
+                    val availableW = ((coverRight - coverLeft - padX * 0.8f) + expandPx)
+                        .coerceAtLeast(width * 0.14f)
+                        .coerceAtMost(width - textLeft - 4f)
+                    val boxWidthPx = availableW.toInt().coerceAtLeast(48)
+
+                    val staticAlign = when (payload.alignment) {
+                        TextEditAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+                        TextEditAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                        TextEditAlignment.LEFT -> Layout.Alignment.ALIGN_NORMAL
+                    }
+
                     val layout = StaticLayout.Builder.obtain(
                         payload.editedText,
                         0,
@@ -789,13 +824,32 @@ class PdfEngine(private val context: Context) {
                         textPaint,
                         boxWidthPx
                     )
-                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                        .setLineSpacing(0f, 1.05f)
-                        .setIncludePad(false)
+                        .setAlignment(staticAlign)
+                        .setLineSpacing(0f, payload.lineSpacingMult.coerceIn(0.85f, 1.8f))
+                        .setIncludePad(containsBengali)
                         .build()
 
+                    // Auto-extend background cover rect slightly if edited Bangla/English text grew taller
+                    val effectiveBottom = max(baseCoverBottom, (textTop + layout.height + padY * 0.5f)).coerceAtMost(height)
+                    val effectiveRight = max(coverRight, (textLeft + boxWidthPx + padX * 0.4f)).coerceAtMost(width)
+
+                    // 1. Seamless rounded background cover-up matching sampled PDF paper/banner color
+                    if (Color.alpha(payload.bgColorArgb) > 0) {
+                        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.FILL
+                            color = payload.bgColorArgb
+                        }
+                        canvas.drawRoundRect(
+                            RectF(coverLeft, coverTop, effectiveRight, effectiveBottom),
+                            3.5f,
+                            3.5f,
+                            bgPaint
+                        )
+                    }
+
+                    // 2. Render crisp HarfBuzz Bengali + English typography
                     canvas.save()
-                    canvas.translate(left + padX * 0.5f, top + padY * 0.4f)
+                    canvas.translate(textLeft, textTop)
                     layout.draw(canvas)
                     canvas.restore()
                 }

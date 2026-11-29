@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -117,6 +119,7 @@ import com.example.core.database.DocumentEntity
 import com.example.core.database.DocumentSortOrder
 import com.example.core.database.HistoryEntity
 import com.example.core.database.PdfRenderQuality
+import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.UserSettingsState
 import com.example.core.display.LocalRefreshRateBooster
@@ -191,7 +194,7 @@ fun DashboardScreen(
         val isExpandedScreen = maxWidth >= 700.dp
 
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 if (!isExpandedScreen) {
@@ -205,7 +208,7 @@ fun DashboardScreen(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
                 if (isExpandedScreen) {
                     DashboardNavigationRail(
@@ -219,13 +222,14 @@ fun DashboardScreen(
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
-                    // Minimalist Top Header
+                    // Classic Premium Editorial Top Header (cleanly respects statusBars)
                     DashboardTopBar(
                         currentSectionTitle = if (currentSection == DashboardSection.FOLDERS && selectedFolder != null) {
                             selectedFolder
                         } else {
                             "Folio"
                         },
+                        documentCount = documents.size,
                         isGridView = settings.isGridView,
                         masterSoundEnabled = settings.masterSoundEnabled,
                         isSearchExpanded = isSearchExpanded,
@@ -240,7 +244,7 @@ fun DashboardScreen(
                         onOpenThemeSheet = { showThemeSettingsSheet = true }
                     )
 
-                    // Essential Studio Action Strip (incl. Pro Document Scanner)
+                    // Colorful Classic Studio Action Strip
                     StudioQuickActionsRow(
                         onOpenPdf = onRequestOpenPdfPicker,
                         onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
@@ -250,9 +254,22 @@ fun DashboardScreen(
                         onPdfTools = {
                             documents.firstOrNull()?.let { firstDoc ->
                                 viewModel.openDocument(firstDoc.id, openInManagementStudio = true)
-                            }
+                            } ?: onRequestOpenPdfPicker()
                         }
                     )
+
+                    // Continue Reading Spotlight Card (clean, classic focal hero on Recent/All when not searching)
+                    val latestDoc = documents.firstOrNull()
+                    if (latestDoc != null &&
+                        searchQuery.isBlank() &&
+                        (currentSection == DashboardSection.RECENT || currentSection == DashboardSection.ALL_PDFS)
+                    ) {
+                        ContinueReadingSpotlightCard(
+                            doc = latestDoc,
+                            pdfEngine = viewModel.pdfEngine,
+                            onResume = { viewModel.openDocument(latestDoc.id) }
+                        )
+                    }
 
                     // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
                     if (currentSection != DashboardSection.HISTORY) {
@@ -364,6 +381,7 @@ fun DashboardScreen(
         ThemeAndSoundSettingsSheet(
             settings = settings,
             onSelectTheme = { viewModel.updateThemeMode(it) },
+            onSelectBookTheme = { viewModel.updateReaderFilter(it) },
             onToggleSystemDark = { viewModel.updateFollowSystemDark(it) },
             onToggleMasterSound = { viewModel.updateMasterSound(it) },
             onToggleLandscapeSpread = { viewModel.updateLandscapeTwoPageSpread(it) },
@@ -383,6 +401,7 @@ fun DashboardScreen(
 @Composable
 private fun DashboardTopBar(
     currentSectionTitle: String,
+    documentCount: Int,
     isGridView: Boolean,
     masterSoundEnabled: Boolean,
     isSearchExpanded: Boolean,
@@ -393,103 +412,291 @@ private fun DashboardTopBar(
     onToggleMasterSound: () -> Unit,
     onOpenThemeSheet: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 10.dp)
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 18.dp, vertical = 10.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp, 26.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-                Text(
-                    text = currentSectionTitle,
-                    style = MaterialTheme.typography.displayMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    // Classic Warm Editorial Book Emblem
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFFEA580C), Color(0xFFF59E0B))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoStories,
+                            contentDescription = "Folio emblem",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentSectionTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (documentCount == 1) "1 Document in Library" else "$documentCount Documents in Library",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(
+                        onClick = onToggleSearch,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("search_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Search documents",
+                            tint = if (isSearchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleMasterSound,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("dashboard_sound_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            contentDescription = if (masterSoundEnabled) "Mute sounds" else "Enable sounds",
+                            tint = if (masterSoundEnabled) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleGridView,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("layout_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Default.GridView,
+                            contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenThemeSheet,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("theme_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onToggleSearch,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("search_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
-                        contentDescription = "Search documents",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                IconButton(
-                    onClick = onToggleMasterSound,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("dashboard_sound_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                        contentDescription = if (masterSoundEnabled) "Mute sounds" else "Enable sounds",
-                        tint = if (masterSoundEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = onToggleGridView,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("layout_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Default.GridView,
-                        contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                IconButton(
-                    onClick = onOpenThemeSheet,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("theme_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Palette,
-                        contentDescription = "Settings",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+            AnimatedVisibility(visible = isSearchExpanded) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("Search titles or folders…", maxLines = 1, softWrap = false) },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .testTag("dashboard_search_input")
+                )
             }
         }
+    }
+}
 
-        AnimatedVisibility(visible = isSearchExpanded) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search titles or folders…", maxLines = 1, softWrap = false) },
-                singleLine = true,
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null)
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .testTag("dashboard_search_input")
+@Composable
+private fun ContinueReadingSpotlightCard(
+    doc: DocumentEntity,
+    pdfEngine: PdfEngine,
+    onResume: () -> Unit
+) {
+    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) { mutableStateOf<Bitmap?>(null) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected) {
+        if (!doc.isPasswordProtected) {
+            coverBitmap = pdfEngine.renderPage(
+                filePath = doc.filePath,
+                pageIndex = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0)),
+                targetWidthPx = 220
             )
+        }
+    }
+
+    Surface(
+        onClick = onResume,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 6.dp)
+            .smoothPressScale(interactionSource)
+            .border(
+                width = 1.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        Color(0xFFF59E0B).copy(alpha = 0.30f),
+                        MaterialTheme.colorScheme.outline
+                    )
+                ),
+                shape = RoundedCornerShape(16.dp)
+            )
+            .testTag("continue_reading_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Live Mini Book Cover Thumbnail
+            Box(
+                modifier = Modifier
+                    .size(48.dp, 64.dp)
+                    .shadow(4.dp, RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp))
+                    .clip(RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp))
+                    .background(Color(0xFFFDFBF7)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (coverBitmap != null && !coverBitmap!!.isRecycled) {
+                    Image(
+                        bitmap = coverBitmap!!.asImageBitmap(),
+                        contentDescription = doc.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.AutoStories,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "CONTINUE READING",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = doc.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { doc.readingProgress.coerceIn(0.03f, 1f) },
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                    )
+                    Text(
+                        text = "${doc.currentPage + 1}/${doc.pageCount}P",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Resume",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -504,7 +711,7 @@ private fun StudioQuickActionsRow(
     onPdfTools: () -> Unit
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         flingBehavior = rememberSilkyFlingBehavior(),
         modifier = Modifier.fillMaxWidth()
@@ -513,6 +720,7 @@ private fun StudioQuickActionsRow(
             QuickActionChip(
                 label = "Open PDF",
                 icon = Icons.Default.PictureAsPdf,
+                accentColor = Color(0xFFEA580C),
                 isPrimary = true,
                 onClick = onOpenPdf,
                 testTag = "action_open_pdf"
@@ -522,6 +730,7 @@ private fun StudioQuickActionsRow(
             QuickActionChip(
                 label = "Scan PDF",
                 icon = Icons.Default.DocumentScanner,
+                accentColor = Color(0xFF059669),
                 isPrimary = false,
                 onClick = onOpenScanner,
                 testTag = "action_scan_pdf"
@@ -529,8 +738,9 @@ private fun StudioQuickActionsRow(
         }
         item {
             QuickActionChip(
-                label = "New Notebook",
+                label = "Notebook",
                 icon = Icons.Default.EditNote,
+                accentColor = Color(0xFF4F46E5),
                 isPrimary = false,
                 onClick = onCreateNotebook,
                 testTag = "action_create_notebook"
@@ -538,8 +748,9 @@ private fun StudioQuickActionsRow(
         }
         item {
             QuickActionChip(
-                label = "Image to PDF",
+                label = "Img → PDF",
                 icon = Icons.Default.Image,
+                accentColor = Color(0xFFE11D48),
                 isPrimary = false,
                 onClick = onImageToPdf,
                 testTag = "action_image_to_pdf"
@@ -547,8 +758,9 @@ private fun StudioQuickActionsRow(
         }
         item {
             QuickActionChip(
-                label = "Doc to PDF",
+                label = "Doc → PDF",
                 icon = Icons.AutoMirrored.Filled.Article,
+                accentColor = Color(0xFFD97706),
                 isPrimary = false,
                 onClick = onDocToPdf,
                 testTag = "action_doc_to_pdf"
@@ -558,6 +770,7 @@ private fun StudioQuickActionsRow(
             QuickActionChip(
                 label = "PDF Studio",
                 icon = Icons.Default.Build,
+                accentColor = Color(0xFF0D9488),
                 isPrimary = false,
                 onClick = onPdfTools,
                 testTag = "action_pdf_studio"
@@ -572,7 +785,7 @@ private fun DocumentSortBar(
     onSelectSort: (DocumentSortOrder) -> Unit
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 2.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         flingBehavior = rememberSilkyFlingBehavior(),
         modifier = Modifier.fillMaxWidth()
@@ -595,41 +808,51 @@ private fun DocumentSortBar(
 private fun QuickActionChip(
     label: String,
     icon: ImageVector,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     isPrimary: Boolean,
     onClick: () -> Unit,
     testTag: String
 ) {
-    val bg = if (isPrimary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
-    val fg = if (isPrimary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val borderColor = if (isPrimary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val bg = if (isPrimary) accentColor else MaterialTheme.colorScheme.surface
+    val fg = if (isPrimary) Color.White else MaterialTheme.colorScheme.onSurface
+    val borderColor = if (isPrimary) accentColor else accentColor.copy(alpha = 0.28f)
     val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bg,
         tonalElevation = if (isPrimary) 4.dp else 1.dp,
         modifier = Modifier
             .smoothPressScale(interactionSource)
             .minimumInteractiveComponentSize()
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isPrimary) fg else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isPrimary) Color.White.copy(alpha = 0.22f) else accentColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (isPrimary) Color.White else accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = fg,
                 maxLines = 1,
                 softWrap = false
@@ -1270,8 +1493,7 @@ private fun DashboardBottomBar(
 ) {
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+        tonalElevation = 4.dp
     ) {
         DashboardSection.entries.forEach { section ->
             val selected = currentSection == section
@@ -1286,7 +1508,15 @@ private fun DashboardBottomBar(
                 selected = selected,
                 onClick = { onSelectSection(section) },
                 icon = { Icon(icon, contentDescription = section.title) },
-                label = { Text(section.title, style = MaterialTheme.typography.labelSmall) },
+                label = {
+                    Text(
+                        text = section.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -1332,6 +1562,7 @@ private fun DashboardNavigationRail(
 fun ThemeAndSoundSettingsSheet(
     settings: UserSettingsState,
     onSelectTheme: (FolioThemeMode) -> Unit,
+    onSelectBookTheme: (ReaderColorFilterMode) -> Unit,
     onToggleSystemDark: (Boolean) -> Unit,
     onToggleMasterSound: (Boolean) -> Unit,
     onToggleLandscapeSpread: (Boolean) -> Unit,
@@ -1362,7 +1593,15 @@ fun ThemeAndSoundSettingsSheet(
                 softWrap = false
             )
 
-            // 5 Theme Swatches
+            Text(
+                text = "App Theme & Eye Relaxation",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
+            )
+
+            // App Theme Swatches (Classic + Eye-Relaxation palettes)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -1377,7 +1616,7 @@ fun ThemeAndSoundSettingsSheet(
                         shape = RoundedCornerShape(14.dp),
                         color = mode.previewBg,
                         modifier = Modifier
-                            .width(128.dp)
+                            .width(136.dp)
                             .border(
                                 width = if (isSelected) 2.5.dp else 1.dp,
                                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
@@ -1399,6 +1638,61 @@ fun ThemeAndSoundSettingsSheet(
                                 text = mode.displayName,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (mode.isDark) Color.White else Color(0xFF1C1917),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Book & Reader Eye-Relaxation Theme",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
+            )
+
+            // Book / Page Eye-Relaxation Swatches
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(ReaderColorFilterMode.entries) { filter ->
+                    val isSelected = settings.readerFilterMode == filter
+                    val isDarkBook = filter == ReaderColorFilterMode.NIGHT_INVERT ||
+                        filter == ReaderColorFilterMode.EYE_RELAX_TWILIGHT
+                    Surface(
+                        onClick = { onSelectBookTheme(filter) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(filter.swatchHex),
+                        modifier = Modifier
+                            .width(126.dp)
+                            .border(
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .testTag("book_theme_swatch_${filter.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) MaterialTheme.colorScheme.primary else Color(filter.swatchHex))
+                                    .border(1.dp, if (isDarkBook) Color.White.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.25f), CircleShape)
+                            )
+                            Text(
+                                text = filter.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isDarkBook) Color.White else Color(0xFF1C1917),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis

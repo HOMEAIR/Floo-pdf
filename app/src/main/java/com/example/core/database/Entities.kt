@@ -49,23 +49,48 @@ enum class TextEditFontFamily(val displayName: String) {
     MONO("Mono")
 }
 
+enum class TextEditAlignment(val displayName: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right")
+}
+
 data class TextEditPayload(
     val editedText: String,
     val fontFamily: TextEditFontFamily = TextEditFontFamily.MATCH_AUTO,
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
     val bgColorArgb: Int = 0xFFFFFFFF.toInt(),
-    val originalFontHint: String = ""
+    val originalFontHint: String = "",
+    val alignment: TextEditAlignment = TextEditAlignment.LEFT,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val letterSpacingEm: Float = 0f,
+    val lineSpacingMult: Float = 1.08f,
+    val offsetXNorm: Float = 0f,
+    val offsetYNorm: Float = 0f,
+    val widthExpandNorm: Float = 0f,
+    val bgFeatherPad: Float = 1.0f
 ) {
     fun encode(): String {
         val safeText = editedText.replace("\u001F", " ")
         val safeHint = originalFontHint.replace("\u001F", " ")
         return listOf(
+            "V2",
             fontFamily.name,
             if (isBold) "1" else "0",
             if (isItalic) "1" else "0",
             bgColorArgb.toString(),
             safeHint,
+            alignment.name,
+            if (isUnderline) "1" else "0",
+            if (isStrikethrough) "1" else "0",
+            String.format(Locale.US, "%.3f", letterSpacingEm),
+            String.format(Locale.US, "%.2f", lineSpacingMult),
+            String.format(Locale.US, "%.4f", offsetXNorm),
+            String.format(Locale.US, "%.4f", offsetYNorm),
+            String.format(Locale.US, "%.4f", widthExpandNorm),
+            String.format(Locale.US, "%.2f", bgFeatherPad),
             safeText
         ).joinToString("\u001F")
     }
@@ -73,6 +98,29 @@ data class TextEditPayload(
     companion object {
         fun decode(raw: String): TextEditPayload {
             val parts = raw.split("\u001F")
+            if (parts.firstOrNull() == "V2" && parts.size >= 16) {
+                val family = runCatching { TextEditFontFamily.valueOf(parts[1]) }
+                    .getOrDefault(TextEditFontFamily.MATCH_AUTO)
+                val align = runCatching { TextEditAlignment.valueOf(parts[6]) }
+                    .getOrDefault(TextEditAlignment.LEFT)
+                return TextEditPayload(
+                    editedText = parts.subList(15, parts.size).joinToString("\u001F"),
+                    fontFamily = family,
+                    isBold = parts[2] == "1",
+                    isItalic = parts[3] == "1",
+                    bgColorArgb = parts[4].toIntOrNull() ?: 0xFFFFFFFF.toInt(),
+                    originalFontHint = parts[5],
+                    alignment = align,
+                    isUnderline = parts[7] == "1",
+                    isStrikethrough = parts[8] == "1",
+                    letterSpacingEm = parts[9].toFloatOrNull()?.coerceIn(-0.08f, 0.30f) ?: 0f,
+                    lineSpacingMult = parts[10].toFloatOrNull()?.coerceIn(0.85f, 1.80f) ?: 1.08f,
+                    offsetXNorm = parts[11].toFloatOrNull()?.coerceIn(-0.12f, 0.12f) ?: 0f,
+                    offsetYNorm = parts[12].toFloatOrNull()?.coerceIn(-0.12f, 0.12f) ?: 0f,
+                    widthExpandNorm = parts[13].toFloatOrNull()?.coerceIn(-0.15f, 0.45f) ?: 0f,
+                    bgFeatherPad = parts[14].toFloatOrNull()?.coerceIn(0.4f, 2.5f) ?: 1.0f
+                )
+            }
             if (parts.size < 6) {
                 return TextEditPayload(editedText = raw)
             }

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,36 +14,46 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.RotateLeft
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.ArrowBackIosNew
-import androidx.compose.material.icons.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +65,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.converter.DocumentConverters
@@ -76,8 +91,9 @@ import com.example.converter.PdfQualityOption
 import com.example.converter.ScannerFilterMode
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImageToPdfScreen(
     viewModel: FolioViewModel,
@@ -88,65 +104,113 @@ fun ImageToPdfScreen(
 ) {
     BackHandler { onBack() }
 
+    var selectedIndex by remember { mutableIntStateOf(0) }
     var outputTitle by remember { mutableStateOf("Scanned Document") }
-    var selectedPageIndex by remember(pages.size) {
-        mutableIntStateOf((pages.size - 1).coerceAtLeast(0))
-    }
-    var pageSizeOption by remember { mutableStateOf(PdfPageSizeOption.A4) }
-    var marginOption by remember { mutableStateOf(PdfMarginOption.SMALL) }
+    var pageSize by remember { mutableStateOf(PdfPageSizeOption.A4) }
+    var margin by remember { mutableStateOf(PdfMarginOption.NARROW) }
     var isLandscape by remember { mutableStateOf(false) }
-    var qualityOption by remember { mutableStateOf(PdfQualityOption.HIGH) }
+    var quality by remember { mutableStateOf(PdfQualityOption.HIGH) }
+    var showOriginalCompare by remember { mutableStateOf(false) }
+    var showManualCropPanel by remember { mutableStateOf(false) }
 
-    val activePage = pages.getOrNull(selectedPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
-    val previewBitmap = remember(activePage) {
-        activePage?.let { DocumentConverters.processImagePage(it) }
+    val safeIndex = selectedIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val selectedPage = pages.getOrNull(safeIndex)
+
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(
+        selectedPage?.id,
+        selectedPage?.rotationDegrees,
+        selectedPage?.flipHorizontal,
+        selectedPage?.brightness,
+        selectedPage?.contrast,
+        selectedPage?.sharpen,
+        selectedPage?.autoEdgeCrop,
+        selectedPage?.cropLeft,
+        selectedPage?.cropTop,
+        selectedPage?.cropRight,
+        selectedPage?.cropBottom,
+        selectedPage?.filterMode,
+        showOriginalCompare
+    ) {
+        previewBitmap = if (selectedPage != null) {
+            withContext(Dispatchers.Default) {
+                if (showOriginalCompare) {
+                    selectedPage.rawBitmap
+                } else {
+                    DocumentConverters.renderProcessedBitmap(selectedPage, previewMaxDim = 1100)
+                }
+            }
+        } else null
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("img_to_pdf_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("img_pdf_back")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pro Scan Studio",
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (pages.isEmpty()) "Capture or import pages" else "${pages.size} ${if (pages.size == 1) "page" else "pages"} ready",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
-                    Text(
-                        text = "Scan & Image to PDF",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
 
-                Button(
-                    onClick = {
-                        viewModel.exportImagesToPdfDocument(
-                            title = outputTitle,
-                            pageSize = pageSizeOption,
-                            margin = marginOption,
-                            isLandscape = isLandscape,
-                            quality = qualityOption
+                    Button(
+                        onClick = {
+                            viewModel.exportImagesToPdfDocument(
+                                title = outputTitle,
+                                pageSize = pageSize,
+                                margin = margin,
+                                isLandscape = isLandscape,
+                                quality = quality
+                            )
+                        },
+                        enabled = pages.isNotEmpty(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.testTag("export_images_pdf_button")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (pages.isEmpty()) "Save PDF" else "Save (${pages.size})",
+                            maxLines = 1,
+                            softWrap = false
                         )
-                    },
-                    enabled = pages.isNotEmpty(),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("export_images_to_pdf_button")
-                ) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save (${pages.size})", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -156,10 +220,10 @@ fun ImageToPdfScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Source Capture & Import Actions (Live Batch Scanner + Gallery + System Camera)
+            // Colorful Top Capture & Import Action Row
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -168,10 +232,12 @@ fun ImageToPdfScreen(
                     Button(
                         onClick = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
                         shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                         modifier = Modifier.testTag("open_live_scanner_button")
                     ) {
                         Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text("Live Scanner", maxLines = 1, softWrap = false)
                     }
                 }
@@ -179,10 +245,11 @@ fun ImageToPdfScreen(
                     OutlinedButton(
                         onClick = onRequestPickImages,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
                         modifier = Modifier.testTag("pick_gallery_images_button")
                     ) {
-                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = Color(0xFFE11D48), modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text("Import Photos", maxLines = 1, softWrap = false)
                     }
                 }
@@ -190,147 +257,200 @@ fun ImageToPdfScreen(
                     OutlinedButton(
                         onClick = onRequestCameraCapture,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("camera_capture_button")
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                        modifier = Modifier.testTag("capture_camera_image_button")
                     ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Quick Shot", maxLines = 1, softWrap = false)
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { viewModel.addSampleScannedImagePage() },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("add_sample_scan_button")
-                    ) {
-                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("+Demo", maxLines = 1, softWrap = false)
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Quick Photo", maxLines = 1, softWrap = false)
                     }
                 }
             }
 
-            if (pages.isEmpty()) {
+            // Empty State or Live Scanner Workbench
+            if (selectedPage == null) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(210.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                        .height(250.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                 ) {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DocumentScanner,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF059669).copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DocumentScanner,
+                                contentDescription = null,
+                                tint = Color(0xFF059669),
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Use Live Scanner for single or batch document scans, apply crisp B&W or Magic Color filters, or import photos.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Pro Document & Book Scanner",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Shadow-free B&W Pro, Magic Color, 4-edge trim crop, sharpen, and multi-page batch PDF export.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.addSampleScannedImagePage() },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("add_sample_scan_button")
+                        ) {
+                            Text("Try Sample Scan Page", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
-            } else if (activePage != null && previewBitmap != null) {
-                // Live Processed Image Preview
+            } else {
+                // Live Scanner Preview Frame with Before/After Compare Pill
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(270.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF1C1917))
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
+                        .height(310.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        bitmap = previewBitmap.asImageBitmap(),
-                        contentDescription = "Processed Page Preview",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(12.dp)
-                    )
+                    previewBitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Selected scanned page preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                        )
+                    }
 
+                    // Top-Left Page & Filter Badge
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.72f),
+                        color = Color.Black.copy(alpha = 0.70f),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(10.dp)
                     ) {
                         Text(
-                            text = "Page ${selectedPageIndex + 1}/${pages.size} • ${activePage.filterMode.displayName}",
+                            text = "Page ${safeIndex + 1}/${pages.size} • ${if (showOriginalCompare) "Original" else selectedPage.filterMode.displayName}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
+                    }
+
+                    // Top-Right Before / After Compare Toggle
+                    Surface(
+                        onClick = { showOriginalCompare = !showOriginalCompare },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (showOriginalCompare) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.70f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .testTag("scan_compare_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.CompareArrows,
+                                contentDescription = "Compare before and after",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (showOriginalCompare) "Before" else "Compare",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
 
-                // Scanner Filter Mode Strip (B&W Scan, Magic Color, Grayscale, Lighten, Original)
+                // 7 Pro Scanner Filter Presets (with Anti-Shadow & Adaptive B&W Pro!)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Scanner Filter",
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Text("Pro Scanner Filter", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
                     if (pages.size > 1) {
                         TextButton(
-                            onClick = { viewModel.applyFilterToAllImagePages(activePage.filterMode) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            onClick = { viewModel.applyAllEnhancementsToAllPages(selectedPage) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("apply_filter_all_pages")
                         ) {
-                            Text("Apply to All", maxLines = 1, softWrap = false)
+                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sync All (${pages.size})", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ScannerFilterMode.entries) { filter ->
+                        val isSel = selectedPage.filterMode == filter
                         FilterChip(
-                            selected = activePage.filterMode == filter,
+                            selected = isSel,
                             onClick = {
-                                viewModel.updateEditableImagePage(activePage.copy(filterMode = filter))
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(filterMode = filter))
                             },
                             label = { Text(filter.displayName, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
                             modifier = Modifier.testTag("scan_filter_${filter.name.lowercase()}")
                         )
                     }
                 }
 
-                // Page Reordering Strip
+                // Reorderable Multi-Page Thumbnail Strip
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    itemsIndexed(pages, key = { _, it -> it.id }) { idx, page ->
-                        val isSelected = idx == selectedPageIndex
+                    itemsIndexed(pages, key = { _, item -> item.id }) { idx, page ->
+                        val isSelected = idx == safeIndex
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(84.dp)
-                                .clickable { selectedPageIndex = idx }
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(74.dp, 94.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .size(66.dp, 86.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .border(
                                         width = if (isSelected) 2.5.dp else 1.dp,
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        shape = RoundedCornerShape(8.dp)
+                                        shape = RoundedCornerShape(10.dp)
                                     )
+                                    .clickable { selectedIndex = idx }
                             ) {
                                 Image(
                                     bitmap = page.rawBitmap.asImageBitmap(),
@@ -338,193 +458,365 @@ fun ImageToPdfScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(4.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.65f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
                             }
-                            Row(
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
                                         viewModel.moveImagePage(idx, -1)
-                                        selectedPageIndex = (idx - 1).coerceAtLeast(0)
+                                        if (idx > 0) selectedIndex = idx - 1
                                     },
                                     enabled = idx > 0,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(24.dp)
                                 ) {
-                                    Icon(Icons.Default.ArrowBackIosNew, contentDescription = "Move left", modifier = Modifier.size(12.dp))
+                                    Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Move left", modifier = Modifier.size(16.dp))
                                 }
-                                Text("${idx + 1}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                 IconButton(
                                     onClick = {
                                         viewModel.moveImagePage(idx, 1)
-                                        selectedPageIndex = (idx + 1).coerceAtMost(pages.size - 1)
+                                        if (idx < pages.lastIndex) selectedIndex = idx + 1
                                     },
-                                    enabled = idx < pages.size - 1,
-                                    modifier = Modifier.size(26.dp)
+                                    enabled = idx < pages.lastIndex,
+                                    modifier = Modifier.size(24.dp)
                                 ) {
-                                    Icon(Icons.Default.ArrowForwardIos, contentDescription = "Move right", modifier = Modifier.size(12.dp))
+                                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Move right", modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
                     }
                 }
 
-                // Image Processing Actions for Selected Page
+                // Geometry, Crop & Batch Page Action Strip
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     item {
                         FilterChip(
-                            selected = activePage.autoEdgeCrop,
+                            selected = selectedPage.autoEdgeCrop,
                             onClick = {
-                                viewModel.updateEditableImagePage(
-                                    activePage.copy(autoEdgeCrop = !activePage.autoEdgeCrop)
-                                )
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(autoEdgeCrop = !selectedPage.autoEdgeCrop))
                             },
                             label = { Text("Auto Crop", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("toggle_auto_crop_button")
+                        )
+                    }
+                    item {
+                        val hasManualCrop = selectedPage.cropLeft > 0f || selectedPage.cropRight > 0f ||
+                            selectedPage.cropTop > 0f || selectedPage.cropBottom > 0f
+                        FilterChip(
+                            selected = showManualCropPanel || hasManualCrop,
+                            onClick = { showManualCropPanel = !showManualCropPanel },
+                            label = { Text("Trim Edges", maxLines = 1, softWrap = false) },
                             leadingIcon = { Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("auto_edge_crop_chip")
+                            modifier = Modifier.testTag("toggle_manual_crop_panel")
                         )
                     }
                     item {
                         FilterChip(
-                            selected = activePage.removeBackground,
+                            selected = false,
                             onClick = {
-                                viewModel.updateEditableImagePage(
-                                    activePage.copy(removeBackground = !activePage.removeBackground)
-                                )
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(rotationDegrees = (selectedPage.rotationDegrees + 270) % 360))
                             },
-                            label = { Text("Clean Paper", maxLines = 1, softWrap = false) },
-                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("clean_bg_chip")
+                            label = { Text("Left", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.RotateLeft, contentDescription = "Rotate left", modifier = Modifier.size(16.dp)) }
                         )
                     }
                     item {
-                        IconButton(
+                        FilterChip(
+                            selected = false,
                             onClick = {
-                                viewModel.updateEditableImagePage(
-                                    activePage.copy(rotationDegrees = (activePage.rotationDegrees + 90) % 360)
-                                )
-                            }
-                        ) {
-                            Icon(Icons.Default.RotateRight, contentDescription = "Rotate 90°")
-                        }
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(rotationDegrees = (selectedPage.rotationDegrees + 90) % 360))
+                            },
+                            label = { Text("Right", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate right", modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("rotate_image_button")
+                        )
                     }
                     item {
-                        IconButton(
+                        FilterChip(
+                            selected = selectedPage.flipHorizontal,
                             onClick = {
-                                viewModel.removeImagePage(activePage.id)
-                                selectedPageIndex = (selectedPageIndex - 1).coerceAtLeast(0)
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(flipHorizontal = !selectedPage.flipHorizontal))
+                            },
+                            label = { Text("Flip", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.Flip, contentDescription = "Flip horizontal", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = { viewModel.duplicateImagePage(selectedPage) },
+                            label = { Text("Clone", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate page", modifier = Modifier.size(15.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                viewModel.removeImagePage(selectedPage.id)
+                                selectedIndex = (safeIndex - 1).coerceAtLeast(0)
+                            },
+                            label = { Text("Delete", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) },
+                            leadingIcon = {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                             }
+                        )
+                    }
+                }
+
+                // Expandable 4-Side Manual Crop Trim Panel (ideal for trimming adjacent book pages!)
+                AnimatedVisibility(visible = showManualCropPanel) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = "Remove page",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Default.Crop, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Text("4-Side Precision Edge Trim", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+                                }
+                                TextButton(
+                                    onClick = {
+                                        viewModel.updateEditableImagePage(
+                                            selectedPage.copy(cropLeft = 0f, cropRight = 0f, cropTop = 0f, cropBottom = 0f)
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            CropEdgeSliderRow("Left", selectedPage.cropLeft) { v ->
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(cropLeft = v))
+                            }
+                            CropEdgeSliderRow("Right", selectedPage.cropRight) { v ->
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(cropRight = v))
+                            }
+                            CropEdgeSliderRow("Top", selectedPage.cropTop) { v ->
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(cropTop = v))
+                            }
+                            CropEdgeSliderRow("Bottom", selectedPage.cropBottom) { v ->
+                                showOriginalCompare = false
+                                viewModel.updateEditableImagePage(selectedPage.copy(cropBottom = v))
+                            }
                         }
                     }
                 }
 
-                // Brightness, Contrast & Manual Crop Sliders
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Brightness", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(84.dp))
-                        Slider(
-                            value = activePage.brightness,
-                            onValueChange = {
-                                viewModel.updateEditableImagePage(activePage.copy(brightness = it))
-                            },
-                            valueRange = -70f..70f,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Contrast", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(84.dp))
-                        Slider(
-                            value = activePage.contrast,
-                            onValueChange = {
-                                viewModel.updateEditableImagePage(activePage.copy(contrast = it))
-                            },
-                            valueRange = 0.6f..1.8f,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Crop Edge", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(84.dp))
-                        Slider(
-                            value = activePage.cropInsetFraction,
-                            onValueChange = {
-                                viewModel.updateEditableImagePage(activePage.copy(cropInsetFraction = it))
-                            },
-                            valueRange = 0f..0.22f,
-                            modifier = Modifier.weight(1f)
-                        )
+                // Studio Tone, Contrast & Text Sharpen Card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text("Lighting & Text Sharpness", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+                            }
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateEditableImagePage(
+                                        selectedPage.copy(brightness = 0f, contrast = 1f, sharpen = 0.15f)
+                                    )
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Reset adjustments", modifier = Modifier.size(17.dp))
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Brightness", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
+                            Slider(
+                                value = selectedPage.brightness,
+                                onValueChange = {
+                                    showOriginalCompare = false
+                                    viewModel.updateEditableImagePage(selectedPage.copy(brightness = it))
+                                },
+                                valueRange = -65f..65f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Contrast", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
+                            Slider(
+                                value = selectedPage.contrast,
+                                onValueChange = {
+                                    showOriginalCompare = false
+                                    viewModel.updateEditableImagePage(selectedPage.copy(contrast = it))
+                                },
+                                valueRange = 0.65f..1.75f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sharpen", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
+                            Slider(
+                                value = selectedPage.sharpen,
+                                onValueChange = {
+                                    showOriginalCompare = false
+                                    viewModel.updateEditableImagePage(selectedPage.copy(sharpen = it))
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
 
             HorizontalDivider()
 
-            // PDF Output Configuration
-            OutlinedTextField(
-                value = outputTitle,
-                onValueChange = { outputTitle = it },
-                label = { Text("Output PDF Title") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().testTag("image_pdf_title_input")
-            )
-
-            Text("Page Size & Orientation", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(PdfPageSizeOption.entries) { opt ->
-                    FilterChip(
-                        selected = pageSizeOption == opt,
-                        onClick = { pageSizeOption = opt },
-                        label = { Text(opt.displayName, maxLines = 1, softWrap = false) }
+            // PDF Output & Export Settings Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "PDF Output Settings",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
+
+                    OutlinedTextField(
+                        value = outputTitle,
+                        onValueChange = { outputTitle = it },
+                        label = { Text("PDF File Name", maxLines = 1, softWrap = false) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("image_pdf_title_input")
+                    )
+
+                    Text("Page Size", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PdfPageSizeOption.entries) { opt ->
+                            FilterChip(
+                                selected = pageSize == opt,
+                                onClick = { pageSize = opt },
+                                label = { Text(opt.displayName, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilterChip(
+                            selected = !isLandscape,
+                            onClick = { isLandscape = false },
+                            label = { Text("Portrait", maxLines = 1, softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = isLandscape,
+                            onClick = { isLandscape = true },
+                            label = { Text("Landscape", maxLines = 1, softWrap = false) }
+                        )
+                    }
+
+                    Text("Margins", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PdfMarginOption.entries) { m ->
+                            FilterChip(
+                                selected = margin == m,
+                                onClick = { margin = m },
+                                label = { Text(m.displayName, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+
+                    Text("Compression & Sharpness", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PdfQualityOption.entries) { q ->
+                            FilterChip(
+                                selected = quality == q,
+                                onClick = { quality = q },
+                                label = { Text(q.displayName, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !isLandscape,
-                    onClick = { isLandscape = false },
-                    label = { Text("Portrait", maxLines = 1, softWrap = false) }
-                )
-                FilterChip(
-                    selected = isLandscape,
-                    onClick = { isLandscape = true },
-                    label = { Text("Landscape", maxLines = 1, softWrap = false) }
-                )
-            }
-
-            Text("Page Margins", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(PdfMarginOption.entries) { m ->
-                    FilterChip(
-                        selected = marginOption == m,
-                        onClick = { marginOption = m },
-                        label = { Text(m.displayName, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
-
-            Text("Export PDF Quality", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(PdfQualityOption.entries) { q ->
-                    FilterChip(
-                        selected = qualityOption == q,
-                        onClick = { qualityOption = q },
-                        label = { Text(q.displayName, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
+            // Guarantee full clearance above 3-button / gesture navigation bar
+            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
+    }
+}
+
+@Composable
+private fun CropEdgeSliderRow(
+    label: String,
+    value: Float,
+    onChange: (Float) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "$label ${(value * 100).toInt()}%",
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(78.dp)
+        )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = 0f..0.40f,
+            modifier = Modifier.weight(1f)
+        )
     }
 }

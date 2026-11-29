@@ -84,11 +84,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.FormatAlignCenter
+import androidx.compose.material.icons.filled.FormatStrikethrough
+import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import com.example.R
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
+import com.example.core.database.TextEditAlignment
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
@@ -98,6 +123,7 @@ import java.util.Date
 import java.util.Locale
 
 data class PendingTextLineEdit(
+    val existingAnnotationId: Long? = null,
     val leftNorm: Float,
     val topNorm: Float,
     val rightNorm: Float,
@@ -109,34 +135,78 @@ data class PendingTextLineEdit(
     val isItalic: Boolean,
     val textColorArgb: Int,
     val bgColorArgb: Int,
-    val originalFontHint: String
+    val originalFontHint: String,
+    val alignment: TextEditAlignment = TextEditAlignment.LEFT,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val letterSpacingEm: Float = 0f,
+    val lineSpacingMult: Float = 1.08f,
+    val offsetXNorm: Float = 0f,
+    val offsetYNorm: Float = 0f,
+    val widthExpandNorm: Float = 0f,
+    val bgFeatherPad: Float = 1.0f
+)
+
+data class TextEditSaveResult(
+    val existingAnnotationId: Long?,
+    val payload: TextEditPayload,
+    val fontSizePt: Float,
+    val inkColorArgb: Int
 )
 
 /**
- * In-Place Bangla & English PDF Text Line / Word Editor Dialog.
- * Preserves exact PDF font style, size, bold/italic weight, ink color, and auto-sampled paper background.
+ * Pro In-Place Bangla & English PDF Text Line / Word Editor Dialog.
+ * Includes Live WYSIWYG Preview, Word Find & Replace, Bangla Quick-Assist, Typography Match,
+ * Alignment, Underline/Strike, Fine Position Nudge, and Auto-Matched Paper Blend.
  */
 @Composable
 fun InPlaceTextEditDialog(
     initial: PendingTextLineEdit,
-    onSave: (
-        editedText: String,
-        fontFamily: TextEditFontFamily,
-        isBold: Boolean,
-        isItalic: Boolean,
-        fontSizePt: Float,
-        inkColorArgb: Int,
-        bgColorArgb: Int
-    ) -> Unit,
+    onSave: (TextEditSaveResult) -> Unit,
+    onDeleteExisting: ((Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var text by remember(initial) { mutableStateOf(initial.initialText) }
     var fontFamily by remember(initial) { mutableStateOf(initial.fontFamily) }
     var isBold by remember(initial) { mutableStateOf(initial.isBold) }
     var isItalic by remember(initial) { mutableStateOf(initial.isItalic) }
-    var fontSize by remember(initial) { mutableFloatStateOf(initial.fontSizePt.coerceIn(7f, 42f)) }
+    var isUnderline by remember(initial) { mutableStateOf(initial.isUnderline) }
+    var isStrike by remember(initial) { mutableStateOf(initial.isStrikethrough) }
+    var alignment by remember(initial) { mutableStateOf(initial.alignment) }
+    var fontSize by remember(initial) { mutableFloatStateOf(initial.fontSizePt.coerceIn(6f, 48f)) }
     var inkColor by remember(initial) { mutableIntStateOf(initial.textColorArgb) }
     var bgColor by remember(initial) { mutableIntStateOf(initial.bgColorArgb) }
+    var letterSpacingEm by remember(initial) { mutableFloatStateOf(initial.letterSpacingEm) }
+    var lineSpacingMult by remember(initial) { mutableFloatStateOf(initial.lineSpacingMult) }
+    var offsetXNorm by remember(initial) { mutableFloatStateOf(initial.offsetXNorm) }
+    var offsetYNorm by remember(initial) { mutableFloatStateOf(initial.offsetYNorm) }
+    var widthExpandNorm by remember(initial) { mutableFloatStateOf(initial.widthExpandNorm) }
+    var bgFeatherPad by remember(initial) { mutableFloatStateOf(initial.bgFeatherPad) }
+
+    var showFindReplace by remember { mutableStateOf(false) }
+    var findWord by remember { mutableStateOf("") }
+    var replaceWord by remember { mutableStateOf("") }
+    var showFineAdjust by remember { mutableStateOf(false) }
+
+    val containsBengali = remember(text, fontFamily) {
+        text.any { it in '\u0980'..'\u09FF' } ||
+            fontFamily == TextEditFontFamily.BENGALI_SANS ||
+            fontFamily == TextEditFontFamily.BENGALI_SERIF
+    }
+
+    val previewFontFamily = remember(fontFamily, containsBengali) {
+        when (fontFamily) {
+            TextEditFontFamily.BENGALI_SANS -> FontFamily(Font(R.font.noto_sans_bengali))
+            TextEditFontFamily.BENGALI_SERIF -> FontFamily(Font(R.font.noto_serif_bengali))
+            TextEditFontFamily.ENGLISH_SERIF -> FontFamily(Font(R.font.playfair_display))
+            TextEditFontFamily.ENGLISH_SANS -> FontFamily(Font(R.font.plus_jakarta_sans))
+            TextEditFontFamily.MONO -> FontFamily(Font(R.font.jetbrains_mono))
+            TextEditFontFamily.MATCH_AUTO -> {
+                if (containsBengali) FontFamily(Font(R.font.noto_sans_bengali))
+                else FontFamily(Font(R.font.plus_jakarta_sans))
+            }
+        }
+    }
 
     val inkPalette = listOf(
         initial.textColorArgb,
@@ -145,6 +215,7 @@ fun InPlaceTextEditDialog(
         0xFFDC2626.toInt(),
         0xFFEA580C.toInt(),
         0xFF15803D.toInt(),
+        0xFF7C3AED.toInt(),
         0xFFFFFFFF.toInt()
     ).distinct()
 
@@ -154,23 +225,55 @@ fun InPlaceTextEditDialog(
         0xFFFDF8EE.toInt(),
         0xFFEFF6FF.toInt(),
         0xFFDBEAFE.toInt(),
+        0xFFFEF3C7.toInt(),
         0xFF1D4ED8.toInt(),
         0x00000000
     ).distinct()
 
+    val banglaQuickSymbols = remember {
+        listOf("।", "—", "‘", "’", "“", "”", "৳", "ঃ", "ং", "ঁ", "০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯")
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text("Edit PDF Text (Bangla / English)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                if (initial.originalFontHint.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Matched Font: ${initial.originalFontHint.take(28)}",
+                        text = if (initial.existingAnnotationId != null) "Edit PDF Patch" else "Pro PDF Text Editor",
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append(if (containsBengali) "বাংলা • Unicode HarfBuzz" else "English • Vector Patch")
+                            if (initial.originalFontHint.isNotBlank()) {
+                                append(" • ")
+                                append(initial.originalFontHint.take(18))
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { showFindReplace = !showFindReplace },
+                    modifier = Modifier.size(34.dp).testTag("toggle_find_replace_word")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FindReplace,
+                        contentDescription = "Find & replace word",
+                        tint = if (showFindReplace) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -180,17 +283,124 @@ fun InPlaceTextEditDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Live WYSIWYG Preview Box on Exact Matched Paper Background
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (bgColor == 0) MaterialTheme.colorScheme.surfaceVariant else Color(bgColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                ) {
+                    Text(
+                        text = text.ifBlank { "Preview appears here…" },
+                        fontFamily = previewFontFamily,
+                        fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
+                        fontSize = fontSize.coerceIn(11f, 22f).sp,
+                        letterSpacing = (letterSpacingEm * 10f).sp,
+                        lineHeight = (fontSize.coerceIn(11f, 22f) * lineSpacingMult).sp,
+                        textDecoration = when {
+                            isUnderline && isStrike -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                            isUnderline -> TextDecoration.Underline
+                            isStrike -> TextDecoration.LineThrough
+                            else -> TextDecoration.None
+                        },
+                        textAlign = when (alignment) {
+                            TextEditAlignment.CENTER -> TextAlign.Center
+                            TextEditAlignment.RIGHT -> TextAlign.End
+                            TextEditAlignment.LEFT -> TextAlign.Start
+                        },
+                        color = Color(inkColor),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+
+                // Optional Quick Word Find & Replace Bar (great for rapid Bangla/English spelling fixes!)
+                AnimatedVisibility(visible = showFindReplace) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = findWord,
+                                    onValueChange = { findWord = it },
+                                    placeholder = { Text("Find word", style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = replaceWord,
+                                    onValueChange = { replaceWord = it },
+                                    placeholder = { Text("Replace", style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (findWord.isNotEmpty()) {
+                                            text = text.replace(findWord, replaceWord)
+                                            findWord = ""
+                                            replaceWord = ""
+                                        }
+                                    },
+                                    enabled = findWord.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Replace Word", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Main Bangla / English Editable Input
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Edit words or spelling") },
+                    label = { Text("Edit Bangla / English text", maxLines = 1, softWrap = false) },
                     minLines = 2,
                     maxLines = 5,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().testTag("inplace_text_edit_input")
                 )
 
+                // Quick Bangla Punctuation & Digit Assist Bar
+                if (containsBengali) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        items(banglaQuickSymbols) { sym ->
+                            Surface(
+                                onClick = { text += sym },
+                                shape = RoundedCornerShape(7.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            ) {
+                                Text(
+                                    text = sym,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Font Family Selector (Bangla Sans / Bangla Serif / Serif / Sans / Mono)
-                Text("Font Match", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                Text("Typography Match", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(TextEditFontFamily.entries) { fam ->
                         FilterChip(
@@ -201,34 +411,88 @@ fun InPlaceTextEditDialog(
                     }
                 }
 
-                // Bold / Italic + Size Slider
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = isBold,
-                        onClick = { isBold = !isBold },
-                        label = { Text("Bold", maxLines = 1, softWrap = false) },
-                        leadingIcon = { Icon(Icons.Default.FormatBold, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                    FilterChip(
-                        selected = isItalic,
-                        onClick = { isItalic = !isItalic },
-                        label = { Text("Italic", maxLines = 1, softWrap = false) },
-                        leadingIcon = { Icon(Icons.Default.FormatItalic, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
+                // Style & Alignment Compact Strip
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        FilterChip(
+                            selected = isBold,
+                            onClick = { isBold = !isBold },
+                            label = { Text("B", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.FormatBold, contentDescription = "Bold", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = isItalic,
+                            onClick = { isItalic = !isItalic },
+                            label = { Text("I", fontStyle = FontStyle.Italic, maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.FormatItalic, contentDescription = "Italic", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = isUnderline,
+                            onClick = { isUnderline = !isUnderline },
+                            label = { Text("U", textDecoration = TextDecoration.Underline, maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.FormatUnderlined, contentDescription = "Underline", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = isStrike,
+                            onClick = { isStrike = !isStrike },
+                            label = { Text("S", textDecoration = TextDecoration.LineThrough, maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.FormatStrikethrough, contentDescription = "Strikethrough", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    items(TextEditAlignment.entries) { alignOpt ->
+                        val alignIcon = when (alignOpt) {
+                            TextEditAlignment.LEFT -> Icons.AutoMirrored.Filled.FormatAlignLeft
+                            TextEditAlignment.CENTER -> Icons.Default.FormatAlignCenter
+                            TextEditAlignment.RIGHT -> Icons.AutoMirrored.Filled.FormatAlignRight
+                        }
+                        FilterChip(
+                            selected = alignment == alignOpt,
+                            onClick = { alignment = alignOpt },
+                            label = { Text(alignOpt.displayName, maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(alignIcon, contentDescription = alignOpt.displayName, modifier = Modifier.size(15.dp)) }
+                        )
+                    }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Size ${fontSize.toInt()}pt", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.width(64.dp))
+                // Precision Font Size Stepper + Slider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${fontSize.toInt()}pt",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width(38.dp)
+                    )
+                    IconButton(
+                        onClick = { fontSize = (fontSize - 1f).coerceAtLeast(6f) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Smaller font", modifier = Modifier.size(16.dp))
+                    }
                     Slider(
                         value = fontSize,
                         onValueChange = { fontSize = it },
-                        valueRange = 7f..38f,
+                        valueRange = 6f..48f,
                         modifier = Modifier.weight(1f)
                     )
+                    IconButton(
+                        onClick = { fontSize = (fontSize + 1f).coerceAtMost(48f) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Larger font", modifier = Modifier.size(16.dp))
+                    }
                 }
 
                 // Ink Color Swatches
@@ -252,7 +516,7 @@ fun InPlaceTextEditDialog(
                 }
 
                 // Background Cover Swatches (Auto-matched from PDF!)
-                Text("Background Blend (Auto-Matched)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                Text("Paper Background Blend (Auto-Matched)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(bgPalette) { col ->
                         val selected = bgColor == col
@@ -275,28 +539,149 @@ fun InPlaceTextEditDialog(
                         }
                     }
                 }
+
+                // Collapsible Fine Position, Spacing & Box-Width Controls
+                Surface(
+                    onClick = { showFineAdjust = !showFineAdjust },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Fine Position, Spacing & Width",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Text(
+                            text = if (showFineAdjust) "Hide" else "Adjust",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showFineAdjust) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Position Nudge Buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Nudge", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(onClick = { offsetXNorm = (offsetXNorm - 0.005f).coerceAtLeast(-0.10f) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Move left", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { offsetXNorm = (offsetXNorm + 0.005f).coerceAtMost(0.10f) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Move right", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { offsetYNorm = (offsetYNorm - 0.004f).coerceAtLeast(-0.10f) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = { offsetYNorm = (offsetYNorm + 0.004f).coerceAtMost(0.10f) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                                }
+                                TextButton(
+                                    onClick = {
+                                        offsetXNorm = 0f
+                                        offsetYNorm = 0f
+                                        widthExpandNorm = 0f
+                                        letterSpacingEm = 0f
+                                        lineSpacingMult = 1.08f
+                                        bgFeatherPad = 1.0f
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Track", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(52.dp), maxLines = 1, softWrap = false)
+                            Slider(value = letterSpacingEm, onValueChange = { letterSpacingEm = it }, valueRange = -0.04f..0.22f, modifier = Modifier.weight(1f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Box W", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(52.dp), maxLines = 1, softWrap = false)
+                            Slider(value = widthExpandNorm, onValueChange = { widthExpandNorm = it }, valueRange = -0.05f..0.40f, modifier = Modifier.weight(1f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Mask", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(52.dp), maxLines = 1, softWrap = false)
+                            Slider(value = bgFeatherPad, onValueChange = { bgFeatherPad = it }, valueRange = 0.5f..2.2f, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(text, fontFamily, isBold, isItalic, fontSize, inkColor, bgColor)
+                    val payload = TextEditPayload(
+                        editedText = text,
+                        fontFamily = fontFamily,
+                        isBold = isBold,
+                        isItalic = isItalic,
+                        bgColorArgb = bgColor,
+                        originalFontHint = initial.originalFontHint,
+                        alignment = alignment,
+                        isUnderline = isUnderline,
+                        isStrikethrough = isStrike,
+                        letterSpacingEm = letterSpacingEm,
+                        lineSpacingMult = lineSpacingMult,
+                        offsetXNorm = offsetXNorm,
+                        offsetYNorm = offsetYNorm,
+                        widthExpandNorm = widthExpandNorm,
+                        bgFeatherPad = bgFeatherPad
+                    )
+                    onSave(
+                        TextEditSaveResult(
+                            existingAnnotationId = initial.existingAnnotationId,
+                            payload = payload,
+                            fontSizePt = fontSize,
+                            inkColorArgb = inkColor
+                        )
+                    )
                 },
                 modifier = Modifier.testTag("inplace_text_edit_confirm")
             ) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text("Apply Edit", maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", maxLines = 1, softWrap = false)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initial.existingAnnotationId != null && onDeleteExisting != null) {
+                    TextButton(onClick = { onDeleteExisting(initial.existingAnnotationId) }) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
             }
         }
     )
 }
 
 /**
- * Pick any detected Bangla or English text line on the current PDF page for exact word editing.
+ * Pick any detected Bangla or English text line on the current PDF page for exact word editing,
+ * with live search filter and script badges.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -305,6 +690,12 @@ fun PageTextLinesPickerSheet(
     onSelectLine: (PositionedTextLine) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var filterQuery by remember { mutableStateOf("") }
+    val visibleLines = remember(lines, filterQuery) {
+        if (filterQuery.isBlank()) lines
+        else lines.filter { it.text.contains(filterQuery, ignoreCase = true) }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
@@ -312,22 +703,40 @@ fun PageTextLinesPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(440.dp)
+                .height(480.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 20.dp)
         ) {
             Text(
-                text = "Tap Any Line to Edit Words (${lines.size})",
+                text = "Tap Any Line to Edit Words (${visibleLines.size}/${lines.size})",
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            if (lines.isEmpty()) {
+            if (lines.isNotEmpty()) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Search Bangla or English word on page…", maxLines = 1, softWrap = false) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (visibleLines.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "No embedded text detected on this page (it may be a scanned image). Tap anywhere on the page with 'Edit Text' active to place an inline text patch.",
+                        text = if (lines.isEmpty()) {
+                            "No embedded text detected on this page (it may be a scanned image). Tap anywhere on the page with 'Edit Text' active to place a Bangla or English text patch."
+                        } else {
+                            "No lines match \"$filterQuery\"."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -338,18 +747,18 @@ fun PageTextLinesPickerSheet(
                     contentPadding = PaddingValues(bottom = 24.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(lines, key = { it.id }) { line ->
+                    items(visibleLines, key = { it.id }) { line ->
                         Surface(
                             onClick = {
                                 onDismiss()
                                 onSelectLine(line)
                             },
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -360,13 +769,32 @@ fun PageTextLinesPickerSheet(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "${if (line.isBengali) "Bangla" else "English"} • ${line.fontSizePt.toInt()}pt${if (line.isBold) " • Bold" else ""}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (line.isBengali) Color(0xFF10B981).copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = if (line.isBengali) "বাংলা" else "English",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (line.isBengali) Color(0xFF047857) else MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "${line.fontSizePt.toInt()}pt${if (line.isBold) " • Bold" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                                 Icon(
                                     imageVector = Icons.Default.Edit,

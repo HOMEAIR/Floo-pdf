@@ -1030,6 +1030,32 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("Applied ${filterMode.displayName} to all ${_imageToPdfPages.value.size} pages")
     }
 
+    fun applyAllEnhancementsToAllPages(source: EditableImagePage) {
+        _imageToPdfPages.value = _imageToPdfPages.value.map {
+            it.copy(
+                filterMode = source.filterMode,
+                brightness = source.brightness,
+                contrast = source.contrast,
+                sharpen = source.sharpen,
+                autoEdgeCrop = source.autoEdgeCrop
+            )
+        }
+        showBanner("Synced filter & lighting to all ${_imageToPdfPages.value.size} pages")
+    }
+
+    fun duplicateImagePage(page: EditableImagePage) {
+        val current = _imageToPdfPages.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == page.id }
+        val clone = page.copy(id = System.nanoTime())
+        if (idx >= 0) {
+            current.add(idx + 1, clone)
+        } else {
+            current.add(clone)
+        }
+        _imageToPdfPages.value = current
+        showBanner("Duplicated page")
+    }
+
     fun addSampleScannedImagePage() {
         val nextNum = _imageToPdfPages.value.size + 1
         val bmp = DocumentConverters.createSampleScannedPageBitmap(nextNum)

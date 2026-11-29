@@ -994,6 +994,16 @@ fun createReaderColorFilter(mode: ReaderColorFilterMode): ColorMatrixColorFilter
                 )
             )
         )
+        ReaderColorFilterMode.EYE_RELAX_AMBER -> ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    0.96f, 0.02f, 0f, 0f, 4f,
+                    0.01f, 0.89f, 0f, 0f, 0f,
+                    0f, 0f, 0.72f, 0f, -8f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
         ReaderColorFilterMode.SEPIA -> ColorMatrixColorFilter(
             ColorMatrix(
                 floatArrayOf(
@@ -1010,6 +1020,26 @@ fun createReaderColorFilter(mode: ReaderColorFilterMode): ColorMatrixColorFilter
                     0.82f, 0f, 0f, 0f, -6f,
                     0f, 0.94f, 0f, 0f, 4f,
                     0f, 0f, 0.84f, 0f, -4f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        ReaderColorFilterMode.EYE_RELAX_MINT -> ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    0.85f, 0f, 0f, 0f, -2f,
+                    0f, 0.94f, 0f, 0f, 3f,
+                    0f, 0f, 0.91f, 0f, 2f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        ReaderColorFilterMode.EYE_RELAX_TWILIGHT -> ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    -0.78f, 0f, 0f, 0f, 224f,
+                    0f, -0.76f, 0f, 0f, 226f,
+                    0f, 0f, -0.72f, 0f, 232f,
                     0f, 0f, 0f, 1f, 0f
                 )
             )

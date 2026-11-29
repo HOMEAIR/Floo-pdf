@@ -63,10 +63,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.example.core.display.AdaptiveRefreshRateController
 import com.example.core.display.LocalRefreshRateBooster
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.ui.screens.CreateNotebookScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DocToPdfScreen
 import com.example.ui.screens.DocumentScannerScreen
+import com.example.ui.screens.FolioBookSplashOverlay
 import com.example.ui.screens.ImageToPdfScreen
 import com.example.ui.screens.PdfManagementStudioScreen
 import com.example.ui.screens.ReaderEditorScreen
@@ -90,6 +92,10 @@ class MainActivity : ComponentActivity() {
             viewModel.handleIncomingIntent(intent)
         }
 
+        val isExternalOpenIntent = intent?.action == Intent.ACTION_VIEW ||
+            intent?.action == Intent.ACTION_SEND ||
+            intent?.action == Intent.ACTION_SEND_MULTIPLE
+
         setContent {
             val settings by viewModel.userSettings.collectAsStateWithLifecycle()
 
@@ -106,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     FolioAppRoot(
                         viewModel = viewModel,
+                        showSplashOnStart = !isExternalOpenIntent,
                         onSmoothExitApp = {
                             finish()
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -149,9 +156,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FolioAppRoot(
     viewModel: FolioViewModel,
+    showSplashOnStart: Boolean = false,
     onSmoothExitApp: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
+    var showLaunchBookSplash by rememberSaveable { mutableStateOf(showSplashOnStart) }
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val dashboardSection by viewModel.dashboardSection.collectAsStateWithLifecycle()
     val selectedFolder by viewModel.selectedFolderFilter.collectAsStateWithLifecycle()
@@ -555,6 +564,20 @@ fun FolioAppRoot(
                     }
                 }
             }
+        }
+
+        // 3D V-Shaped Book Opening -> Pages Flipping -> Book Closing Launch Splash
+        if (showLaunchBookSplash && currentScreen == AppScreen.DASHBOARD) {
+            FolioBookSplashOverlay(
+                onPlayPageFlipSound = {
+                    if (settings.masterSoundEnabled && settings.pageTurnSoundEnabled) {
+                        viewModel.soundEngine.playPageTurn(isFast = false)
+                    }
+                },
+                onFinished = {
+                    showLaunchBookSplash = false
+                }
+            )
         }
     }
 }

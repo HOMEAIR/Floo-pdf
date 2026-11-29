@@ -392,15 +392,59 @@ fun ReaderEditorScreen(
 
     val readerBgColor = when (settings.readerFilterMode) {
         ReaderColorFilterMode.NIGHT_INVERT -> Color(0xFF0E0E10)
+        ReaderColorFilterMode.EYE_RELAX_TWILIGHT -> Color(0xFF141C26)
         ReaderColorFilterMode.SEPIA -> Color(0xFFE7D9BE)
+        ReaderColorFilterMode.EYE_RELAX_AMBER -> Color(0xFFF0DFBA)
         ReaderColorFilterMode.CREAM -> Color(0xFFF3ECE0)
         ReaderColorFilterMode.EYE_CARE_GREEN -> Color(0xFFDCECD9)
+        ReaderColorFilterMode.EYE_RELAX_MINT -> Color(0xFFDCECE7)
         ReaderColorFilterMode.NORMAL -> MaterialTheme.colorScheme.background
     }
 
-    // Helper: open In-Place Bangla/English Text Line Editor with exact auto-sampled PDF colors
+    // Helper: open Pro In-Place Bangla/English Text Line Editor with exact auto-sampled PDF colors (or reopen existing patch)
     fun openTextLineEditor(line: PositionedTextLine) {
-        val (inkArgb, bgArgb) = viewModel.pdfEngine.sampleLineColorsFromBitmap(currentBmp, line)
+        // Check if user already placed a TEXT_EDIT patch over this line -> reopen it instead of stacking duplicates!
+        val existingPatch = pageAnnotations.lastOrNull { ann ->
+            if (ann.toolType != AnnotationToolType.TEXT_EDIT.name) return@lastOrNull false
+            val pts = ann.getPoints()
+            if (pts.size < 2) return@lastOrNull false
+            val cx = (line.leftNorm + line.rightNorm) * 0.5f
+            val cy = (line.topNorm + line.bottomNorm) * 0.5f
+            cx in (minOf(pts[0].x, pts[1].x) - 0.02f)..(maxOf(pts[0].x, pts[1].x) + 0.02f) &&
+                cy in (minOf(pts[0].y, pts[1].y) - 0.015f)..(maxOf(pts[0].y, pts[1].y) + 0.015f)
+        }
+        if (existingPatch != null) {
+            val payload = TextEditPayload.decode(existingPatch.textContent)
+            val pts = existingPatch.getPoints()
+            pendingTextLineEdit = PendingTextLineEdit(
+                existingAnnotationId = existingPatch.id,
+                leftNorm = minOf(pts[0].x, pts[1].x),
+                topNorm = minOf(pts[0].y, pts[1].y),
+                rightNorm = maxOf(pts[0].x, pts[1].x),
+                bottomNorm = maxOf(pts[0].y, pts[1].y),
+                initialText = payload.editedText,
+                fontSizePt = existingPatch.strokeWidth,
+                fontFamily = payload.fontFamily,
+                isBold = payload.isBold,
+                isItalic = payload.isItalic,
+                textColorArgb = existingPatch.colorArgb,
+                bgColorArgb = payload.bgColorArgb,
+                originalFontHint = payload.originalFontHint.ifBlank { line.fontName },
+                alignment = payload.alignment,
+                isUnderline = payload.isUnderline,
+                isStrikethrough = payload.isStrikethrough,
+                letterSpacingEm = payload.letterSpacingEm,
+                lineSpacingMult = payload.lineSpacingMult,
+                offsetXNorm = payload.offsetXNorm,
+                offsetYNorm = payload.offsetYNorm,
+                widthExpandNorm = payload.widthExpandNorm,
+                bgFeatherPad = payload.bgFeatherPad
+            )
+            return
+        }
+
+        // Note: sampleLineColorsFromBitmap returns Pair(bgColorArgb, inkColorArgb)
+        val (bgArgb, inkArgb) = viewModel.pdfEngine.sampleLineColorsFromBitmap(currentBmp, line)
         val family = when {
             line.isBengali && line.fontName.contains("serif", ignoreCase = true) -> TextEditFontFamily.BENGALI_SERIF
             line.isBengali -> TextEditFontFamily.BENGALI_SANS
@@ -1127,37 +1171,50 @@ fun ReaderEditorScreen(
 
     // ==================== MODALS & DIALOGS ====================
 
-    // 1. In-Place Bangla & English PDF Text Line / Word Editor Dialog
+    // 1. Pro In-Place Bangla & English PDF Text Line / Word Editor Dialog
     pendingTextLineEdit?.let { editReq ->
         InPlaceTextEditDialog(
             initial = editReq,
-            onSave = { editedText, fontFamily, isBold, isItalic, fontSizePt, inkColorArgb, bgColorArgb ->
-                val payload = TextEditPayload(
-                    editedText = editedText,
-                    fontFamily = fontFamily,
-                    isBold = isBold,
-                    isItalic = isItalic,
-                    bgColorArgb = bgColorArgb,
-                    originalFontHint = editReq.originalFontHint
-                )
+            onSave = { result ->
                 val boundsPoints = listOf(
                     NormalizedPoint(editReq.leftNorm, editReq.topNorm),
                     NormalizedPoint(editReq.rightNorm, editReq.bottomNorm)
                 )
-                viewModel.commitAnnotation(
-                    AnnotationEntity(
-                        documentId = document.id,
-                        pageIndex = currentPageIndex,
-                        toolType = AnnotationToolType.TEXT_EDIT.name,
-                        colorArgb = inkColorArgb,
-                        strokeWidth = fontSizePt,
-                        opacity = 1.0f,
-                        pointsEncoded = NormalizedPoint.encodeList(boundsPoints),
-                        textContent = payload.encode(),
-                        scaleFactor = 1.0f
+                val existingId = result.existingAnnotationId
+                val existingAnn = if (existingId != null) {
+                    annotations.firstOrNull { it.id == existingId }
+                } else null
+
+                if (existingAnn != null) {
+                    viewModel.updateAnnotation(
+                        existingAnn.copy(
+                            colorArgb = result.inkColorArgb,
+                            strokeWidth = result.fontSizePt,
+                            textContent = result.payload.encode()
+                        )
                     )
-                )
-                viewModel.showBanner("Updated PDF text line")
+                    viewModel.showBanner("Updated PDF text patch")
+                } else {
+                    viewModel.commitAnnotation(
+                        AnnotationEntity(
+                            documentId = document.id,
+                            pageIndex = currentPageIndex,
+                            toolType = AnnotationToolType.TEXT_EDIT.name,
+                            colorArgb = result.inkColorArgb,
+                            strokeWidth = result.fontSizePt,
+                            opacity = 1.0f,
+                            pointsEncoded = NormalizedPoint.encodeList(boundsPoints),
+                            textContent = result.payload.encode(),
+                            scaleFactor = 1.0f
+                        )
+                    )
+                    viewModel.showBanner("Applied Bangla/English PDF text edit")
+                }
+                pendingTextLineEdit = null
+            },
+            onDeleteExisting = { annId ->
+                viewModel.eraseAnnotation(annId)
+                viewModel.showBanner("Removed text edit patch")
                 pendingTextLineEdit = null
             },
             onDismiss = { pendingTextLineEdit = null }
@@ -2336,13 +2393,23 @@ private fun ReadingDisplaySettingsSheet(
                 }
             }
 
-            Text("Paper & Eye-Comfort Filter", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+            Text("Book & Eye-Relaxation Theme", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ReaderColorFilterMode.entries) { f ->
                     FilterChip(
                         selected = settings.readerFilterMode == f,
                         onClick = { onSelectFilter(f) },
-                        label = { Text(f.displayName, maxLines = 1, softWrap = false) }
+                        label = { Text(f.displayName, maxLines = 1, softWrap = false) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(f.swatchHex))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                            )
+                        },
+                        modifier = Modifier.testTag("reader_filter_${f.name.lowercase()}")
                     )
                 }
             }
