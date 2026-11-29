@@ -160,6 +160,7 @@ fun FolioAppRoot(
     onSmoothExitApp: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
+    FolioAppUpdateController()
     var showLaunchBookSplash by rememberSaveable { mutableStateOf(showSplashOnStart) }
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val dashboardSection by viewModel.dashboardSection.collectAsStateWithLifecycle()
