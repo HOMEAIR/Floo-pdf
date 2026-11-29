@@ -152,23 +152,14 @@ fun PdfManagementStudioScreen(
                             IconButton(onClick = onBack, modifier = Modifier.testTag("studio_back_button")) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "PDF Studio",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${doc.title} (${doc.pageCount}P • ${FolioViewModel.formatBytes(doc.fileSizeBytes)})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = "PDF Studio",
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
 
                         OutlinedButton(

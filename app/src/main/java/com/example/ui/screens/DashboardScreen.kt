@@ -457,25 +457,16 @@ private fun DashboardTopBar(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentSectionTitle,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (documentCount == 1) "1 PDF in Library" else "$documentCount PDFs",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = currentSectionTitle,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
 
                 Row(
@@ -1037,9 +1028,10 @@ private fun DocumentBookCoverGridItem(
     onPrint: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val thumbWidth = com.example.core.performance.SilentPerformanceBoosterEngine.optimalCoverThumbnailWidthPx
     var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) {
         mutableStateOf(
-            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, 0, 420) else null
+            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, 0, thumbWidth) else null
         )
     }
     var showMenu by remember { mutableStateOf(false) }
@@ -1049,7 +1041,7 @@ private fun DocumentBookCoverGridItem(
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
                 pageIndex = 0,
-                targetWidthPx = 420
+                targetWidthPx = thumbWidth
             )
         }
     }
@@ -1835,16 +1827,13 @@ fun ThemeAndSoundSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Landscape 2-Page Spread", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                    Text(
-                        text = if (settings.landscapeTwoPageSpread) "2 pages side-by-side in landscape" else "1 full-width page in landscape",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = "Landscape 2-Page Spread",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.weight(1f)
+                )
                 Switch(
                     checked = settings.landscapeTwoPageSpread,
                     onCheckedChange = onToggleLandscapeSpread,
@@ -1863,15 +1852,7 @@ fun ThemeAndSoundSettingsSheet(
             }
 
             Spacer(modifier = Modifier.height(2.dp))
-            Text("Display Refresh Rate (120Hz / 90Hz / 60Hz)", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-            Text(
-                text = "Auto boosts to 120Hz on motion & steps down in background",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text("Display Refresh Rate", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(RefreshRateMode.entries) { hzMode ->
                     FilterChip(

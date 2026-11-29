@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         enableEdgeToEdge()
+        com.example.core.performance.SilentPerformanceBoosterEngine.init(applicationContext)
         refreshRateController = AdaptiveRefreshRateController(this, lifecycleScope)
 
         if (savedInstanceState == null) {
@@ -176,6 +177,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         viewModel.persistSessionNow()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.core.performance.SilentPerformanceBoosterEngine.runSilentStorageAndCacheMaintenance(
+                applicationContext,
+                aggressive = false
+            )
+        }
         super.onStop()
     }
 

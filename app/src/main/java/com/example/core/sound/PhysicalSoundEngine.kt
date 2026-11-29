@@ -189,6 +189,71 @@ class PhysicalSoundEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Synthesizes a realistic physical rubber-on-paper rubbing sound ("rubber diye khata moshar sound"):
+     * combines warm low-mid elastic rubber grip resonance, soft paper-fiber friction whisper,
+     * and subtle speed-reactive micro-haptic pulses when actively rubbing off ink/graphite.
+     */
+    fun playPhysicalRubberEraseTick(speedNormalized: Float = 0.6f, rubbingInk: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (now - lastStrokeSoundTime < 48L) return
+        lastStrokeSoundTime = now
+
+        val clampedSpeed = speedNormalized.coerceIn(0.15f, 1.0f)
+        if (hapticsEnabled && rubbingInk) {
+            triggerHaptic(
+                durationMs = 6L,
+                amplitude = (24 + (clampedSpeed * 34f).toInt()).coerceIn(20, 64)
+            )
+        }
+
+        if (!masterSoundEnabled || !eraserSoundEnabled || writingVolume <= 0.01f) return
+
+        scope.launch {
+            try {
+                val durationMs = 58
+                val numSamples = (sampleRate * durationMs) / 1000
+                val buffer = ShortArray(numSamples)
+
+                var lp1 = 0f
+                var lp2 = 0f
+                var hpPrev = 0f
+                var lastNoise = 0f
+                val inkBoost = if (rubbingInk) 1.0f else 0.58f
+                val vol = (writingVolume * inkBoost * (0.55f + 0.45f * clampedSpeed)).coerceIn(0f, 1f)
+                val rubberGripFreq = 210.0 + clampedSpeed * 195.0
+
+                for (i in 0 until numSamples) {
+                    val t = i.toFloat() / numSamples
+                    // Soft attack/decay rub envelope
+                    val env = sin(t * PI).toFloat()
+                    val noise = Random.nextFloat() * 2f - 1f
+
+                    // Band-passed paper-grain friction (warm muted sweep)
+                    val hp = 0.80f * (hpPrev + noise - lastNoise)
+                    lastNoise = noise
+                    hpPrev = hp
+
+                    val alpha = (0.09f + 0.12f * clampedSpeed).coerceIn(0.08f, 0.24f)
+                    lp1 = alpha * hp + (1f - alpha) * lp1
+                    lp2 = alpha * lp1 + (1f - alpha) * lp2
+
+                    // Elastic rubber-against-paper grip thrum (soft damped resonance)
+                    val gripWave = sin(2.0 * PI * rubberGripFreq * (i.toDouble() / sampleRate)).toFloat()
+                    val rubberBody = lp2 * 0.78f + (gripWave * (0.28f + 0.35f * lp1) * (if (rubbingInk) 0.34f else 0.18f))
+
+                    val sample = (rubberBody * env * vol * 16500f).toInt().coerceIn(
+                        Short.MIN_VALUE.toInt(),
+                        Short.MAX_VALUE.toInt()
+                    )
+                    buffer[i] = sample.toShort()
+                }
+                playPcmBuffer(buffer)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun triggerHaptic(durationMs: Long = 10L, amplitude: Int = 60) {
         if (!hapticsEnabled) return
         try {

@@ -107,8 +107,8 @@ fun PhysicalBookCurlView(
 
     LaunchedEffect(currentPageIndex, currentBitmap) {
         val oldIdx = pendingOldPageIndex
-        if (oldIdx != null && currentPageIndex != oldIdx) {
-            // New page index & bitmap are live — seamlessly hand back to normal state
+        if (oldIdx != null && currentPageIndex != oldIdx && currentBitmap != null && !currentBitmap.isRecycled) {
+            // New page index AND non-null bitmap are live — seamlessly hand back to normal state with ZERO white flash!
             pendingLandingBitmap = null
             pendingLandingRightBitmap = null
             pendingOldPageIndex = null

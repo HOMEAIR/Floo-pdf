@@ -62,6 +62,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,6 +90,8 @@ import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.HorizontalRule
@@ -329,7 +332,7 @@ fun ReaderEditorScreen(
             viewModel.setActiveTool(AnnotationToolType.NONE)
             return
         }
-        if (hasUnsavedSessionEdits && annotations.isNotEmpty()) {
+        if (hasUnsavedSessionEdits) {
             showExitSaveCopyDialog = true
         } else {
             onBack()
@@ -402,8 +405,8 @@ fun ReaderEditorScreen(
     var pendingTextLineEdit by remember { mutableStateOf<PendingTextLineEdit?>(null) }
     var autoScrollActive by remember { mutableStateOf(false) }
 
-    // Pre-rendered High-DPI Bitmaps (seeded synchronously from L1 RAM cache on Frame 0 so Recents resume has ZERO flash!)
-    var currentBmp by remember(effectiveFilePath, currentPageIndex) {
+    // Pre-rendered High-DPI Bitmaps (keyed ONLY on effectiveFilePath so page swipe NEVER flashes white blank!)
+    var currentBmp by remember(effectiveFilePath) {
         mutableStateOf(
             viewModel.pdfEngine.getCachedPageSync(
                 filePath = effectiveFilePath,
@@ -412,7 +415,7 @@ fun ReaderEditorScreen(
             )
         )
     }
-    var nextBmp by remember(effectiveFilePath, currentPageIndex) {
+    var nextBmp by remember(effectiveFilePath) {
         mutableStateOf(
             if (currentPageIndex + 1 < totalPages) {
                 viewModel.pdfEngine.getCachedPageSync(
@@ -423,7 +426,7 @@ fun ReaderEditorScreen(
             } else null
         )
     }
-    var prevBmp by remember(effectiveFilePath, currentPageIndex) {
+    var prevBmp by remember(effectiveFilePath) {
         mutableStateOf(
             if (currentPageIndex - 1 >= 0) {
                 viewModel.pdfEngine.getCachedPageSync(
@@ -434,7 +437,7 @@ fun ReaderEditorScreen(
             } else null
         )
     }
-    var rightSpreadBmp by remember(effectiveFilePath, currentPageIndex) { mutableStateOf(nextBmp) }
+    var rightSpreadBmp by remember(effectiveFilePath) { mutableStateOf(nextBmp) }
 
     val pageAnnotations = remember(annotations, currentPageIndex) {
         annotations.filter { it.pageIndex == currentPageIndex }
@@ -446,36 +449,39 @@ fun ReaderEditorScreen(
         annotations.filter { it.pageIndex == currentPageIndex - 1 }
     }
 
-    // Crisp HD/4K rendering honoring user's PdfRenderQuality (never drops quality!)
+    val includeAnnsInBitmap = (settings.defaultReadingLayout == ReadingLayoutMode.BOOK_CURL &&
+        activeTool == AnnotationToolType.NONE && zoomScale <= 1.03f)
+
+    // Zero-Lag Render Effect: when editing (includeAnnsInBitmap == false), annotations key is fixed to 0
+    // so drawing strokes in Notepad or PDF Editor NEVER triggers expensive PDF page re-renders!
     LaunchedEffect(
         effectiveFilePath,
         currentPageIndex,
-        annotations,
-        settings.defaultReadingLayout,
         settings.pdfRenderQuality,
-        activeTool,
-        zoomScale
+        includeAnnsInBitmap,
+        if (includeAnnsInBitmap) annotations else 0
     ) {
-        val includeAnnsInBitmap = (settings.defaultReadingLayout == ReadingLayoutMode.BOOK_CURL &&
-            activeTool == AnnotationToolType.NONE && zoomScale <= 1.03f)
         val renderW = settings.pdfRenderQuality.baseWidthPx
 
-        currentBmp = viewModel.pdfEngine.renderPage(
+        val renderedCur = viewModel.pdfEngine.renderPage(
             filePath = effectiveFilePath,
             pageIndex = currentPageIndex,
             targetWidthPx = renderW,
             annotations = if (includeAnnsInBitmap) pageAnnotations else emptyList(),
-            useCache = !includeAnnsInBitmap
+            useCache = true
         )
+        if (renderedCur != null) currentBmp = renderedCur
+
         if (currentPageIndex + 1 < totalPages) {
-            nextBmp = viewModel.pdfEngine.renderPage(
+            val renderedNext = viewModel.pdfEngine.renderPage(
                 filePath = effectiveFilePath,
                 pageIndex = currentPageIndex + 1,
                 targetWidthPx = renderW,
                 annotations = if (includeAnnsInBitmap) nextPageAnnotations else emptyList(),
-                useCache = !includeAnnsInBitmap
+                useCache = true
             )
-            rightSpreadBmp = nextBmp
+            nextBmp = renderedNext
+            rightSpreadBmp = renderedNext
         } else {
             nextBmp = null
             rightSpreadBmp = null
@@ -486,10 +492,20 @@ fun ReaderEditorScreen(
                 pageIndex = currentPageIndex - 1,
                 targetWidthPx = renderW,
                 annotations = if (includeAnnsInBitmap) prevPageAnnotations else emptyList(),
-                useCache = !includeAnnsInBitmap
+                useCache = true
             )
         } else {
             prevBmp = null
+        }
+        // Pre-warm page + 2 in background so rapid consecutive curls & 2-page spreads have instant Frame-0 bitmaps
+        if (currentPageIndex + 2 < totalPages) {
+            viewModel.pdfEngine.renderPage(
+                filePath = effectiveFilePath,
+                pageIndex = currentPageIndex + 2,
+                targetWidthPx = renderW,
+                annotations = if (includeAnnsInBitmap) annotations.filter { it.pageIndex == currentPageIndex + 2 } else emptyList(),
+                useCache = true
+            )
         }
     }
 
@@ -544,6 +560,8 @@ fun ReaderEditorScreen(
                 isItalic = payload.isItalic,
                 textColorArgb = existingPatch.colorArgb,
                 bgColorArgb = payload.bgColorArgb,
+                highlightColorArgb = payload.highlightColorArgb,
+                wordStyles = payload.wordStyles,
                 originalFontHint = payload.originalFontHint.ifBlank { line.fontName },
                 alignment = payload.alignment,
                 isUnderline = payload.isUnderline,
@@ -580,6 +598,49 @@ fun ReaderEditorScreen(
             textColorArgb = inkArgb,
             bgColorArgb = bgArgb,
             originalFontHint = line.fontName
+        )
+    }
+
+    // Helper: open full Word-by-Word Rich Text Editor for ANY selected Auto-Clean TEXT line or PDF TEXT_EDIT patch!
+    fun openExistingTextAnnotationEditor(ann: AnnotationEntity) {
+        val pts = ann.getPoints()
+        val isRichBox = ann.toolType == AnnotationToolType.TEXT.name
+        val payload = if (TextEditPayload.isEncoded(ann.textContent) || ann.toolType == AnnotationToolType.TEXT_EDIT.name) {
+            TextEditPayload.decode(ann.textContent)
+        } else {
+            TextEditPayload(
+                editedText = ann.textContent,
+                bgColorArgb = 0x00000000
+            )
+        }
+        val p0 = pts.firstOrNull() ?: NormalizedPoint(0.10f, 0.20f)
+        val p1 = pts.getOrNull(1) ?: NormalizedPoint((p0.x + 0.60f).coerceAtMost(0.95f), (p0.y + 0.05f).coerceAtMost(0.95f))
+        pendingTextLineEdit = PendingTextLineEdit(
+            existingAnnotationId = ann.id,
+            leftNorm = minOf(p0.x, p1.x),
+            topNorm = minOf(p0.y, p1.y),
+            rightNorm = maxOf(p0.x, p1.x),
+            bottomNorm = maxOf(p0.y, p1.y),
+            initialText = payload.editedText,
+            fontSizePt = ann.strokeWidth.coerceIn(7f, 44f),
+            fontFamily = payload.fontFamily,
+            isBold = payload.isBold,
+            isItalic = payload.isItalic,
+            textColorArgb = ann.colorArgb,
+            bgColorArgb = payload.bgColorArgb,
+            highlightColorArgb = payload.highlightColorArgb,
+            wordStyles = payload.wordStyles,
+            isRichTextBox = isRichBox,
+            originalFontHint = payload.originalFontHint.ifBlank { if (isRichBox) "Typed Note Line" else "PDF Line" },
+            alignment = payload.alignment,
+            isUnderline = payload.isUnderline,
+            isStrikethrough = payload.isStrikethrough,
+            letterSpacingEm = payload.letterSpacingEm,
+            lineSpacingMult = payload.lineSpacingMult,
+            offsetXNorm = payload.offsetXNorm,
+            offsetYNorm = payload.offsetYNorm,
+            widthExpandNorm = payload.widthExpandNorm,
+            bgFeatherPad = payload.bgFeatherPad
         )
     }
 
@@ -851,6 +912,7 @@ fun ReaderEditorScreen(
                                     onCommitAnnotation = { viewModel.commitAnnotation(it) },
                                     onUpdateAnnotation = { viewModel.updateAnnotation(it) },
                                     onEraseAnnotation = { viewModel.eraseAnnotation(it) },
+                                    onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
                                     onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
                                     onTapTextLineToEdit = { line -> openTextLineEditor(line) },
                                     onTapCustomTextEdit = { pt ->
@@ -934,6 +996,7 @@ fun ReaderEditorScreen(
                                     onCommitAnnotation = { viewModel.commitAnnotation(it) },
                                     onUpdateAnnotation = { viewModel.updateAnnotation(it) },
                                     onEraseAnnotation = { viewModel.eraseAnnotation(it) },
+                                    onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
                                     onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
                                     onTapTextLineToEdit = { line -> openTextLineEditor(line) },
                                     onPlaceStampAt = { pt -> placeActiveStamp(pt) },
@@ -975,6 +1038,7 @@ fun ReaderEditorScreen(
                                 onCommitAnnotation = { viewModel.commitAnnotation(it) },
                                 onUpdateAnnotation = { viewModel.updateAnnotation(it) },
                                 onEraseAnnotation = { viewModel.eraseAnnotation(it) },
+                                onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
                                 onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
                                 onTapTextLineToEdit = { line -> openTextLineEditor(line) },
                                 onTapCustomTextEdit = { pt ->
@@ -1008,7 +1072,11 @@ fun ReaderEditorScreen(
                                 rulerOverlayVisible = rulerOverlayVisible,
                                 rulerAngleDeg = rulerAngleDeg,
                                 laserPointerEnabled = laserPointerEnabled,
-                                onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) }
+                                onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
+                                isDoublePageSpread = effectiveDoubleSpread && activeTool == AnnotationToolType.NONE,
+                                rightPageBitmap = rightSpreadBmp,
+                                rightPageIndex = if (currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1,
+                                rightAnnotations = nextPageAnnotations
                             )
                         }
                     }
@@ -1030,11 +1098,25 @@ fun ReaderEditorScreen(
                         colorFilterMode = settings.readerFilterMode,
                         onTurnNext = { isFast ->
                             val nextIdx = (currentPageIndex + step).coerceAtMost(totalPages - 1)
+                            val rw = settings.pdfRenderQuality.baseWidthPx
                             if (step == 1 && nextBmp != null) {
                                 prevBmp = currentBmp
                                 currentBmp = nextBmp
-                                nextBmp = null
-                                rightSpreadBmp = null
+                                val cachedNext2 = if (nextIdx + 1 < totalPages) {
+                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, nextIdx + 1, rw)
+                                } else null
+                                nextBmp = cachedNext2
+                                rightSpreadBmp = cachedNext2
+                            } else if (step == 2) {
+                                val cachedNewLeft = viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, nextIdx, rw)
+                                if (cachedNewLeft != null) currentBmp = cachedNewLeft
+                                val cachedNewRight = if (nextIdx + 1 < totalPages) {
+                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, nextIdx + 1, rw)
+                                } else null
+                                if (cachedNewRight != null) {
+                                    nextBmp = cachedNewRight
+                                    rightSpreadBmp = cachedNewRight
+                                }
                             }
                             viewModel.setCurrentPage(
                                 nextIdx,
@@ -1044,11 +1126,24 @@ fun ReaderEditorScreen(
                         },
                         onTurnPrev = { isFast ->
                             val prevIdx = (currentPageIndex - step).coerceAtLeast(0)
+                            val rw = settings.pdfRenderQuality.baseWidthPx
                             if (step == 1 && prevBmp != null) {
                                 nextBmp = currentBmp
                                 rightSpreadBmp = currentBmp
                                 currentBmp = prevBmp
-                                prevBmp = null
+                                prevBmp = if (prevIdx - 1 >= 0) {
+                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, prevIdx - 1, rw)
+                                } else null
+                            } else if (step == 2) {
+                                val cachedNewLeft = viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, prevIdx, rw)
+                                if (cachedNewLeft != null) currentBmp = cachedNewLeft
+                                val cachedNewRight = if (prevIdx + 1 < totalPages) {
+                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, prevIdx + 1, rw)
+                                } else null
+                                if (cachedNewRight != null) {
+                                    nextBmp = cachedNewRight
+                                    rightSpreadBmp = cachedNewRight
+                                }
                             }
                             viewModel.setCurrentPage(
                                 prevIdx,
@@ -1165,16 +1260,24 @@ fun ReaderEditorScreen(
             }
         }
 
-        // ==================== FULL-SCREEN LOCK FLOATING EDIT DOCK (Pen, Pencil, Highlight, Auto-Clean) ====================
+        // ==================== FULL-SCREEN LOCK FLOATING EDIT DOCK (Left/Right Side in Landscape!) ====================
         AnimatedVisibility(
             visible = isFullScreenLocked,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(140)),
-            modifier = Modifier.align(Alignment.BottomEnd)
+            modifier = Modifier.align(
+                if (isLandscape) {
+                    if (landscapeEditorOnRight) Alignment.CenterEnd else Alignment.CenterStart
+                } else {
+                    Alignment.BottomEnd
+                }
+            )
         ) {
             FullScreenFloatingEditDock(
                 activeTool = activeTool,
                 activeColorArgb = activeColorArgb,
+                activeStrokeWidth = activeStrokeWidth,
+                activeOpacity = activeOpacity,
                 autoCleanEnabled = autoCleanHandwritingEnabled,
                 autoStraightHighlight = autoStraightHighlightEnabled,
                 rulerOverlayVisible = rulerOverlayVisible,
@@ -1182,6 +1285,8 @@ fun ReaderEditorScreen(
                 canRedo = canRedo,
                 onSelectTool = { viewModel.setActiveTool(it) },
                 onSelectColor = { viewModel.setActiveColor(it) },
+                onStrokeWidthChange = { viewModel.setActiveStrokeWidth(it) },
+                onOpacityChange = { viewModel.setActiveOpacity(it) },
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraight = { viewModel.toggleAutoStraightHighlight() },
                 onToggleRuler = { viewModel.toggleRulerOverlay() },
@@ -1192,7 +1297,10 @@ fun ReaderEditorScreen(
                     viewModel.setFullScreenLocked(false)
                     showChromeBars = true
                     fullScreenStatusToast = "Fullscreen Normal"
-                }
+                },
+                isLandscape = isLandscape,
+                onRightSide = landscapeEditorOnRight,
+                onSwapSide = { landscapeEditorOnRight = !landscapeEditorOnRight }
             )
         }
 
@@ -1381,40 +1489,14 @@ fun ReaderEditorScreen(
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Quick 1-Page / 2-Page Toggle Pill when in Landscape!
-                        if (isLandscape) {
-                            Surface(
-                                onClick = {
-                                    if (activeTool != AnnotationToolType.NONE) {
-                                        viewModel.setActiveTool(AnnotationToolType.NONE)
-                                    } else {
-                                        viewModel.updateLandscapeTwoPageSpread(!settings.landscapeTwoPageSpread)
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(end = 4.dp).testTag("landscape_page_mode_pill")
-                            ) {
-                                Text(
-                                    text = when {
-                                        activeTool != AnnotationToolType.NONE -> "Edit"
-                                        settings.landscapeTwoPageSpread -> "2P"
-                                        else -> "1P"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        // Toggle Annotation / Edit Studio Dock
-                        IconButton(
+                    // Clean Minimalist Header Right: ONLY Edit Pencil immediately to the LEFT of 3-dot Menu!
+                    // (Bookmark, Search, Contents & Display Settings moved neatly inside the 3-dot Menu.)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        // Edit Pencil Button (Left of 3-dot!)
+                        Surface(
                             onClick = {
                                 isEditorDockExpanded = !isEditorDockExpanded
                                 if (!isEditorDockExpanded) {
@@ -1423,57 +1505,27 @@ fun ReaderEditorScreen(
                                     viewModel.setActiveTool(AnnotationToolType.PEN)
                                 }
                             },
-                            modifier = Modifier.size(topIconSize).testTag("toggle_editor_dock_button")
+                            shape = CircleShape,
+                            color = if (isEditorDockExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            contentColor = if (isEditorDockExpanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(38.dp).testTag("toggle_editor_dock_button")
                         ) {
-                            Icon(
-                                imageVector = if (isEditorDockExpanded) Icons.Default.Close else Icons.Default.Edit,
-                                contentDescription = "Edit & Annotate",
-                                tint = if (isEditorDockExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isEditorDockExpanded) Icons.Default.Close else Icons.Default.Edit,
+                                    contentDescription = "Edit & Annotate",
+                                    tint = if (isEditorDockExpanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
 
-                        // Bookmark Toggle
-                        IconButton(
-                            onClick = { viewModel.toggleBookmarkOnCurrentPage() },
-                            modifier = Modifier.size(topIconSize).testTag("toggle_bookmark_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isCurrentPageBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = "Bookmark",
-                                tint = if (isCurrentPageBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // Search in PDF
-                        IconButton(
-                            onClick = { showInPdfSearchSheet = true },
-                            modifier = Modifier.size(topIconSize).testTag("reader_search_button")
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = "Search in PDF", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-
-                        // TOC & Bookmarks
-                        IconButton(
-                            onClick = { showTocBookmarksSheet = true },
-                            modifier = Modifier.size(topIconSize).testTag("reader_toc_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "TOC & Bookmarks", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-
-                        // Display & Reading Settings
-                        IconButton(
-                            onClick = { showReadingDisplaySheet = true },
-                            modifier = Modifier.size(topIconSize).testTag("reader_display_settings_button")
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = "Display Settings", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-
-                        // WPS / Google Drive More Tools Menu
+                        // 3-Dot More Menu (Contains Bookmark, Search, Contents, Display Settings & Pro Tools)
                         IconButton(
                             onClick = { showWpsToolsSheet = true },
                             modifier = Modifier.size(topIconSize).testTag("reader_more_tools_button")
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Pro Tools", tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(Icons.Default.MoreVert, contentDescription = "More Menu & Tools", tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1486,36 +1538,167 @@ fun ReaderEditorScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
         ) {
-            // Selected Annotation Quick Action Pill (Resize / Delete when Move tool selected)
+            // Selected Annotation Rich Style & Drag Quick Action Bar
+            val selectedAnn = remember(annotations, selectedAnnotationId) {
+                annotations.firstOrNull { it.id == selectedAnnotationId }
+            }
+            val isSelectedRichText = selectedAnn != null && (
+                selectedAnn.toolType == AnnotationToolType.TEXT.name ||
+                    selectedAnn.toolType == AnnotationToolType.TEXT_EDIT.name
+                )
             AnimatedVisibility(
-                visible = selectedAnnotationId != null && effectiveShowChrome,
+                visible = selectedAnn != null && effectiveShowChrome,
                 enter = fadeIn(tween(150)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it },
                 exit = fadeOut(tween(120)) + slideOutVertically { it },
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .padding(bottom = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.inverseSurface,
-                    shadowElevation = 6.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                if (selectedAnn != null) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.96f),
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        shadowElevation = 8.dp
                     ) {
-                        IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.inverseOnSurface)
-                        }
-                        IconButton(onClick = { viewModel.scaleSelectedAnnotation(1.18f) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.ZoomIn, contentDescription = "Enlarge", tint = MaterialTheme.colorScheme.inverseOnSurface)
-                        }
-                        IconButton(
-                            onClick = { selectedAnnotationId?.let { viewModel.eraseAnnotation(it) } },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171))
+                        if (isSelectedRichText) {
+                            val selPayload = remember(selectedAnn.textContent, selectedAnn.toolType) {
+                                if (TextEditPayload.isEncoded(selectedAnn.textContent) || selectedAnn.toolType == AnnotationToolType.TEXT_EDIT.name) {
+                                    TextEditPayload.decode(selectedAnn.textContent)
+                                } else {
+                                    TextEditPayload(editedText = selectedAnn.textContent, bgColorArgb = 0)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Surface(
+                                    onClick = { openExistingTextAnnotationEditor(selectedAnn) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.testTag("selected_text_edit_words_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Text("Words", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = { viewModel.toggleBoldSelectedText() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selPayload.isBold) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier.testTag("selected_text_bold_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.FormatBold,
+                                        contentDescription = "Bold",
+                                        tint = if (selPayload.isBold) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.inverseOnSurface,
+                                        modifier = Modifier.padding(5.dp).size(17.dp)
+                                    )
+                                }
+
+                                Surface(
+                                    onClick = { viewModel.toggleItalicSelectedText() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selPayload.isItalic) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier.testTag("selected_text_italic_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.FormatItalic,
+                                        contentDescription = "Italic",
+                                        tint = if (selPayload.isItalic) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.inverseOnSurface,
+                                        modifier = Modifier.padding(5.dp).size(17.dp)
+                                    )
+                                }
+
+                                Surface(
+                                    onClick = { viewModel.scaleSelectedAnnotation(0.88f) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White.copy(alpha = 0.14f)
+                                ) {
+                                    Text("A-", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                                }
+                                Surface(
+                                    onClick = { viewModel.scaleSelectedAnnotation(1.14f) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White.copy(alpha = 0.14f)
+                                ) {
+                                    Text("A+", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                                }
+
+                                // Quick Ink Color Swatches
+                                listOf(0xFF111827.toInt(), 0xFF1D4ED8.toInt(), 0xFFDC2626.toInt(), 0xFF059669.toInt(), 0xFF7C3AED.toInt()).forEach { col ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(col))
+                                            .border(
+                                                width = if (selectedAnn.colorArgb == col) 2.2.dp else 1.dp,
+                                                color = Color.White,
+                                                shape = CircleShape
+                                            )
+                                            .clickable { viewModel.setSelectedTextInkColor(col) }
+                                    )
+                                }
+
+                                // Quick Highlight Color Swatches
+                                listOf(0x00000000, 0xFFFDE047.toInt(), 0xFF86EFAC.toInt(), 0xFF93C5FD.toInt(), 0xFFF9A8D4.toInt()).forEach { hl ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (hl == 0) Color.Transparent else Color(hl))
+                                            .border(
+                                                width = if (selPayload.highlightColorArgb == hl) 2.dp else 1.dp,
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                shape = RoundedCornerShape(5.dp)
+                                            )
+                                            .clickable { viewModel.setSelectedTextHighlightColor(hl) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (hl == 0) {
+                                            Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = { viewModel.eraseAnnotation(selectedAnn.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.inverseOnSurface)
+                                }
+                                IconButton(onClick = { viewModel.scaleSelectedAnnotation(1.18f) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.ZoomIn, contentDescription = "Enlarge", tint = MaterialTheme.colorScheme.inverseOnSurface)
+                                }
+                                IconButton(
+                                    onClick = { viewModel.eraseAnnotation(selectedAnn.id) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171))
+                                }
+                            }
                         }
                     }
                 }
@@ -1569,134 +1752,169 @@ fun ReaderEditorScreen(
                 )
             }
 
-            // Sleek Single-Row Bottom Reader Utility Bar (PORTRAIT ONLY — Landscape uses Side Rail!)
+            // Sleek Classic-Modern Editorial Bottom Reader Utility Bar (PORTRAIT ONLY)
             AnimatedVisibility(
                 visible = !isLandscape && effectiveShowChrome,
                 enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { it },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { it }
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    shadowElevation = 8.dp,
+                    shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-                            )
-                            .padding(horizontal = 10.dp, vertical = if (isLandscape) 3.dp else 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Tappable Page Number Pill (opens Go To Page)
-                        Surface(
-                            onClick = { showGoToPageDialog = true },
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.testTag("go_to_page_pill")
-                        ) {
-                            Text(
-                                text = "${currentPageIndex + 1}/$totalPages",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
-
-                        // Zoom Out / Percentage Reset / Zoom In Controls
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    val nextZ = (zoomScale - 0.35f).coerceAtLeast(1f)
-                                    zoomScale = nextZ
-                                    if (nextZ <= 1.02f) panOffset = Offset.Zero
-                                },
-                                enabled = zoomScale > 1.02f,
-                                modifier = Modifier.size(34.dp).testTag("zoom_out_button")
-                            ) {
-                                Icon(
-                                    Icons.Default.ZoomOut,
-                                    contentDescription = "Zoom out",
-                                    tint = if (zoomScale > 1.02f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                                    modifier = Modifier.size(19.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
                                 )
-                            }
-
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Classic Digital Page Counter Capsule
                             Surface(
-                                onClick = {
-                                    zoomScale = if (zoomScale > 1.15f) 1f else 2.2f
-                                    panOffset = Offset.Zero
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (zoomScale > 1.05f) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("zoom_reset_pill")
+                                onClick = { showGoToPageDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.testTag("go_to_page_pill")
                             ) {
                                 Text(
-                                    text = "${(zoomScale * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "${currentPageIndex + 1} / $totalPages",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                                 )
                             }
 
-                            IconButton(
-                                onClick = {
-                                    zoomScale = (zoomScale + 0.5f).coerceAtMost(5.0f)
-                                },
-                                modifier = Modifier.size(34.dp).testTag("zoom_in_button")
+                            // Unified Digital Zoom Capsule ( - | 100% | + )
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.border(
+                                    width = 0.75.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
                             ) {
-                                Icon(
-                                    Icons.Default.ZoomIn,
-                                    contentDescription = "Zoom in",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val nextZ = (zoomScale - 0.35f).coerceAtLeast(1f)
+                                            zoomScale = nextZ
+                                            if (nextZ <= 1.02f) panOffset = Offset.Zero
+                                        },
+                                        enabled = zoomScale > 1.02f,
+                                        modifier = Modifier.size(30.dp).testTag("zoom_out_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ZoomOut,
+                                            contentDescription = "Zoom out",
+                                            tint = if (zoomScale > 1.02f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
 
-                        // Orientation Lock Cycle (Portrait / Landscape / Auto)
-                        IconButton(
-                            onClick = {
-                                val mode = viewModel.cycleOrientationLock()
-                                val act = context as? Activity
-                                act?.requestedOrientation = when (mode) {
-                                    1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                    2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    Surface(
+                                        onClick = {
+                                            zoomScale = if (zoomScale > 1.15f) 1f else 2.2f
+                                            panOffset = Offset.Zero
+                                        },
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        contentColor = if (zoomScale > 1.05f) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("zoom_reset_pill")
+                                    ) {
+                                        Text(
+                                            text = "${(zoomScale * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            zoomScale = (zoomScale + 0.5f).coerceAtMost(5.0f)
+                                        },
+                                        modifier = Modifier.size(30.dp).testTag("zoom_in_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ZoomIn,
+                                            contentDescription = "Zoom in",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
-                            },
-                            modifier = Modifier.size(36.dp).testTag("orientation_lock_button")
-                        ) {
-                            Icon(
-                                Icons.Default.ScreenRotation,
-                                contentDescription = "Rotate screen",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                            }
 
-                        // Save Copy Button (compact & non-wrapping)
-                        TextButton(
-                            onClick = { showFlattenDialog = true },
-                            enabled = annotations.isNotEmpty(),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("bottom_save_copy_button")
-                        ) {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Save", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            // Right Action Cluster: Rotate + Clean Single Save Pill
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        val mode = viewModel.cycleOrientationLock()
+                                        val act = context as? Activity
+                                        act?.requestedOrientation = when (mode) {
+                                            1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                            2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(34.dp).testTag("orientation_lock_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.ScreenRotation,
+                                            contentDescription = "Rotate screen",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = { if (annotations.isNotEmpty()) showFlattenDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (annotations.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    contentColor = if (annotations.isNotEmpty()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.testTag("bottom_save_copy_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = "Save",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1811,7 +2029,7 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 5. Exit Save Annotated Copy Dialog (Prompt when exiting after pen/pencil/highlight/text edits!)
+    // 5. Exit Save Annotated Copy Dialog (Save Copy / Overwrite / Keep Draft / Discard All Changes!)
     if (showExitSaveCopyDialog) {
         SaveAnnotatedCopyOnExitDialog(
             documentTitle = document.title,
@@ -1828,15 +2046,24 @@ fun ReaderEditorScreen(
                 showExitSaveCopyDialog = false
                 viewModel.keepDraftAndExitReader()
             },
+            onDiscardChangesAndExit = {
+                showExitSaveCopyDialog = false
+                viewModel.discardSessionChangesAndExit()
+            },
             onStayInReader = { showExitSaveCopyDialog = false }
         )
     }
 
-    // 6. WPS / Google Drive Pro Tools Sheet
+    // 6. WPS / Google Drive Pro Tools & Moved Header Actions Menu (3-Dot)
     if (showWpsToolsSheet) {
         WpsDriveToolsSheet(
             settings = settings,
             autoScrollActive = autoScrollActive,
+            isBookmarked = isCurrentPageBookmarked,
+            onToggleBookmark = { viewModel.toggleBookmarkOnCurrentPage() },
+            onOpenSearch = { showInPdfSearchSheet = true },
+            onOpenTocBookmarks = { showTocBookmarksSheet = true },
+            onOpenDisplaySettings = { showReadingDisplaySheet = true },
             onToggleAutoScroll = {
                 autoScrollActive = !autoScrollActive
                 if (autoScrollActive && settings.defaultReadingLayout != ReadingLayoutMode.CONTINUOUS_VERTICAL) {
@@ -2030,29 +2257,35 @@ fun ReaderEditorScreen(
         var copyName by remember(document.title) { mutableStateOf("${document.title} (Annotated)") }
         AlertDialog(
             onDismissRequest = { showFlattenDialog = false },
-            title = { Text("Save Annotated PDF", maxLines = 1, softWrap = false) },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "Save Annotated PDF",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Save all pen drawings, highlights, Bangla/English text edits, stamps, and signatures into a crisp PDF file.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = copyName,
-                        onValueChange = { copyName = it },
-                        label = { Text("New Copy Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                OutlinedTextField(
+                    value = copyName,
+                    onValueChange = { copyName = it },
+                    label = { Text("New PDF Copy Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         viewModel.flattenCurrentDocumentAnnotations(overwriteOriginal = false, customCopyTitle = copyName)
                         showFlattenDialog = false
-                    }
-                ) { Text("Save as Copy", maxLines = 1, softWrap = false) }
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Save as Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 Row {
@@ -2406,25 +2639,42 @@ private fun AnnotationEditorDock(
         Triple(AnnotationToolType.SELECT, "Move", Icons.Default.OpenWith)
     )
 
+    val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
+
+    // Modern Simple Classic-Yet-Premium Floating Digital Studio Controller
     Surface(
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = 10.dp,
+        shadowElevation = 14.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+            .border(
+                width = 0.85.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 10.dp, vertical = if (isLandscape) 5.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 5.dp else 8.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // Row 1: Scrollable Crisp Single-Line Tool Pills + Auto-Clean + Pro Pad
+            // Subtle Classic Digital Handle Pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(34.dp)
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
+            )
+
+            // Row 1: Sleek Digital Tool Pills (Classic Editorial Precision)
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 flingBehavior = rememberSilkyFlingBehavior(),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -2432,15 +2682,22 @@ private fun AnnotationEditorDock(
                     val selected = activeTool == tool
                     Surface(
                         onClick = { onSelectTool(tool) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("editor_tool_${tool.name.lowercase()}")
+                        shape = RoundedCornerShape(13.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        shadowElevation = if (selected) 3.dp else 0.dp,
+                        modifier = Modifier
+                            .border(
+                                width = if (selected) 0.dp else 0.75.dp,
+                                color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(13.dp)
+                            )
+                            .testTag("editor_tool_${tool.name.lowercase()}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = if (isLandscape) 8.dp else 10.dp, vertical = if (isLandscape) 5.dp else 7.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
@@ -2451,7 +2708,8 @@ private fun AnnotationEditorDock(
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -2460,96 +2718,34 @@ private fun AnnotationEditorDock(
                 }
             }
 
-            // Row 2: Auto-Clean + Pro Pad + Auto-Straight + 16-Color Swatches + Undo/Redo/Size/Save
+            // Row 2: Dedicated Full-Width Color Palette Strip + Contextual Pill (NEVER squished!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    flingBehavior = rememberSilkyFlingBehavior(),
                     modifier = Modifier.weight(1f)
                 ) {
-                    // Auto-Clean Bangla+English Handwriting -> Clean Typed Font Quick Toggle
-                    item {
-                        Surface(
-                            onClick = onToggleAutoClean,
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("editor_autoclean_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = "Auto-Clean",
-                                    tint = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (autoCleanEnabled) "Clean ${autoCleanLanguage.shortLabel}" else "Auto-Clean",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (autoCleanEnabled) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    // Pro Pad Studio Chip (iPad Math Notes, Auto-Shape, Ruler, Laser, Samsung Align Ink, Voice, Checklist)
-                    item {
-                        Surface(
-                            onClick = onOpenProPadSheet,
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.testTag("editor_pro_pad_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoFixHigh,
-                                    contentDescription = "Pro Pad",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Pro Pad",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    // Contextual Auto-Straighten Highlighter/Underline Pill
                     if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
                         item {
                             Surface(
                                 onClick = onToggleAutoStraightHighlight,
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (autoStraightHighlight) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (autoStraightHighlight) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (autoStraightHighlight) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                contentColor = if (autoStraightHighlight) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.testTag("editor_autostraight_button")
                             ) {
                                 Text(
-                                    text = if (autoStraightHighlight) "Straight ON" else "Freehand",
+                                    text = if (autoStraightHighlight) "Straight" else "Free",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -2565,9 +2761,10 @@ private fun AnnotationEditorDock(
                                 Text(
                                     text = "Pick Line",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -2580,11 +2777,12 @@ private fun AnnotationEditorDock(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ) {
                                 Text(
-                                    text = "Change Stamp",
+                                    text = "Stamps",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -2597,11 +2795,12 @@ private fun AnnotationEditorDock(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ) {
                                 Text(
-                                    text = "New Sign",
+                                    text = "Signatures",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -2612,130 +2811,309 @@ private fun AnnotationEditorDock(
                         val isSelected = activeColorArgb == argb
                         Box(
                             modifier = Modifier
-                                .size(if (isLandscape) 22.dp else 24.dp)
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (isSelected) 2.2.dp else 0.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .padding(if (isSelected) 3.dp else 1.dp)
                                 .clip(CircleShape)
                                 .background(color)
                                 .border(
-                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Gray.copy(alpha = 0.45f),
+                                    width = 0.8.dp,
+                                    color = Color.Gray.copy(alpha = 0.35f),
                                     shape = CircleShape
                                 )
                                 .clickable { onSelectColor(argb) }
                         )
                     }
                 }
+            }
 
-                // Fixed non-wrapping compact controls on the right (explicit tint = onSurface so never dark-on-dark!)
+            // Row 3: Classic Digital Control Strip (Auto-Clean, Pro Pad, Style/Tune, Undo, Redo, Add Page)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(
-                        onClick = onToggleStrokeSliders,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "Size & Opacity",
-                            tint = if (showStrokeSliders) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onUndo,
-                        enabled = canUndo,
-                        modifier = Modifier.size(32.dp).testTag("editor_undo_button")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Undo,
-                            contentDescription = "Undo",
-                            tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onRedo,
-                        enabled = canRedo,
-                        modifier = Modifier.size(32.dp).testTag("editor_redo_button")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Redo,
-                            contentDescription = "Redo",
-                            tint = if (canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    if (isNotebook) {
-                        IconButton(onClick = onAddNotebookPage, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Add, contentDescription = "Add Page", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        }
-                    }
+                    // Auto-Clean Pill
                     Surface(
-                        onClick = { if (hasAnnotations) onFlatten() },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (hasAnnotations) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = if (hasAnnotations) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("editor_flatten_button")
+                        onClick = onToggleAutoClean,
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("editor_autoclean_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = "Save Copy",
-                                tint = if (hasAnnotations) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Auto-Clean",
+                                tint = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Save",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hasAnnotations) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = if (autoCleanEnabled) "Clean ${autoCleanLanguage.shortLabel}" else "Auto-Clean",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    // Pro Pad Studio Pill
+                    Surface(
+                        onClick = onOpenProPadSheet,
+                        shape = RoundedCornerShape(11.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("editor_pro_pad_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoFixHigh,
+                                contentDescription = "Pro Pad",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Pro Pad",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false
                             )
                         }
                     }
                 }
+
+                // Right Digital Control Capsule: Size/Transparency Tune + Undo + Redo (+ Add Page for Notebook)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.border(
+                        width = 0.7.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Surface(
+                            onClick = onToggleStrokeSliders,
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (showStrokeSliders) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            contentColor = if (showStrokeSliders) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Size & Transparency",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (activeTool == AnnotationToolType.ERASER) "${activeStrokeWidth.toInt()}pt" else "$transparencyPct%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onUndo,
+                            enabled = canUndo,
+                            modifier = Modifier.size(30.dp).testTag("editor_undo_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = "Undo",
+                                tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onRedo,
+                            enabled = canRedo,
+                            modifier = Modifier.size(30.dp).testTag("editor_redo_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Redo,
+                                contentDescription = "Redo",
+                                tint = if (canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        if (isNotebook) {
+                            IconButton(onClick = onAddNotebookPage, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = "Add Page", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                }
             }
 
-            // Row 3 (Expandable): Stroke Size & Opacity Sliders (Highlighter uses crystal-transparent 14%–34% range!)
+            // Row 4 (Expandable Digital Studio Panel): Precision Size / Density & 0%–99% Transparency with Live Preview Dot!
             AnimatedVisibility(visible = showStrokeSliders) {
-                val opacityRange = if (activeTool == AnnotationToolType.HIGHLIGHTER) 0.14f..0.34f else 0.15f..1.0f
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
                 ) {
-                    Text(
-                        text = "${activeStrokeWidth.toInt()}pt",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.width(34.dp)
-                    )
-                    Slider(
-                        value = activeStrokeWidth,
-                        onValueChange = onStrokeWidthChange,
-                        valueRange = 1.5f..30f,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "${(activeOpacity * 100).toInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.width(36.dp)
-                    )
-                    Slider(
-                        value = activeOpacity.coerceIn(opacityRange.start, opacityRange.endInclusive),
-                        onValueChange = onOpacityChange,
-                        valueRange = opacityRange,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Size / Rubber Width Slider with Live Preview Dot
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val dotSize = (6f + (activeStrokeWidth / 36f) * 16f).coerceIn(6f, 22f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .size(dotSize)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (activeTool == AnnotationToolType.ERASER) {
+                                                Color(0xFFF472B6)
+                                            } else {
+                                                Color(activeColorArgb).copy(alpha = activeOpacity.coerceIn(0.04f, 1.0f))
+                                            }
+                                        )
+                                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
+                                )
+                            }
+                            Text(
+                                text = if (activeTool == AnnotationToolType.ERASER) "Rubber" else "Size",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.width(44.dp)
+                            )
+                            Slider(
+                                value = activeStrokeWidth.coerceIn(1.5f, 36f),
+                                onValueChange = onStrokeWidthChange,
+                                valueRange = 1.5f..36f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Text(
+                                    text = "${activeStrokeWidth.toInt()}pt",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        // 0%–99% Transparency Slider + Quick Digital Presets
+                        if (activeTool != AnnotationToolType.ERASER) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Transp",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.width(44.dp)
+                                )
+                                Slider(
+                                    value = (1f - activeOpacity).coerceIn(0f, 0.99f),
+                                    onValueChange = { transp ->
+                                        onOpacityChange((1f - transp).coerceIn(0.01f, 1.0f))
+                                    },
+                                    valueRange = 0f..0.99f,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Text(
+                                        text = "$transparencyPct%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(0, 25, 50, 75, 95, 99).forEach { pct ->
+                                    val isSel = kotlin.math.abs(transparencyPct - pct) <= 2
+                                    Surface(
+                                        onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                        contentColor = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "$pct%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2753,17 +3131,18 @@ private fun PasswordUnlockDialog(
 
     AlertDialog(
         onDismissRequest = onCancel,
+        shape = RoundedCornerShape(24.dp),
         icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Password Required", maxLines = 1, softWrap = false) },
+        title = { Text("Password Required", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("'$documentTitle' is encrypted. Enter password to open.", style = MaterialTheme.typography.bodyMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
                     label = { Text("PDF Password") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("unlock_password_input")
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2776,6 +3155,7 @@ private fun PasswordUnlockDialog(
             Button(
                 onClick = { onUnlock(password, permanentlyRemove) },
                 enabled = password.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("unlock_confirm_button")
             ) { Text("Unlock", maxLines = 1, softWrap = false) }
         },
@@ -3027,16 +3407,13 @@ private fun ReadingDisplaySettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Landscape 2-Page Spread", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                    Text(
-                        text = if (settings.landscapeTwoPageSpread) "2 pages side-by-side in landscape" else "1 full-width page in landscape",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = "Landscape 2-Page Spread",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.weight(1f)
+                )
                 Switch(
                     checked = settings.landscapeTwoPageSpread,
                     onCheckedChange = onToggleLandscapeSpread,

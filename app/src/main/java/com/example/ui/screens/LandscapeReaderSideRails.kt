@@ -419,46 +419,100 @@ fun LandscapeAnnotationSideRail(
                 enter = fadeIn(tween(140)),
                 exit = fadeOut(tween(120))
             ) {
-                val opacityRange = if (activeTool == AnnotationToolType.HIGHLIGHTER) 0.14f..0.34f else 0.15f..1.0f
+                val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     shadowElevation = 10.dp,
                     modifier = Modifier
-                        .width(196.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .width(214.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Nib Size", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                            Text("${activeStrokeWidth.toInt()}pt", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = if (activeTool == AnnotationToolType.ERASER) "Rubber Size" else "Size / Density",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "${activeStrokeWidth.toInt()}pt",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                         Slider(
-                            value = activeStrokeWidth,
+                            value = activeStrokeWidth.coerceIn(1.5f, 36f),
                             onValueChange = onStrokeWidthChange,
-                            valueRange = 1.5f..30f
+                            valueRange = 1.5f..36f
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Opacity", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                            Text("${(activeOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        if (activeTool != AnnotationToolType.ERASER) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Transparency",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "$transparencyPct%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Slider(
+                                value = (1f - activeOpacity).coerceIn(0f, 0.99f),
+                                onValueChange = { transp ->
+                                    onOpacityChange((1f - transp).coerceIn(0.01f, 1.0f))
+                                },
+                                valueRange = 0f..0.99f
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(0, 40, 75, 95).forEach { pct ->
+                                    val selected = kotlin.math.abs(transparencyPct - pct) <= 3
+                                    Surface(
+                                        onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "$pct%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Slider(
-                            value = activeOpacity.coerceIn(opacityRange.start, opacityRange.endInclusive),
-                            onValueChange = onOpacityChange,
-                            valueRange = opacityRange
-                        )
                     }
                 }
             }

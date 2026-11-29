@@ -170,22 +170,14 @@ fun ImageToPdfScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Pro Scan Studio",
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (pages.isEmpty()) "Capture or import pages" else "${pages.size} ${if (pages.size == 1) "page" else "pages"} ready",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Text(
+                            text = "Pro Scan Studio",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
                     Button(
@@ -302,12 +294,6 @@ fun ImageToPdfScreen(
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             softWrap = false
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Shadow-free B&W Pro, Magic Color, 4-edge trim crop, sharpen, and multi-page batch PDF export.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         OutlinedButton(

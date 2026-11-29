@@ -55,6 +55,50 @@ enum class TextEditAlignment(val displayName: String) {
     RIGHT("Right")
 }
 
+data class WordStyleOverride(
+    val wordIndex: Int,
+    val isBold: Boolean? = null,
+    val isItalic: Boolean? = null,
+    val sizeScale: Float = 1.0f,
+    val inkColorArgb: Int? = null,
+    val bgColorArgb: Int? = null
+) {
+    fun isEmpty(): Boolean =
+        isBold == null && isItalic == null && kotlin.math.abs(sizeScale - 1.0f) < 0.02f &&
+            inkColorArgb == null && bgColorArgb == null
+
+    fun encode(): String {
+        val b = when (isBold) { true -> "1"; false -> "0"; null -> "" }
+        val it = when (isItalic) { true -> "1"; false -> "0"; null -> "" }
+        val sc = String.format(Locale.US, "%.2f", sizeScale.coerceIn(0.55f, 2.4f))
+        val ink = inkColorArgb?.toString() ?: ""
+        val bg = bgColorArgb?.toString() ?: ""
+        return "$wordIndex:$b:$it:$sc:$ink:$bg"
+    }
+
+    companion object {
+        fun decode(raw: String): WordStyleOverride? {
+            val p = raw.split(":")
+            if (p.size < 6) return null
+            val idx = p[0].toIntOrNull() ?: return null
+            val b = when (p[1]) { "1" -> true; "0" -> false; else -> null }
+            val it = when (p[2]) { "1" -> true; "0" -> false; else -> null }
+            val sc = p[3].toFloatOrNull()?.coerceIn(0.55f, 2.4f) ?: 1.0f
+            val ink = p[4].toIntOrNull()
+            val bg = p[5].toIntOrNull()
+            return WordStyleOverride(idx, b, it, sc, ink, bg).takeUnless { it.isEmpty() }
+        }
+
+        fun encodeList(list: List<WordStyleOverride>): String =
+            list.filter { !it.isEmpty() }.joinToString(";") { it.encode() }
+
+        fun decodeList(raw: String): List<WordStyleOverride> {
+            if (raw.isBlank()) return emptyList()
+            return raw.split(";").mapNotNull { decode(it) }
+        }
+    }
+}
+
 data class TextEditPayload(
     val editedText: String,
     val fontFamily: TextEditFontFamily = TextEditFontFamily.MATCH_AUTO,
@@ -70,13 +114,16 @@ data class TextEditPayload(
     val offsetXNorm: Float = 0f,
     val offsetYNorm: Float = 0f,
     val widthExpandNorm: Float = 0f,
-    val bgFeatherPad: Float = 1.0f
+    val bgFeatherPad: Float = 1.0f,
+    val highlightColorArgb: Int = 0,
+    val wordStyles: List<WordStyleOverride> = emptyList()
 ) {
     fun encode(): String {
         val safeText = editedText.replace("\u001F", " ")
         val safeHint = originalFontHint.replace("\u001F", " ")
+        val encodedWords = WordStyleOverride.encodeList(wordStyles).replace("\u001F", "")
         return listOf(
-            "V2",
+            "V3",
             fontFamily.name,
             if (isBold) "1" else "0",
             if (isItalic) "1" else "0",
@@ -91,13 +138,46 @@ data class TextEditPayload(
             String.format(Locale.US, "%.4f", offsetYNorm),
             String.format(Locale.US, "%.4f", widthExpandNorm),
             String.format(Locale.US, "%.2f", bgFeatherPad),
+            highlightColorArgb.toString(),
+            encodedWords,
             safeText
         ).joinToString("\u001F")
     }
 
     companion object {
+        fun isEncoded(raw: String): Boolean =
+            raw.startsWith("V3\u001F") || raw.startsWith("V2\u001F")
+
+        fun extractPlainText(raw: String): String =
+            if (isEncoded(raw) || raw.contains("\u001F")) decode(raw).editedText else raw
+
         fun decode(raw: String): TextEditPayload {
             val parts = raw.split("\u001F")
+            if (parts.firstOrNull() == "V3" && parts.size >= 18) {
+                val family = runCatching { TextEditFontFamily.valueOf(parts[1]) }
+                    .getOrDefault(TextEditFontFamily.MATCH_AUTO)
+                val align = runCatching { TextEditAlignment.valueOf(parts[6]) }
+                    .getOrDefault(TextEditAlignment.LEFT)
+                return TextEditPayload(
+                    editedText = parts.subList(17, parts.size).joinToString("\u001F"),
+                    fontFamily = family,
+                    isBold = parts[2] == "1",
+                    isItalic = parts[3] == "1",
+                    bgColorArgb = parts[4].toIntOrNull() ?: 0xFFFFFFFF.toInt(),
+                    originalFontHint = parts[5],
+                    alignment = align,
+                    isUnderline = parts[7] == "1",
+                    isStrikethrough = parts[8] == "1",
+                    letterSpacingEm = parts[9].toFloatOrNull()?.coerceIn(-0.08f, 0.30f) ?: 0f,
+                    lineSpacingMult = parts[10].toFloatOrNull()?.coerceIn(0.85f, 1.80f) ?: 1.08f,
+                    offsetXNorm = parts[11].toFloatOrNull()?.coerceIn(-0.12f, 0.12f) ?: 0f,
+                    offsetYNorm = parts[12].toFloatOrNull()?.coerceIn(-0.12f, 0.12f) ?: 0f,
+                    widthExpandNorm = parts[13].toFloatOrNull()?.coerceIn(-0.15f, 0.45f) ?: 0f,
+                    bgFeatherPad = parts[14].toFloatOrNull()?.coerceIn(0.4f, 2.5f) ?: 1.0f,
+                    highlightColorArgb = parts[15].toIntOrNull() ?: 0,
+                    wordStyles = WordStyleOverride.decodeList(parts[16])
+                )
+            }
             if (parts.firstOrNull() == "V2" && parts.size >= 16) {
                 val family = runCatching { TextEditFontFamily.valueOf(parts[1]) }
                     .getOrDefault(TextEditFontFamily.MATCH_AUTO)

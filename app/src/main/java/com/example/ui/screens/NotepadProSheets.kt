@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +55,8 @@ import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +68,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -136,6 +141,8 @@ val PRO_ANNOTATION_PALETTE: List<Color> = listOf(
 fun FullScreenFloatingEditDock(
     activeTool: AnnotationToolType,
     activeColorArgb: Int,
+    activeStrokeWidth: Float = 4.5f,
+    activeOpacity: Float = 1.0f,
     autoCleanEnabled: Boolean,
     autoStraightHighlight: Boolean,
     rulerOverlayVisible: Boolean,
@@ -143,6 +150,8 @@ fun FullScreenFloatingEditDock(
     canRedo: Boolean,
     onSelectTool: (AnnotationToolType) -> Unit,
     onSelectColor: (Int) -> Unit,
+    onStrokeWidthChange: (Float) -> Unit = {},
+    onOpacityChange: (Float) -> Unit = {},
     onToggleAutoClean: () -> Unit,
     onToggleAutoStraight: () -> Unit,
     onToggleRuler: () -> Unit,
@@ -150,9 +159,14 @@ fun FullScreenFloatingEditDock(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onExitFullScreen: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLandscape: Boolean = false,
+    onRightSide: Boolean = true,
+    onSwapSide: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var showSliders by remember { mutableStateOf(false) }
+    val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
 
     val quickTools: List<Triple<AnnotationToolType, String, ImageVector>> = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
@@ -164,6 +178,417 @@ fun FullScreenFloatingEditDock(
     )
 
     val activeIcon = quickTools.firstOrNull { it.first == activeTool }?.third ?: Icons.Default.Edit
+
+    if (isLandscape) {
+        // LANDSCAPE FULL-SCREEN MODE: Sleek vertical side capsule & Left/Right side dock (NEVER at bottom!)
+        val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
+        Box(
+            modifier = modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(sideInset + WindowInsetsSides.Vertical))
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            if (!expanded) {
+                Surface(
+                    onClick = { expanded = true },
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .border(
+                            width = 1.2.dp,
+                            color = if (activeTool != AnnotationToolType.NONE) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                            },
+                            shape = RoundedCornerShape(22.dp)
+                        )
+                        .testTag("fullscreen_floating_edit_fab")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = activeIcon,
+                            contentDescription = "Fullscreen Edit Tools",
+                            tint = if (activeTool != AnnotationToolType.NONE) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                        if (activeTool != AnnotationToolType.NONE && activeTool != AnnotationToolType.ERASER) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(activeColorArgb))
+                                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), CircleShape)
+                            )
+                        }
+                        Text(
+                            text = if (activeTool == AnnotationToolType.NONE) "Tools" else "Edit",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            } else {
+                val sliderPopover: @Composable () -> Unit = {
+                    AnimatedVisibility(
+                        visible = showSliders && activeTool != AnnotationToolType.NONE,
+                        enter = fadeIn(tween(140)),
+                        exit = fadeOut(tween(120))
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shadowElevation = 10.dp,
+                            modifier = Modifier
+                                .width(208.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                .testTag("fullscreen_landscape_sliders_popover")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (activeTool == AnnotationToolType.ERASER) "Rubber Size" else "Size / Density",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = "${activeStrokeWidth.toInt()}pt",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                Slider(
+                                    value = activeStrokeWidth.coerceIn(1.5f, 36f),
+                                    onValueChange = onStrokeWidthChange,
+                                    valueRange = 1.5f..36f
+                                )
+                                if (activeTool != AnnotationToolType.ERASER) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Transparency",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "$transparencyPct%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Slider(
+                                        value = (1f - activeOpacity).coerceIn(0f, 0.99f),
+                                        onValueChange = { transp ->
+                                            onOpacityChange((1f - transp).coerceIn(0.01f, 1.0f))
+                                        },
+                                        valueRange = 0f..0.99f
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        listOf(0, 40, 75, 95).forEach { pct ->
+                                            val sel = kotlin.math.abs(transparencyPct - pct) <= 3
+                                            Surface(
+                                                onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    text = "$pct%",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onRightSide) sliderPopover()
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .fillMaxHeight(0.92f)
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                            .testTag("fullscreen_floating_edit_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                        // Column A: Vertical Tools, Auto-Clean, Ruler, Pro Pad, Undo/Redo, Swap Side, Exit & Collapse
+                        LazyColumn(
+                            modifier = Modifier.width(64.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = onSwapSide,
+                                        modifier = Modifier.size(28.dp).testTag("fullscreen_swap_side_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.SwapHoriz,
+                                            contentDescription = "Move to other side",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { expanded = false },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Minimize",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            items(quickTools) { (tool, label, icon) ->
+                                val selected = activeTool == tool
+                                Surface(
+                                    onClick = { onSelectTool(tool) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(icon, contentDescription = label, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                            if (activeTool != AnnotationToolType.NONE) {
+                                item {
+                                    Surface(
+                                        onClick = { showSliders = !showSliders },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (showSliders) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (showSliders) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.fillMaxWidth().testTag("fullscreen_landscape_tune_button")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(Icons.Default.Tune, contentDescription = "Size & Transparency", modifier = Modifier.size(15.dp))
+                                            Text(
+                                                text = if (activeTool == AnnotationToolType.ERASER) "${activeStrokeWidth.toInt()}pt" else "$transparencyPct%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    onClick = onToggleAutoClean,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = "Auto-Clean", modifier = Modifier.size(15.dp))
+                                        Text("Clean", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    onClick = onToggleRuler,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (rulerOverlayVisible) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler", modifier = Modifier.size(15.dp))
+                                        Text("Ruler", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    onClick = onOpenProPadSheet,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(Icons.Default.AutoFixHigh, contentDescription = "Pro Pad", modifier = Modifier.size(15.dp))
+                                        Text("Pad", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(28.dp)) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Undo,
+                                            contentDescription = "Undo",
+                                            tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(28.dp)) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Redo,
+                                            contentDescription = "Redo",
+                                            tint = if (canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            item {
+                                IconButton(onClick = onExitFullScreen, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        Icons.Default.LockOpen,
+                                        contentDescription = "Exit Fullscreen",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Column B: Vertical 16-Color Swatch Strip (when drawing tool active)
+                        if (activeTool != AnnotationToolType.NONE && activeTool != AnnotationToolType.ERASER) {
+                            LazyColumn(
+                                modifier = Modifier.width(30.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
+                                    item {
+                                        Surface(
+                                            onClick = onToggleAutoStraight,
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = if (autoStraightHighlight) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = if (autoStraightHighlight) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                        ) {
+                                            Text(
+                                                text = if (autoStraightHighlight) "S" else "F",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                items(PRO_ANNOTATION_PALETTE) { color ->
+                                    val argb = color.toArgb()
+                                    val isSelected = activeColorArgb == argb
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(color)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Gray.copy(alpha = 0.5f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onSelectColor(argb) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    }
+                    if (!onRightSide) sliderPopover()
+                }
+            }
+        }
+        return
+    }
 
     Box(
         modifier = modifier
@@ -333,6 +758,33 @@ fun FullScreenFloatingEditDock(
                                 }
                             }
 
+                            if (activeTool != AnnotationToolType.NONE) {
+                                item {
+                                    Surface(
+                                        onClick = { showSliders = !showSliders },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (showSliders) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (showSliders) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("fullscreen_portrait_tune_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Tune, contentDescription = "Size & Transparency", modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = if (activeTool == AnnotationToolType.ERASER) "${activeStrokeWidth.toInt()}pt" else "Style",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             item {
                                 IconButton(
                                     onClick = onUndo,
@@ -434,6 +886,107 @@ fun FullScreenFloatingEditDock(
                                 }
                             }
                         }
+
+                        // Row 3 (Expandable): Full-Screen Precision Size/Density & 0%–99% Transparency Controller
+                        AnimatedVisibility(visible = showSliders && activeTool != AnnotationToolType.NONE) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // Live preview dot reflecting real color, nib size & transparency
+                                    Box(
+                                        modifier = Modifier.size(22.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val dotDp = (6f + (activeStrokeWidth / 36f) * 14f).coerceIn(6f, 20f).dp
+                                        Box(
+                                            modifier = Modifier
+                                                .size(dotDp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (activeTool == AnnotationToolType.ERASER) {
+                                                        Color(0xFFF472B6)
+                                                    } else {
+                                                        Color(activeColorArgb).copy(alpha = activeOpacity.coerceIn(0.04f, 1.0f))
+                                                    }
+                                                )
+                                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${activeStrokeWidth.toInt()}pt",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.width(32.dp)
+                                    )
+                                    Slider(
+                                        value = activeStrokeWidth.coerceIn(1.5f, 36f),
+                                        onValueChange = onStrokeWidthChange,
+                                        valueRange = 1.5f..36f,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (activeTool != AnnotationToolType.ERASER) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Transp $transparencyPct%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.width(70.dp)
+                                        )
+                                        Slider(
+                                            value = (1f - activeOpacity).coerceIn(0f, 0.99f),
+                                            onValueChange = { transp ->
+                                                onOpacityChange((1f - transp).coerceIn(0.01f, 1.0f))
+                                            },
+                                            valueRange = 0f..0.99f,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        listOf(0, 25, 50, 75, 95, 99).forEach { pct ->
+                                            val sel = kotlin.math.abs(transparencyPct - pct) <= 2
+                                            Surface(
+                                                onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    text = "$pct%",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -510,23 +1063,14 @@ fun NotepadProToolsSheet(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
-                    Column {
-                        Text(
-                            text = "Pro Notepad Studio",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = "Auto-Clean BN+EN • iPad & Samsung Note Tools",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Pro Notepad Studio",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
@@ -555,19 +1099,15 @@ fun NotepadProToolsSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-Clean Handwriting → Typed Font",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Write anywhere in বাংলা or English — auto-converts neatly line by line into crisp computer font!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = "Auto-Clean Handwriting → Typed Font",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f)
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = autoCleanEnabled,

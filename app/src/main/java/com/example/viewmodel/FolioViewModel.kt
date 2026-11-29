@@ -34,6 +34,7 @@ import com.example.core.database.ReadingLayoutMode
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
+import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
 import com.example.core.sound.PhysicalSoundEngine
 import com.example.editor.AutoCleanHandwritingEngine
@@ -263,6 +264,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _hasUnsavedSessionEdits = MutableStateFlow(false)
     val hasUnsavedSessionEdits: StateFlow<Boolean> = _hasUnsavedSessionEdits.asStateFlow()
 
+    // Session Snapshot for 1-Tap "Discard Changes" when exiting PDF or Notebook after accidental edits
+    private var sessionSnapshotDocId: Long? = null
+    private var sessionInitialAnnotations: List<AnnotationEntity>? = null
+
+    // Debounced PDFBox text-extraction job so rapid page swipes & Notepad writing NEVER lag!
+    private var pageAssistJob: Job? = null
+
     private val _activeStampStyle = MutableStateFlow(StampStyle.APPROVED)
     val activeStampStyle: StateFlow<StampStyle> = _activeStampStyle.asStateFlow()
 
@@ -285,6 +293,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val undoStack = ArrayDeque<AnnotationEntity>()
     private val redoStack = ArrayDeque<AnnotationEntity>()
+    private val partialEraseHistory = mutableMapOf<Long, Pair<List<AnnotationEntity>, List<AnnotationEntity>>>()
+    private var nextPartialEraseMarkerId = -1000L
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
     private val _canRedo = MutableStateFlow(false)
@@ -549,10 +559,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _activeTool.value = AnnotationToolType.NONE
             _selectedAnnotationId.value = null
             _hasUnsavedSessionEdits.value = false
+            sessionSnapshotDocId = docId
+            sessionInitialAnnotations = dao.getAllAnnotationsForDocumentSync(docId)
             _positionedTextLines.value = emptyList()
             _inPdfSearchResults.value = emptyList()
             undoStack.clear()
             redoStack.clear()
+            partialEraseHistory.clear()
             _canUndo.value = false
             _canRedo.value = false
 
@@ -620,7 +633,17 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshActiveDocumentAssistants(filePath: String, pageIndex: Int) {
-        viewModelScope.launch {
+        pageAssistJob?.cancel()
+        pageAssistJob = viewModelScope.launch {
+            // Let primary PdfRenderer page bitmap finish first so page open & swipe feel instantaneous!
+            delay(180L)
+            val isNotebook = activeDocument.value?.category == DocumentCategory.NOTEBOOK.name
+            if (isNotebook) {
+                _tocItems.value = emptyList()
+                _currentPageSelectableText.value = ""
+                _positionedTextLines.value = emptyList()
+                return@launch
+            }
             _tocItems.value = pdfEngine.extractTableOfContents(filePath)
             _activeMetadata.value = pdfEngine.getDocumentMetadata(filePath)
             _currentPageSelectableText.value = pdfEngine.extractPageText(filePath, pageIndex)
@@ -645,9 +668,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     lastOpenedAt = System.currentTimeMillis()
                 )
             )
+        }
+        // Debounced background text extraction (skips intermediate pages during fast swipes & skips Notebooks!)
+        pageAssistJob?.cancel()
+        if (doc.category != DocumentCategory.NOTEBOOK.name) {
             val path = getEffectiveActiveFilePath() ?: doc.filePath
-            _currentPageSelectableText.value = pdfEngine.extractPageText(path, clamped)
-            _positionedTextLines.value = pdfEngine.extractPositionedTextLines(path, clamped)
+            pageAssistJob = viewModelScope.launch {
+                delay(240L)
+                _currentPageSelectableText.value = pdfEngine.extractPageText(path, clamped)
+                _positionedTextLines.value = pdfEngine.extractPositionedTextLines(path, clamped)
+            }
         }
     }
 
@@ -778,27 +808,31 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         when (tool) {
             AnnotationToolType.HIGHLIGHTER -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 20.0f
-                _activeOpacity.value = (toolOpacities[tool] ?: 0.26f).coerceIn(0.14f, 0.34f)
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.26f).coerceIn(0.01f, 1.0f)
             }
             AnnotationToolType.MARKER -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 12.0f
-                _activeOpacity.value = toolOpacities[tool] ?: 0.84f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.84f).coerceIn(0.01f, 1.0f)
             }
             AnnotationToolType.PENCIL -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 3.4f
-                _activeOpacity.value = toolOpacities[tool] ?: 0.86f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.86f).coerceIn(0.01f, 1.0f)
             }
             AnnotationToolType.PEN -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 4.4f
-                _activeOpacity.value = toolOpacities[tool] ?: 1.0f
+                _activeOpacity.value = (toolOpacities[tool] ?: 1.0f).coerceIn(0.01f, 1.0f)
             }
             AnnotationToolType.UNDERLINE -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 3.6f
-                _activeOpacity.value = toolOpacities[tool] ?: 0.92f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.92f).coerceIn(0.01f, 1.0f)
+            }
+            AnnotationToolType.ERASER -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 16.0f
+                _activeOpacity.value = 1.0f
             }
             else -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 4.5f
-                _activeOpacity.value = toolOpacities[tool] ?: 1.0f
+                _activeOpacity.value = (toolOpacities[tool] ?: 1.0f).coerceIn(0.01f, 1.0f)
             }
         }
     }
@@ -831,11 +865,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setActiveOpacity(opacity: Float) {
         val currentTool = _activeTool.value
-        val clamped = if (currentTool == AnnotationToolType.HIGHLIGHTER) {
-            opacity.coerceIn(0.14f, 0.34f)
-        } else {
-            opacity.coerceIn(0.15f, 1.0f)
-        }
+        // Support full 0% to 99% transparency (alpha 0.01f..1.0f) for Highlighter, Marker, Pen, Pencil & Shapes!
+        val clamped = opacity.coerceIn(0.01f, 1.0f)
         _activeOpacity.value = clamped
         if (currentTool != AnnotationToolType.NONE) {
             toolOpacities[currentTool] = clamped
@@ -908,16 +939,25 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun ensureSessionSnapshotCaptured(docId: Long) {
+        if (sessionSnapshotDocId != docId || sessionInitialAnnotations == null) {
+            sessionSnapshotDocId = docId
+            sessionInitialAnnotations = dao.getAllAnnotationsForDocumentSync(docId)
+        }
+    }
+
     /**
      * Auto-Clean Bangla + English Handwriting-to-Typed-Font Pipeline:
-     * Saves the live stroke immediately for silky zero-latency feedback, then after a natural 1.05s pause
-     * converts the handwritten word/sentence into crisp computer-typed text aligned line-by-line!
+     * Saves the live stroke immediately for silky zero-latency feedback, then after a natural pause
+     * converts the handwritten word/sentence into crisp computer-typed text that fills Line 1
+     * completely before wrapping cleanly onto Line 2 (and supports full Drag/Move & Rich Styling!).
      */
     fun submitAutoCleanStroke(
         annotation: AnnotationEntity,
         timedPoints: List<TimedInkPoint>
     ) {
         viewModelScope.launch {
+            ensureSessionSnapshotCaptured(annotation.documentId)
             val insertedId = dao.insertAnnotation(annotation)
             val saved = annotation.copy(id = insertedId)
             undoStack.addLast(saved)
@@ -925,9 +965,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
-            activeDocument.value?.let { doc ->
-                pdfEngine.clearCacheForFile(doc.filePath)
-            }
 
             if (pendingAutoCleanDocId != annotation.documentId || pendingAutoCleanPage != annotation.pageIndex) {
                 pendingAutoCleanStrokes.clear()
@@ -941,44 +978,29 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val targetPage = annotation.pageIndex
             val preferredColor = annotation.colorArgb
             autoCleanDebounceJob = viewModelScope.launch {
-                delay(1050L)
+                delay(1180L)
                 val batch = pendingAutoCleanStrokes.toList()
                 if (batch.isEmpty()) return@launch
                 pendingAutoCleanStrokes.clear()
 
-                val recognized = autoCleanEngine.recognizeStrokes(batch, _autoCleanLanguage.value)
+                val recognized = autoCleanEngine.recognizeStrokes(batch, _autoCleanLanguage.value)?.trim()
                 if (recognized.isNullOrBlank()) {
                     return@launch
                 }
 
-                // Remove raw handwritten strokes and replace with clean computer-typed line
+                // Remove raw handwritten strokes and replace with clean computer-typed words
                 val batchIds = batch.map { it.annotationId }.toSet()
                 for (id in batchIds) {
                     dao.deleteAnnotationById(id)
                 }
                 undoStack.removeAll { it.id in batchIds }
 
-                // Compute clean line-by-line placement (consistent margin & neat vertical rhythm)
                 val writtenMinY = batch.flatMap { it.points }.minOfOrNull { it.yNorm } ?: 0.14f
-                val existingTypedLines = activeAnnotations.value
-                    .filter { it.pageIndex == targetPage && it.toolType == AnnotationToolType.TEXT.name }
-                    .mapNotNull { ann -> ann.getPoints().firstOrNull()?.y }
-                    .sorted()
+                val pageTextAnns = activeAnnotations.value
+                    .filter { it.pageIndex == targetPage && it.toolType == AnnotationToolType.TEXT.name && it.id !in batchIds }
+                    .sortedBy { it.getPoints().firstOrNull()?.y ?: 0f }
 
                 val lineSpacing = 0.048f
-                val targetY = when {
-                    existingTypedLines.isEmpty() -> writtenMinY.coerceIn(0.08f, 0.88f)
-                    else -> {
-                        val lastLineY = existingTypedLines.last()
-                        // If user wrote anywhere close below/across the active block, stack cleanly line-by-line!
-                        if (writtenMinY >= lastLineY - 0.08f && writtenMinY <= lastLineY + 0.18f) {
-                            (lastLineY + lineSpacing).coerceAtMost(0.92f)
-                        } else {
-                            // User intentionally started a fresh paragraph further down or up on the page
-                            writtenMinY.coerceIn(0.08f, 0.90f)
-                        }
-                    }
-                }
                 val cleanLeftX = 0.075f
                 val typedColor = if (preferredColor == 0xFFFFFFFF.toInt() || preferredColor == 0xFFFDE047.toInt()) {
                     0xFF1C1E22.toInt()
@@ -986,28 +1008,112 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     preferredColor
                 }
 
-                val typedAnn = AnnotationEntity(
-                    documentId = targetDocId,
-                    pageIndex = targetPage,
-                    toolType = AnnotationToolType.TEXT.name,
-                    colorArgb = typedColor,
-                    strokeWidth = 14.5f,
-                    opacity = 1.0f,
-                    pointsEncoded = NormalizedPoint.encodeList(listOf(NormalizedPoint(cleanLeftX, targetY, 1.0f))),
-                    textContent = recognized,
-                    scaleFactor = 1.0f
-                )
-                val typedId = dao.insertAnnotation(typedAnn)
-                undoStack.addLast(typedAnn.copy(id = typedId))
+                val lastTextAnn = pageTextAnns.lastOrNull()
+                val lastAnchor = lastTextAnn?.getPoints()?.firstOrNull()
+                val isContinuingSameParagraph = lastTextAnn != null && lastAnchor != null &&
+                    writtenMinY >= (lastAnchor.y - 0.14f) && writtenMinY <= (lastAnchor.y + 0.22f)
+
+                if (isContinuingSameParagraph && lastTextAnn != null && lastAnchor != null) {
+                    // Fill Line 1 word-by-word first; only wrap onto Line 2 when Line 1 is complete!
+                    val existingPayload = if (TextEditPayload.isEncoded(lastTextAnn.textContent)) {
+                        TextEditPayload.decode(lastTextAnn.textContent)
+                    } else {
+                        TextEditPayload(
+                            editedText = lastTextAnn.textContent,
+                            bgColorArgb = 0x00000000
+                        )
+                    }
+                    val existingPlain = existingPayload.editedText.trim()
+                    val combined = if (existingPlain.isBlank()) recognized else "$existingPlain $recognized"
+                    val hasBengali = combined.any { it in '\u0980'..'\u09FF' }
+                    val maxCharsPerLine = if (hasBengali) 36 else 44
+
+                    if (combined.length <= maxCharsPerLine) {
+                        val updatedContent = if (TextEditPayload.isEncoded(lastTextAnn.textContent)) {
+                            existingPayload.copy(editedText = combined).encode()
+                        } else {
+                            combined
+                        }
+                        dao.updateAnnotation(lastTextAnn.copy(textContent = updatedContent))
+                    } else {
+                        // Cleanly split at word boundary so Line 1 finishes neatly and overflow flows to Line 2!
+                        val splitChunks = splitTextIntoCleanLines(combined, maxCharsPerLine)
+                        val firstLineText = splitChunks.firstOrNull() ?: combined
+                        val updatedFirst = if (TextEditPayload.isEncoded(lastTextAnn.textContent)) {
+                            existingPayload.copy(editedText = firstLineText).encode()
+                        } else {
+                            firstLineText
+                        }
+                        dao.updateAnnotation(lastTextAnn.copy(textContent = updatedFirst))
+
+                        var nextY = (lastAnchor.y + lineSpacing).coerceAtMost(0.92f)
+                        for (overflowLine in splitChunks.drop(1)) {
+                            val nextAnn = AnnotationEntity(
+                                documentId = targetDocId,
+                                pageIndex = targetPage,
+                                toolType = AnnotationToolType.TEXT.name,
+                                colorArgb = lastTextAnn.colorArgb,
+                                strokeWidth = lastTextAnn.strokeWidth,
+                                opacity = 1.0f,
+                                pointsEncoded = NormalizedPoint.encodeList(listOf(NormalizedPoint(lastAnchor.x, nextY, 1.0f))),
+                                textContent = overflowLine,
+                                scaleFactor = lastTextAnn.scaleFactor
+                            )
+                            val newId = dao.insertAnnotation(nextAnn)
+                            undoStack.addLast(nextAnn.copy(id = newId))
+                            nextY = (nextY + lineSpacing).coerceAtMost(0.93f)
+                        }
+                    }
+                } else {
+                    // Fresh paragraph line wherever user started writing
+                    val hasBengali = recognized.any { it in '\u0980'..'\u09FF' }
+                    val maxCharsPerLine = if (hasBengali) 36 else 44
+                    val splitChunks = splitTextIntoCleanLines(recognized, maxCharsPerLine)
+                    var targetY = writtenMinY.coerceIn(0.08f, 0.90f)
+                    for (lineChunk in splitChunks) {
+                        val typedAnn = AnnotationEntity(
+                            documentId = targetDocId,
+                            pageIndex = targetPage,
+                            toolType = AnnotationToolType.TEXT.name,
+                            colorArgb = typedColor,
+                            strokeWidth = 14.5f,
+                            opacity = 1.0f,
+                            pointsEncoded = NormalizedPoint.encodeList(listOf(NormalizedPoint(cleanLeftX, targetY, 1.0f))),
+                            textContent = lineChunk,
+                            scaleFactor = 1.0f
+                        )
+                        val typedId = dao.insertAnnotation(typedAnn)
+                        undoStack.addLast(typedAnn.copy(id = typedId))
+                        targetY = (targetY + lineSpacing).coerceAtMost(0.93f)
+                    }
+                }
+
                 _canUndo.value = undoStack.isNotEmpty()
                 _hasUnsavedSessionEdits.value = true
-                activeDocument.value?.let { doc ->
-                    pdfEngine.clearCacheForFile(doc.filePath)
-                }
                 soundEngine.triggerHaptic(14L, 70)
                 showBanner("Auto-Clean: $recognized")
             }
         }
+    }
+
+    private fun splitTextIntoCleanLines(text: String, maxChars: Int): List<String> {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val lines = mutableListOf<String>()
+        val current = StringBuilder()
+        for (word in words) {
+            if (current.isEmpty()) {
+                current.append(word)
+            } else if (current.length + 1 + word.length <= maxChars) {
+                current.append(' ').append(word)
+            } else {
+                lines.add(current.toString())
+                current.clear()
+                current.append(word)
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current.toString())
+        return lines
     }
 
     /**
@@ -1023,11 +1129,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            ensureSessionSnapshotCaptured(doc.id)
             for (ann in aligned) {
                 dao.updateAnnotation(ann)
             }
             _hasUnsavedSessionEdits.value = true
-            pdfEngine.clearCacheForFile(doc.filePath)
             soundEngine.triggerHaptic(18L, 85)
             showBanner("Aligned ${aligned.size} handwriting strokes neatly!")
         }
@@ -1044,6 +1150,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (lines.isEmpty()) return
 
         viewModelScope.launch {
+            ensureSessionSnapshotCaptured(doc.id)
             val existingTypedYs = activeAnnotations.value
                 .filter { it.pageIndex == page && it.toolType == AnnotationToolType.TEXT.name }
                 .mapNotNull { it.getPoints().firstOrNull()?.y }
@@ -1080,7 +1187,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
-            pdfEngine.clearCacheForFile(doc.filePath)
             soundEngine.triggerHaptic(12L, 65)
             showBanner(if (isChecklist) "Added checklist to page ${page + 1}" else "Added typed note to page ${page + 1}")
         }
@@ -1092,6 +1198,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun commitAnnotation(annotation: AnnotationEntity) {
         viewModelScope.launch {
+            ensureSessionSnapshotCaptured(annotation.documentId)
             val insertedId = dao.insertAnnotation(annotation)
             val saved = annotation.copy(id = insertedId)
             undoStack.addLast(saved)
@@ -1099,19 +1206,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
-            activeDocument.value?.let { doc ->
-                pdfEngine.clearCacheForFile(doc.filePath)
-            }
         }
     }
 
     fun updateAnnotation(annotation: AnnotationEntity) {
         viewModelScope.launch {
+            ensureSessionSnapshotCaptured(annotation.documentId)
             dao.updateAnnotation(annotation)
             _hasUnsavedSessionEdits.value = true
-            activeDocument.value?.let { doc ->
-                pdfEngine.clearCacheForFile(doc.filePath)
-            }
         }
     }
 
@@ -1122,9 +1224,55 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         updateAnnotation(existing.copy(scaleFactor = newScale))
     }
 
+    /**
+     * Quick rich-text styling helpers for any selected Auto-Clean line, Text Box, or PDF Text Patch!
+     */
+    private fun updateSelectedTextPayload(transform: (TextEditPayload) -> TextEditPayload) {
+        val selId = _selectedAnnotationId.value ?: return
+        val existing = activeAnnotations.value.firstOrNull { it.id == selId } ?: return
+        if (existing.toolType != AnnotationToolType.TEXT.name && existing.toolType != AnnotationToolType.TEXT_EDIT.name) {
+            return
+        }
+        val currentPayload = if (TextEditPayload.isEncoded(existing.textContent) || existing.toolType == AnnotationToolType.TEXT_EDIT.name) {
+            TextEditPayload.decode(existing.textContent)
+        } else {
+            TextEditPayload(
+                editedText = existing.textContent,
+                bgColorArgb = 0x00000000
+            )
+        }
+        val nextPayload = transform(currentPayload)
+        soundEngine.triggerHaptic(8L, 45)
+        updateAnnotation(existing.copy(textContent = nextPayload.encode()))
+    }
+
+    fun toggleBoldSelectedText() {
+        updateSelectedTextPayload { it.copy(isBold = !it.isBold) }
+    }
+
+    fun toggleItalicSelectedText() {
+        updateSelectedTextPayload { it.copy(isItalic = !it.isItalic) }
+    }
+
+    fun setSelectedTextInkColor(colorArgb: Int) {
+        val selId = _selectedAnnotationId.value ?: return
+        val existing = activeAnnotations.value.firstOrNull { it.id == selId } ?: return
+        soundEngine.triggerHaptic(6L, 40)
+        updateAnnotation(existing.copy(colorArgb = colorArgb))
+    }
+
+    fun setSelectedTextHighlightColor(highlightArgb: Int) {
+        updateSelectedTextPayload { it.copy(highlightColorArgb = highlightArgb) }
+    }
+
+    fun setSelectedTextBgColor(bgArgb: Int) {
+        updateSelectedTextPayload { it.copy(bgColorArgb = bgArgb) }
+    }
+
     fun eraseAnnotation(annotationId: Long) {
         val existing = activeAnnotations.value.firstOrNull { it.id == annotationId }
         viewModelScope.launch {
+            existing?.let { ensureSessionSnapshotCaptured(it.documentId) }
             dao.deleteAnnotationById(annotationId)
             if (_selectedAnnotationId.value == annotationId) {
                 _selectedAnnotationId.value = null
@@ -1134,8 +1282,53 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _canRedo.value = true
                 _hasUnsavedSessionEdits.value = true
             }
-            activeDocument.value?.let { doc ->
-                pdfEngine.clearCacheForFile(doc.filePath)
+        }
+    }
+
+    /**
+     * Commits an atomic part-by-part Physical Rubber Eraser gesture to Room in a single batch
+     * and records a composite Undo/Redo snapshot so 1-tap Undo restores the exact pre-rub strokes.
+     */
+    fun applyPhysicalPartialEraseBatch(
+        removedIds: List<Long>,
+        replacementFragments: List<AnnotationEntity>
+    ) {
+        if (removedIds.isEmpty() && replacementFragments.isEmpty()) return
+        val docId = activeDocument.value?.id ?: return
+        val pageIdx = _currentPageIndex.value
+        val originalsSnapshot = activeAnnotations.value.filter { it.id in removedIds }
+
+        viewModelScope.launch {
+            ensureSessionSnapshotCaptured(docId)
+            removedIds.forEach { id ->
+                dao.deleteAnnotationById(id)
+                if (_selectedAnnotationId.value == id) {
+                    _selectedAnnotationId.value = null
+                }
+            }
+            val insertedFragments = replacementFragments.map { frag ->
+                val newId = dao.insertAnnotation(frag.copy(id = 0L))
+                frag.copy(id = newId)
+            }
+            if (originalsSnapshot.isNotEmpty() || insertedFragments.isNotEmpty()) {
+                val markerId = nextPartialEraseMarkerId--
+                partialEraseHistory[markerId] = originalsSnapshot to insertedFragments
+                undoStack.addLast(
+                    AnnotationEntity(
+                        id = markerId,
+                        documentId = docId,
+                        pageIndex = pageIdx,
+                        toolType = "__PARTIAL_ERASE__",
+                        colorArgb = 0,
+                        strokeWidth = 0f,
+                        opacity = 1.0f,
+                        pointsEncoded = ""
+                    )
+                )
+                redoStack.clear()
+                _canUndo.value = undoStack.isNotEmpty()
+                _canRedo.value = false
+                _hasUnsavedSessionEdits.value = true
             }
         }
     }
@@ -1145,13 +1338,24 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val last = undoStack.removeLast()
         soundEngine.triggerHaptic(10L, 55)
         viewModelScope.launch {
-            dao.deleteAnnotationById(last.id)
-            redoStack.addLast(last)
+            if (last.toolType == "__PARTIAL_ERASE__") {
+                val record = partialEraseHistory[last.id]
+                if (record != null) {
+                    val (originals, inserted) = record
+                    inserted.forEach { dao.deleteAnnotationById(it.id) }
+                    val restoredOriginals = originals.map { orig ->
+                        val restoredId = dao.insertAnnotation(orig.copy(id = 0L))
+                        orig.copy(id = restoredId)
+                    }
+                    partialEraseHistory[last.id] = restoredOriginals to inserted
+                    redoStack.addLast(last)
+                }
+            } else {
+                dao.deleteAnnotationById(last.id)
+                redoStack.addLast(last)
+            }
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = redoStack.isNotEmpty()
-            activeDocument.value?.let { doc ->
-                pdfEngine.clearCacheForFile(doc.filePath)
-            }
         }
     }
 
@@ -1160,14 +1364,25 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val restored = redoStack.removeLast()
         soundEngine.triggerHaptic(10L, 55)
         viewModelScope.launch {
-            val newId = dao.insertAnnotation(restored.copy(id = 0))
-            undoStack.addLast(restored.copy(id = newId))
+            if (restored.toolType == "__PARTIAL_ERASE__") {
+                val record = partialEraseHistory[restored.id]
+                if (record != null) {
+                    val (currentOriginals, fragmentsToReapply) = record
+                    currentOriginals.forEach { dao.deleteAnnotationById(it.id) }
+                    val reInsertedFragments = fragmentsToReapply.map { frag ->
+                        val newId = dao.insertAnnotation(frag.copy(id = 0L))
+                        frag.copy(id = newId)
+                    }
+                    partialEraseHistory[restored.id] = currentOriginals to reInsertedFragments
+                    undoStack.addLast(restored)
+                }
+            } else {
+                val newId = dao.insertAnnotation(restored.copy(id = 0))
+                undoStack.addLast(restored.copy(id = newId))
+            }
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = redoStack.isNotEmpty()
             _hasUnsavedSessionEdits.value = true
-            activeDocument.value?.let { doc ->
-                pdfEngine.clearCacheForFile(doc.filePath)
-            }
         }
     }
 
@@ -1366,7 +1581,43 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun keepDraftAndExitReader() {
         _hasUnsavedSessionEdits.value = false
+        sessionInitialAnnotations = null
+        sessionSnapshotDocId = null
         navigateToScreen(AppScreen.DASHBOARD)
+    }
+
+    /**
+     * Reverts ALL accidental/unwanted edits made during the current editing session back to the
+     * exact pre-session snapshot and exits cleanly to Dashboard!
+     */
+    fun discardSessionChangesAndExit() {
+        val doc = activeDocument.value ?: run {
+            navigateToScreen(AppScreen.DASHBOARD)
+            return
+        }
+        autoCleanDebounceJob?.cancel()
+        pendingAutoCleanStrokes.clear()
+        val snapshotToRestore = if (sessionSnapshotDocId == doc.id) sessionInitialAnnotations else null
+        viewModelScope.launch {
+            dao.deleteAllAnnotationsForDocument(doc.id)
+            if (snapshotToRestore != null) {
+                for (ann in snapshotToRestore) {
+                    dao.insertAnnotation(ann.copy(id = 0))
+                }
+            }
+            undoStack.clear()
+            redoStack.clear()
+            partialEraseHistory.clear()
+            _canUndo.value = false
+            _canRedo.value = false
+            _selectedAnnotationId.value = null
+            _hasUnsavedSessionEdits.value = false
+            sessionInitialAnnotations = null
+            sessionSnapshotDocId = null
+            soundEngine.triggerHaptic(14L, 70)
+            showBanner("Discarded unsaved edits")
+            navigateToScreen(AppScreen.DASHBOARD)
+        }
     }
 
     fun exportCurrentPageAsPng() {

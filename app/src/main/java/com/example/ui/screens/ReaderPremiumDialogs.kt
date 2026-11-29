@@ -20,16 +20,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Approval
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -42,9 +47,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -125,10 +132,13 @@ import com.example.core.database.PdfRenderQuality
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import com.example.core.database.TextEditAlignment
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
+import com.example.core.database.WordStyleOverride
 import com.example.editor.AssetKind
 import com.example.editor.TransparentAssetProcessor
 import com.example.pdf.engine.PositionedTextLine
@@ -160,7 +170,10 @@ data class PendingTextLineEdit(
     val offsetXNorm: Float = 0f,
     val offsetYNorm: Float = 0f,
     val widthExpandNorm: Float = 0f,
-    val bgFeatherPad: Float = 1.0f
+    val bgFeatherPad: Float = 1.0f,
+    val highlightColorArgb: Int = 0,
+    val wordStyles: List<WordStyleOverride> = emptyList(),
+    val isRichTextBox: Boolean = false
 )
 
 data class TextEditSaveResult(
@@ -198,11 +211,44 @@ fun InPlaceTextEditDialog(
     var offsetYNorm by remember(initial) { mutableFloatStateOf(initial.offsetYNorm) }
     var widthExpandNorm by remember(initial) { mutableFloatStateOf(initial.widthExpandNorm) }
     var bgFeatherPad by remember(initial) { mutableFloatStateOf(initial.bgFeatherPad) }
+    var highlightColor by remember(initial) { mutableIntStateOf(initial.highlightColorArgb) }
+    var wordStylesMap by remember(initial) {
+        mutableStateOf(initial.wordStyles.associateBy { it.wordIndex })
+    }
+    // null = edit whole line/sentence; non-null = edit exact tapped word!
+    var selectedWordIndex by remember(initial) { mutableStateOf<Int?>(null) }
 
     var showFindReplace by remember { mutableStateOf(false) }
     var findWord by remember { mutableStateOf("") }
     var replaceWord by remember { mutableStateOf("") }
     var showFineAdjust by remember { mutableStateOf(false) }
+
+    val wordTokens = remember(text) {
+        Regex("\\S+").findAll(text).toList()
+    }
+    val safeSelectedWordIndex = selectedWordIndex?.takeIf { it in wordTokens.indices }
+
+    fun updateSelectedWord(transform: (WordStyleOverride) -> WordStyleOverride) {
+        val idx = safeSelectedWordIndex ?: return
+        val existing = wordStylesMap[idx] ?: WordStyleOverride(wordIndex = idx)
+        val updated = transform(existing)
+        wordStylesMap = if (updated.isEmpty()) {
+            wordStylesMap - idx
+        } else {
+            wordStylesMap + (idx to updated)
+        }
+    }
+
+    val activeWordOverride = safeSelectedWordIndex?.let { wordStylesMap[it] }
+    val effectiveBold = activeWordOverride?.isBold ?: isBold
+    val effectiveItalic = activeWordOverride?.isItalic ?: isItalic
+    val effectiveInkColor = activeWordOverride?.inkColorArgb ?: inkColor
+    val effectiveWordOrLineHighlight = if (safeSelectedWordIndex != null) {
+        activeWordOverride?.bgColorArgb ?: 0
+    } else {
+        highlightColor
+    }
+    val effectiveWordScale = activeWordOverride?.sizeScale ?: 1.0f
 
     val containsBengali = remember(text, fontFamily) {
         text.any { it in '\u0980'..'\u09FF' } ||
@@ -228,22 +274,42 @@ fun InPlaceTextEditDialog(
         initial.textColorArgb,
         0xFF111827.toInt(),
         0xFF1E3A8A.toInt(),
+        0xFF2563EB.toInt(),
         0xFFDC2626.toInt(),
         0xFFEA580C.toInt(),
         0xFF15803D.toInt(),
+        0xFF0D9488.toInt(),
         0xFF7C3AED.toInt(),
+        0xFFDB2777.toInt(),
+        0xFFB45309.toInt(),
         0xFFFFFFFF.toInt()
     ).distinct()
 
+    val highlightPalette = listOf(
+        0x00000000,            // None
+        0x77FDE047,            // Luminous Yellow
+        0x7786EFAC,            // Fresh Mint Green
+        0x777DD3FC,            // Sky Cyan
+        0x77FDA4AF,            // Soft Rose Pink
+        0x77FDBA74,            // Warm Peach Amber
+        0x77D8B4FE,            // Soft Lavender
+        0x77BEF264,            // Lime Glow
+        0x99F59E0B.toInt(),    // Gold Highlight
+        0x9938BDF8.toInt()     // Vivid Ice Blue
+    )
+
     val bgPalette = listOf(
         initial.bgColorArgb,
+        0x00000000,
         0xFFFFFFFF.toInt(),
         0xFFFDF8EE.toInt(),
+        0xFFFEF3C7.toInt(),
+        0xFFDCFCE7.toInt(),
         0xFFEFF6FF.toInt(),
         0xFFDBEAFE.toInt(),
-        0xFFFEF3C7.toInt(),
-        0xFF1D4ED8.toInt(),
-        0x00000000
+        0xFFFCE7F3.toInt(),
+        0xFFF3E8FF.toInt(),
+        0xFF1E293B.toInt()
     ).distinct()
 
     val banglaQuickSymbols = remember {
@@ -258,29 +324,15 @@ fun InPlaceTextEditDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (initial.existingAnnotationId != null) "Edit PDF Patch" else "Pro PDF Text Editor",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append(if (containsBengali) "বাংলা • Unicode HarfBuzz" else "English • Vector Patch")
-                            if (initial.originalFontHint.isNotBlank()) {
-                                append(" • ")
-                                append(initial.originalFontHint.take(18))
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = if (initial.existingAnnotationId != null) "Edit PDF Patch" else "PDF Text Editor",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 IconButton(
                     onClick = { showFindReplace = !showFindReplace },
                     modifier = Modifier.size(34.dp).testTag("toggle_find_replace_word")
@@ -299,7 +351,50 @@ fun InPlaceTextEditDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Live WYSIWYG Preview Box on Exact Matched Paper Background
+                // Live WYSIWYG Preview Box with Exact Per-Word & Whole-Line Rich Styling!
+                val previewAnnotated = remember(
+                    text, isBold, isItalic, fontSize, inkColor, highlightColor, wordStylesMap, wordTokens
+                ) {
+                    val baseSize = fontSize.coerceIn(11f, 22f)
+                    buildAnnotatedString {
+                        append(text.ifBlank { "Preview appears here…" })
+                        if (text.isNotBlank()) {
+                            if (highlightColor != 0) {
+                                addStyle(SpanStyle(background = Color(highlightColor)), 0, text.length)
+                            }
+                            for ((idx, match) in wordTokens.withIndex()) {
+                                val ws = wordStylesMap[idx] ?: continue
+                                val st = match.range.first
+                                val en = (match.range.last + 1).coerceAtMost(text.length)
+                                if (st < en) {
+                                    addStyle(
+                                        SpanStyle(
+                                            fontWeight = when (ws.isBold) {
+                                                true -> FontWeight.Bold
+                                                false -> FontWeight.Normal
+                                                null -> null
+                                            },
+                                            fontStyle = when (ws.isItalic) {
+                                                true -> FontStyle.Italic
+                                                false -> FontStyle.Normal
+                                                null -> null
+                                            },
+                                            fontSize = if (kotlin.math.abs(ws.sizeScale - 1f) >= 0.02f) {
+                                                (baseSize * ws.sizeScale).coerceIn(8f, 30f).sp
+                                            } else {
+                                                androidx.compose.ui.unit.TextUnit.Unspecified
+                                            },
+                                            color = ws.inkColorArgb?.let { Color(it) } ?: Color.Unspecified,
+                                            background = ws.bgColorArgb?.takeIf { it != 0 }?.let { Color(it) } ?: Color.Unspecified
+                                        ),
+                                        st,
+                                        en
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (bgColor == 0) MaterialTheme.colorScheme.surfaceVariant else Color(bgColor),
@@ -308,7 +403,7 @@ fun InPlaceTextEditDialog(
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
                 ) {
                     Text(
-                        text = text.ifBlank { "Preview appears here…" },
+                        text = previewAnnotated,
                         fontFamily = previewFontFamily,
                         fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal,
                         fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
@@ -327,7 +422,7 @@ fun InPlaceTextEditDialog(
                             TextEditAlignment.LEFT -> TextAlign.Start
                         },
                         color = Color(inkColor),
-                        maxLines = 3,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -415,6 +510,66 @@ fun InPlaceTextEditDialog(
                     }
                 }
 
+                // Interactive Word / Whole-Line Target Selector (Style Whole Sentence OR Any Individual Word!)
+                if (wordTokens.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (safeSelectedWordIndex == null) {
+                                "Styling: Whole Line (tap word to target)"
+                            } else {
+                                "Styling Word: \"${wordTokens[safeSelectedWordIndex].value}\""
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (wordStylesMap.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    wordStylesMap = emptyMap()
+                                    selectedWordIndex = null
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("Reset Words", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        item {
+                            FilterChip(
+                                selected = safeSelectedWordIndex == null,
+                                onClick = { selectedWordIndex = null },
+                                label = { Text("All Line", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("target_whole_line_chip")
+                            )
+                        }
+                        itemsIndexed(wordTokens) { idx, token ->
+                            val isSel = safeSelectedWordIndex == idx
+                            val hasCustomStyle = wordStylesMap.containsKey(idx)
+                            FilterChip(
+                                selected = isSel,
+                                onClick = { selectedWordIndex = if (isSel) null else idx },
+                                label = {
+                                    Text(
+                                        text = if (hasCustomStyle) "${token.value} •" else token.value,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
                 // Font Family Selector (Bangla Sans / Bangla Serif / Serif / Sans / Mono)
                 Text("Typography Match", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -427,20 +582,32 @@ fun InPlaceTextEditDialog(
                     }
                 }
 
-                // Style & Alignment Compact Strip
+                // Style & Alignment Compact Strip (Applies to Whole Line OR Selected Word!)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
                         FilterChip(
-                            selected = isBold,
-                            onClick = { isBold = !isBold },
+                            selected = effectiveBold,
+                            onClick = {
+                                if (safeSelectedWordIndex != null) {
+                                    updateSelectedWord { it.copy(isBold = !effectiveBold) }
+                                } else {
+                                    isBold = !isBold
+                                }
+                            },
                             label = { Text("B", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
                             leadingIcon = { Icon(Icons.Default.FormatBold, contentDescription = "Bold", modifier = Modifier.size(16.dp)) }
                         )
                     }
                     item {
                         FilterChip(
-                            selected = isItalic,
-                            onClick = { isItalic = !isItalic },
+                            selected = effectiveItalic,
+                            onClick = {
+                                if (safeSelectedWordIndex != null) {
+                                    updateSelectedWord { it.copy(isItalic = !effectiveItalic) }
+                                } else {
+                                    isItalic = !isItalic
+                                }
+                            },
                             label = { Text("I", fontStyle = FontStyle.Italic, maxLines = 1, softWrap = false) },
                             leadingIcon = { Icon(Icons.Default.FormatItalic, contentDescription = "Italic", modifier = Modifier.size(16.dp)) }
                         )
@@ -476,46 +643,81 @@ fun InPlaceTextEditDialog(
                     }
                 }
 
-                // Precision Font Size Stepper + Slider
+                // Precision Font Size Stepper + Slider (Whole Line pt OR Selected Word Big/Small scale!)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "${fontSize.toInt()}pt",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.width(38.dp)
-                    )
-                    IconButton(
-                        onClick = { fontSize = (fontSize - 1f).coerceAtLeast(6f) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.Remove, contentDescription = "Smaller font", modifier = Modifier.size(16.dp))
-                    }
-                    Slider(
-                        value = fontSize,
-                        onValueChange = { fontSize = it },
-                        valueRange = 6f..48f,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = { fontSize = (fontSize + 1f).coerceAtMost(48f) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Larger font", modifier = Modifier.size(16.dp))
+                    if (safeSelectedWordIndex != null) {
+                        Text(
+                            text = "${(effectiveWordScale * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width(42.dp)
+                        )
+                        IconButton(
+                            onClick = { updateSelectedWord { it.copy(sizeScale = (it.sizeScale - 0.12f).coerceAtLeast(0.6f)) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Smaller word", modifier = Modifier.size(16.dp))
+                        }
+                        Slider(
+                            value = effectiveWordScale,
+                            onValueChange = { sc -> updateSelectedWord { it.copy(sizeScale = sc) } },
+                            valueRange = 0.6f..2.2f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { updateSelectedWord { it.copy(sizeScale = (it.sizeScale + 0.12f).coerceAtMost(2.2f)) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Larger word", modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        Text(
+                            text = "${fontSize.toInt()}pt",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width(42.dp)
+                        )
+                        IconButton(
+                            onClick = { fontSize = (fontSize - 1f).coerceAtLeast(6f) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Smaller font", modifier = Modifier.size(16.dp))
+                        }
+                        Slider(
+                            value = fontSize,
+                            onValueChange = { fontSize = it },
+                            valueRange = 6f..48f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { fontSize = (fontSize + 1f).coerceAtMost(48f) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Larger font", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
 
-                // Ink Color Swatches
-                Text("Text Ink Color", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                // Ink Color Swatches (Whole Line OR Selected Word!)
+                Text(
+                    text = if (safeSelectedWordIndex != null) "Selected Word Ink Color" else "Text Ink Color",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(inkPalette) { col ->
-                        val selected = inkColor == col
+                        val selected = effectiveInkColor == col
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
@@ -526,13 +728,55 @@ fun InPlaceTextEditDialog(
                                     color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray,
                                     shape = CircleShape
                                 )
-                                .clickable { inkColor = col }
+                                .clickable {
+                                    if (safeSelectedWordIndex != null) {
+                                        updateSelectedWord { it.copy(inkColorArgb = col) }
+                                    } else {
+                                        inkColor = col
+                                    }
+                                }
                         )
                     }
                 }
 
-                // Background Cover Swatches (Auto-matched from PDF!)
-                Text("Paper Background Blend (Auto-Matched)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                // Word / Sentence Highlight Color Swatches
+                Text(
+                    text = if (safeSelectedWordIndex != null) "Selected Word Highlight / Bg" else "Line / Sentence Highlight Color",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(highlightPalette) { col ->
+                        val selected = effectiveWordOrLineHighlight == col
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(if (col == 0) Color.LightGray.copy(alpha = 0.25f) else Color(col))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    if (safeSelectedWordIndex != null) {
+                                        updateSelectedWord { it.copy(bgColorArgb = if (col == 0) null else col) }
+                                    } else {
+                                        highlightColor = col
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (col == 0) {
+                                Text("∅", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+
+                // Background Patch / Sentence Box Background Color
+                Text("Sentence / Patch Background Color", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(bgPalette) { col ->
                         val selected = bgColor == col
@@ -662,7 +906,9 @@ fun InPlaceTextEditDialog(
                         offsetXNorm = offsetXNorm,
                         offsetYNorm = offsetYNorm,
                         widthExpandNorm = widthExpandNorm,
-                        bgFeatherPad = bgFeatherPad
+                        bgFeatherPad = bgFeatherPad,
+                        highlightColorArgb = highlightColor,
+                        wordStyles = wordStylesMap.values.filter { !it.isEmpty() }.sortedBy { it.wordIndex }
                     )
                     onSave(
                         TextEditSaveResult(
@@ -748,11 +994,7 @@ fun PageTextLinesPickerSheet(
             if (visibleLines.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (lines.isEmpty()) {
-                            "No embedded text detected on this page (it may be a scanned image). Tap anywhere on the page with 'Edit Text' active to place a Bangla or English text patch."
-                        } else {
-                            "No lines match \"$filterQuery\"."
-                        },
+                        text = if (lines.isEmpty()) "No embedded text on this page" else "No matching lines",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -926,23 +1168,15 @@ fun StampPickerDialog(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Upload Custom Stamp",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "Auto transparent BG remover & brush refine",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Upload Custom Stamp",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f)
+                        )
                         Icon(
                             imageVector = Icons.Default.AutoFixHigh,
                             contentDescription = null,
@@ -1215,23 +1449,15 @@ fun SignaturePadAndLibraryDialog(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Upload Signature Photo",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "Auto paper BG removal, ink color & brush refine",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Upload Signature Photo",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f)
+                        )
                         Icon(
                             imageVector = Icons.Default.AutoFixHigh,
                             contentDescription = null,
@@ -1486,55 +1712,112 @@ fun SaveAnnotatedCopyOnExitDialog(
     onSaveAsNewCopy: (customCopyTitle: String) -> Unit,
     onOverwriteOriginal: () -> Unit,
     onKeepDraftAndExit: () -> Unit,
+    onDiscardChangesAndExit: () -> Unit,
     onStayInReader: () -> Unit
 ) {
     var copyTitle by remember(documentTitle) { mutableStateOf("$documentTitle (Annotated)") }
 
     AlertDialog(
         onDismissRequest = onStayInReader,
-        title = { Text("Save Annotated PDF?", maxLines = 1, softWrap = false) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "You made edits ($annotationCount items). Save a separate annotated PDF copy so your original file stays untouched?",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = "Save Changes",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
-                OutlinedTextField(
-                    value = copyTitle,
-                    onValueChange = { copyTitle = it },
-                    label = { Text("New PDF Copy Name") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("exit_copy_title_input")
-                )
-                Button(
-                    onClick = { onSaveAsNewCopy(copyTitle) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("exit_save_new_copy_button")
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save as New PDF Copy", maxLines = 1, softWrap = false)
+                if (annotationCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "$annotationCount",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (annotationCount > 0) {
+                    OutlinedTextField(
+                        value = copyTitle,
+                        onValueChange = { copyTitle = it },
+                        label = { Text("New PDF Copy Name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("exit_copy_title_input")
+                    )
+                    Button(
+                        onClick = { onSaveAsNewCopy(copyTitle) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("exit_save_new_copy_button")
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Save as New PDF Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
                 }
                 OutlinedButton(
                     onClick = onKeepDraftAndExit,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                     modifier = Modifier.fillMaxWidth().testTag("exit_keep_draft_button")
                 ) {
-                    Text("Keep Editable Draft & Exit", maxLines = 1, softWrap = false)
+                    Text("Keep Draft & Exit", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
-                TextButton(
-                    onClick = onOverwriteOriginal,
-                    modifier = Modifier.fillMaxWidth()
+                if (annotationCount > 0) {
+                    OutlinedButton(
+                        onClick = onOverwriteOriginal,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Overwrite Original PDF", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onDiscardChangesAndExit,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("exit_discard_changes_button")
                 ) {
-                    Text("Overwrite Original PDF", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                    Icon(
+                        Icons.Default.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Discard & Exit",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onStayInReader) {
-                Text("Cancel", maxLines = 1, softWrap = false)
+                Text("Cancel", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -1548,6 +1831,11 @@ fun SaveAnnotatedCopyOnExitDialog(
 fun WpsDriveToolsSheet(
     settings: UserSettingsState,
     autoScrollActive: Boolean,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onOpenTocBookmarks: () -> Unit = {},
+    onOpenDisplaySettings: () -> Unit = {},
     onToggleAutoScroll: () -> Unit,
     onToggleLandscapeSpread: (Boolean) -> Unit,
     onSelectRenderQuality: (PdfRenderQuality) -> Unit,
@@ -1572,7 +1860,36 @@ fun WpsDriveToolsSheet(
                 .padding(horizontal = 22.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Reader Pro Tools", style = MaterialTheme.typography.headlineSmall, maxLines = 1, softWrap = false)
+            Text("Reader Menu & Tools", style = MaterialTheme.typography.headlineSmall, maxLines = 1, softWrap = false)
+
+            // Primary Navigation & Display Actions (Moved cleanly from Header into 3-dot Menu)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ProToolActionTile(
+                    icon = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    label = if (isBookmarked) "Bookmarked" else "Bookmark",
+                    highlighted = isBookmarked,
+                    onClick = { onDismiss(); onToggleBookmark() },
+                    modifier = Modifier.weight(1f).testTag("menu_bookmark_tile")
+                )
+                ProToolActionTile(
+                    icon = Icons.Default.Search,
+                    label = "Search",
+                    onClick = { onDismiss(); onOpenSearch() },
+                    modifier = Modifier.weight(1f).testTag("menu_search_tile")
+                )
+                ProToolActionTile(
+                    icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                    label = "Contents",
+                    onClick = { onDismiss(); onOpenTocBookmarks() },
+                    modifier = Modifier.weight(1f).testTag("menu_toc_tile")
+                )
+                ProToolActionTile(
+                    icon = Icons.Default.Tune,
+                    label = "Display",
+                    onClick = { onDismiss(); onOpenDisplaySettings() },
+                    modifier = Modifier.weight(1f).testTag("menu_display_tile")
+                )
+            }
 
             // Quick Action Tiles Row 1
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1633,16 +1950,13 @@ fun WpsDriveToolsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Landscape 2-Page Spread", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-                    Text(
-                        text = if (settings.landscapeTwoPageSpread) "2 pages side-by-side" else "1 full-width page",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = "Landscape 2-Page Spread",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.weight(1f)
+                )
                 Switch(
                     checked = settings.landscapeTwoPageSpread,
                     onCheckedChange = onToggleLandscapeSpread
