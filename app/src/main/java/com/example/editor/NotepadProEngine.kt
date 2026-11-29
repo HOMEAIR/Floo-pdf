@@ -66,14 +66,16 @@ private suspend fun <T> Task<T>.awaitSafe(): T? = suspendCancellableCoroutine { 
  * powered by Google ML Kit Digital Ink Recognition (works offline once models download).
  */
 class AutoCleanHandwritingEngine {
-    private val modelManager = RemoteModelManager.getInstance()
-    private val enModel: DigitalInkRecognitionModel? =
+    private val modelManager: RemoteModelManager by lazy { RemoteModelManager.getInstance() }
+    private val enModel: DigitalInkRecognitionModel? by lazy {
         DigitalInkRecognitionModelIdentifier.fromLanguageTag("en-US")
             ?.let { DigitalInkRecognitionModel.builder(it).build() }
-    private val bnModel: DigitalInkRecognitionModel? =
+    }
+    private val bnModel: DigitalInkRecognitionModel? by lazy {
         (DigitalInkRecognitionModelIdentifier.fromLanguageTag("bn")
             ?: DigitalInkRecognitionModelIdentifier.fromLanguageTag("bn-BD"))
             ?.let { DigitalInkRecognitionModel.builder(it).build() }
+    }
 
     private var enRecognizer: DigitalInkRecognizer? = null
     private var bnRecognizer: DigitalInkRecognizer? = null
@@ -119,11 +121,13 @@ class AutoCleanHandwritingEngine {
             _isDownloadingModels.value = false
         }
 
-        if (enModel != null && enRecognizer == null && modelManager.isModelDownloaded(enModel).awaitSafe() == true) {
-            enRecognizer = DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(enModel).build())
+        val enM = enModel
+        val bnM = bnModel
+        if (enM != null && enRecognizer == null && modelManager.isModelDownloaded(enM).awaitSafe() == true) {
+            enRecognizer = DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(enM).build())
         }
-        if (bnModel != null && bnRecognizer == null && modelManager.isModelDownloaded(bnModel).awaitSafe() == true) {
-            bnRecognizer = DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(bnModel).build())
+        if (bnM != null && bnRecognizer == null && modelManager.isModelDownloaded(bnM).awaitSafe() == true) {
+            bnRecognizer = DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(bnM).build())
         }
 
         val readyNow = when (languageMode) {
@@ -907,3 +911,238 @@ object MathNotesEvaluator {
         }
     }
 }
+
+/**
+ * Professional Low-Latency Natural Handwriting & Brush Interpolation Engine
+ * (Xiaomi Notes / Redmi Notes / Google Keep / Apple Notes grade):
+ * - Corner-Preserving Adaptive 1€ Spatial Filter: eliminates digitizer micro-jitter while preserving
+ *   sharp handwriting corners, hooks, and character inflections without input lag.
+ * - Velocity-Aware Centripetal Catmull-Rom Spline Subdivision: prevents gaps or polygonization during
+ *   very fast handwriting and tight loops/circles.
+ * - Tool-Specific Pressure & Velocity Dynamics: distinct physical response for Fountain Pen, Ballpoint Pen,
+ *   Graphite Pencil, Marker, and Highlighter.
+ * - Deterministic Entry & Exit Taper Envelope: applied consistently so live preview and final saved stroke match 1:1.
+ */
+object NaturalHandwritingEngine {
+
+    /**
+     * Computes tool-specific dynamic pressure from movement velocity, hardware stylus pressure, and stylus tilt.
+     */
+    fun computeDynamicPressure(
+        tool: AnnotationToolType,
+        velocityNormPerMs: Float,
+        previousSmoothedPressure: Float,
+        rawHardwarePressure: Float,
+        isStylus: Boolean,
+        tiltRad: Float = 0f
+    ): Float {
+        val velocitySensitivity = when (tool) {
+            AnnotationToolType.FOUNTAIN_PEN -> 215f
+            AnnotationToolType.PEN -> 150f
+            AnnotationToolType.PENCIL -> 85f
+            AnnotationToolType.MARKER -> 65f
+            AnnotationToolType.HIGHLIGHTER -> 15f
+            else -> 110f
+        }
+        val minPressureClamp = when (tool) {
+            AnnotationToolType.FOUNTAIN_PEN -> 0.26f
+            AnnotationToolType.PEN -> 0.42f
+            AnnotationToolType.PENCIL -> 0.62f
+            AnnotationToolType.MARKER -> 0.78f
+            AnnotationToolType.HIGHLIGHTER -> 0.96f
+            else -> 0.56f
+        }
+        val maxPressureClamp = when (tool) {
+            AnnotationToolType.FOUNTAIN_PEN -> 1.48f
+            AnnotationToolType.PEN -> 1.30f
+            AnnotationToolType.PENCIL -> 1.24f
+            AnnotationToolType.MARKER -> 1.16f
+            AnnotationToolType.HIGHLIGHTER -> 1.04f
+            else -> 1.22f
+        }
+
+        val baseVelocityTarget = when (tool) {
+            AnnotationToolType.HIGHLIGHTER -> 1.0f
+            AnnotationToolType.MARKER -> 1.06f
+            else -> 1.28f
+        }
+
+        val velocityWidthFactor = (baseVelocityTarget - velocityNormPerMs * velocitySensitivity)
+            .coerceIn(minPressureClamp, maxPressureClamp)
+
+        // Incorporating stylus tilt shading boost for Pencil & Marker when hardware reports tilt > 0
+        val tiltBoost = if (isStylus && tiltRad > 0.15f && (tool == AnnotationToolType.PENCIL || tool == AnnotationToolType.MARKER)) {
+            1.0f + (sin(tiltRad.toDouble()).toFloat() * 0.25f)
+        } else {
+            1.0f
+        }
+
+        val targetPressure = if (isStylus && rawHardwarePressure > 0.04f && rawHardwarePressure != 1.0f) {
+            val hwWeight = when (tool) {
+                AnnotationToolType.FOUNTAIN_PEN -> 0.72f
+                AnnotationToolType.PEN -> 0.65f
+                AnnotationToolType.PENCIL -> 0.78f
+                else -> 0.55f
+            }
+            ((rawHardwarePressure * hwWeight + velocityWidthFactor * (1f - hwWeight)) * tiltBoost)
+                .coerceIn(minPressureClamp, maxPressureClamp)
+        } else {
+            (velocityWidthFactor * tiltBoost).coerceIn(minPressureClamp, maxPressureClamp)
+        }
+
+        val pressureAlpha = when (tool) {
+            AnnotationToolType.FOUNTAIN_PEN -> 0.38f
+            AnnotationToolType.PEN -> 0.34f
+            AnnotationToolType.PENCIL -> 0.28f
+            else -> 0.40f
+        }
+        return (previousSmoothedPressure * (1f - pressureAlpha) + targetPressure * pressureAlpha)
+            .coerceIn(minPressureClamp, maxPressureClamp)
+    }
+
+    /**
+     * Corner-Preserving Adaptive 1€ Filter:
+     * Measures both velocity and angular deflection (turning angle) so sharp handwriting corners
+     * (like Bengali matra junctions, 'v', 'w', 'm', 'k', or small detailed characters) are never rounded off.
+     */
+    fun filterPointCornerPreserving(
+        rawPt: NormalizedPoint,
+        prevPt: NormalizedPoint,
+        prevPrevPt: NormalizedPoint?,
+        velocityNormPerMs: Float,
+        tool: AnnotationToolType
+    ): NormalizedPoint {
+        val baseCutoff = when (tool) {
+            AnnotationToolType.FOUNTAIN_PEN -> 0.54f
+            AnnotationToolType.PEN -> 0.58f
+            AnnotationToolType.PENCIL -> 0.66f // Preserve organic graphite hand micro-texture
+            AnnotationToolType.MARKER -> 0.52f
+            AnnotationToolType.HIGHLIGHTER -> 0.48f
+            else -> 0.58f
+        }
+
+        // Detect sharp corner turn angle between (prevPrev -> prev) and (prev -> raw)
+        var cornerSharpnessBoost = 0f
+        if (prevPrevPt != null) {
+            val v1x = prevPt.x - prevPrevPt.x
+            val v1y = prevPt.y - prevPrevPt.y
+            val v2x = rawPt.x - prevPt.x
+            val v2y = rawPt.y - prevPt.y
+            val len1 = hypot(v1x, v1y)
+            val len2 = hypot(v2x, v2y)
+            if (len1 > 0.0004f && len2 > 0.0004f) {
+                val cosAngle = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1f, 1f)
+                // If turning sharper than ~38 degrees (cosAngle < 0.78), boost alpha toward 0.96 so corner stays crisp!
+                if (cosAngle < 0.78f) {
+                    cornerSharpnessBoost = ((0.78f - cosAngle) / 1.78f) * 0.42f
+                }
+            }
+        }
+
+        val adaptiveAlpha = (baseCutoff + velocityNormPerMs * 225f + cornerSharpnessBoost)
+            .coerceIn(baseCutoff, 0.96f)
+
+        val smoothX = prevPt.x * (1f - adaptiveAlpha) + rawPt.x * adaptiveAlpha
+        val smoothY = prevPt.y * (1f - adaptiveAlpha) + rawPt.y * adaptiveAlpha
+        return rawPt.copy(x = smoothX, y = smoothY)
+    }
+
+    /**
+     * Velocity-Aware Centripetal Catmull-Rom Spline Subdivision:
+     * When fast handwriting produces widely spaced digitizer samples, inserts smooth C1-continuous
+     * intermediate curve points along the Catmull-Rom spline so curves never look polygonal or segmented.
+     * Preserves tight corners by reducing tension when segment turn angle is acute.
+     */
+    fun interpolateCatmullRomSegment(
+        p0: NormalizedPoint,
+        p1: NormalizedPoint,
+        p2: NormalizedPoint,
+        p3: NormalizedPoint,
+        maxStepNorm: Float = 0.0042f,
+        outBuffer: MutableList<NormalizedPoint>
+    ) {
+        val chord = hypot(p2.x - p1.x, p2.y - p1.y)
+        if (chord <= maxStepNorm) {
+            outBuffer.add(p2)
+            return
+        }
+
+        // Check turn angle at p1 and p2; if very sharp corner, use lower spline tangent scale to prevent overshoot loops
+        val vInX = p1.x - p0.x
+        val vInY = p1.y - p0.y
+        val vMidX = p2.x - p1.x
+        val vMidY = p2.y - p1.y
+        val vOutX = p3.x - p2.x
+        val vOutY = p3.y - p2.y
+        val lenIn = hypot(vInX, vInY)
+        val lenMid = chord.coerceAtLeast(1e-6f)
+        val lenOut = hypot(vOutX, vOutY)
+
+        val cos1 = if (lenIn > 1e-5f) ((vInX * vMidX + vInY * vMidY) / (lenIn * lenMid)).coerceIn(-1f, 1f) else 1f
+        val cos2 = if (lenOut > 1e-5f) ((vMidX * vOutX + vMidY * vOutY) / (lenMid * lenOut)).coerceIn(-1f, 1f) else 1f
+        val tensionScale = if (cos1 < 0.25f || cos2 < 0.25f) 0.22f else 0.45f
+
+        val m1x = (p2.x - p0.x) * tensionScale
+        val m1y = (p2.y - p0.y) * tensionScale
+        val m2x = (p3.x - p1.x) * tensionScale
+        val m2y = (p3.y - p1.y) * tensionScale
+
+        val subdivisions = (chord / maxStepNorm).toInt().coerceIn(2, 10)
+        for (s in 1..subdivisions) {
+            val t = s.toFloat() / subdivisions
+            val t2 = t * t
+            val t3 = t2 * t
+            val h00 = 2f * t3 - 3f * t2 + 1f
+            val h10 = t3 - 2f * t2 + t
+            val h01 = -2f * t3 + 3f * t2
+            val h11 = t3 - t2
+
+            val ix = h00 * p1.x + h10 * m1x + h01 * p2.x + h11 * m2x
+            val iy = h00 * p1.y + h10 * m1y + h01 * p2.y + h11 * m2y
+            val ip = p1.pressure + (p2.pressure - p1.pressure) * t
+            val itilt = p1.tilt + (p2.tilt - p1.tilt) * t
+            val iorient = p1.orientation + (p2.orientation - p1.orientation) * t
+            outBuffer.add(NormalizedPoint(ix, iy, ip, itilt, iorient))
+        }
+    }
+
+    /**
+     * Applies tool-specific natural entry & exit taper envelope to a finished stroke
+     * so that the saved points encode the exact same calligraphy taper rendered during live drawing.
+     */
+    fun applyDeterministicStrokeTaper(
+        points: List<NormalizedPoint>,
+        tool: AnnotationToolType
+    ): List<NormalizedPoint> {
+        if (points.size < 5) return points
+        if (tool != AnnotationToolType.PEN &&
+            tool != AnnotationToolType.FOUNTAIN_PEN &&
+            tool != AnnotationToolType.PENCIL &&
+            tool != AnnotationToolType.MARKER
+        ) {
+            return points
+        }
+        val n = points.size
+        val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN
+        val isPencil = tool == AnnotationToolType.PENCIL
+        return points.mapIndexed { i, pt ->
+            val env = when {
+                isPencil -> when {
+                    i == 0 -> 0.72f
+                    i == n - 1 -> 0.68f
+                    else -> 1.0f
+                }
+                n >= 6 && i == 0 -> if (isFountain) 0.34f else 0.50f
+                n >= 6 && i == 1 -> if (isFountain) 0.60f else 0.74f
+                n >= 6 && i == 2 -> if (isFountain) 0.84f else 0.90f
+                n >= 5 && i == n - 1 -> if (isFountain) 0.24f else 0.38f
+                n >= 5 && i == n - 2 -> if (isFountain) 0.50f else 0.64f
+                n >= 6 && i == n - 3 -> if (isFountain) 0.76f else 0.84f
+                else -> 1.0f
+            }
+            val minP = if (isFountain) 0.22f else 0.32f
+            pt.copy(pressure = (pt.pressure * env).coerceAtLeast(minP))
+        }
+    }
+}
+

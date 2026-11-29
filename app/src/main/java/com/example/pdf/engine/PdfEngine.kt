@@ -429,6 +429,21 @@ class PdfEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Evicts composed (annotated) page bitmaps for [filePath] while keeping clean base PDF bitmaps
+     * in L1 RAM and L2 Disk cache so subsequent page turns re-composite in ~2ms with fresh ink.
+     */
+    fun invalidateComposedPageCaches(filePath: String, pageIndex: Int? = null) {
+        val emptyAnnSuffix = "#a${emptyList<AnnotationEntity>().hashCode()}"
+        val targetPrefix = if (pageIndex != null) "$filePath#p${pageIndex}#" else "$filePath#p"
+        val snapshot = bitmapCache.snapshot()
+        for (key in snapshot.keys) {
+            if (key.startsWith(targetPrefix) && !key.endsWith(emptyAnnSuffix)) {
+                bitmapCache.remove(key)
+            }
+        }
+    }
+
     suspend fun importExternalUriToInternalFile(uri: Uri): Pair<File, String>? = withContext(Dispatchers.IO) {
         try {
             val displayName = resolveDisplayName(uri) ?: "Document_${System.currentTimeMillis()}.pdf"
@@ -998,9 +1013,98 @@ class PdfEngine(private val context: Context) {
         android.graphics.DiscretePathEffect(1.6f, 0.34f)
     }
 
+    // Thread-local pre-allocated buffers & Paint cache for lock-free 120Hz UI + IO export thread safety
+    private class RenderScratch {
+        var ribbonScratchCapacity = 512
+        var scratchSx = FloatArray(ribbonScratchCapacity)
+        var scratchSy = FloatArray(ribbonScratchCapacity)
+        var scratchSp = FloatArray(ribbonScratchCapacity)
+        var scratchLeftX = FloatArray(ribbonScratchCapacity)
+        var scratchLeftY = FloatArray(ribbonScratchCapacity)
+        var scratchRightX = FloatArray(ribbonScratchCapacity)
+        var scratchRightY = FloatArray(ribbonScratchCapacity)
+        val reusableRibbonPath = Path()
+        val reusableSmoothPath = Path()
+        val reusableBatchPath = Path()
+        val reusableDotPath = Path()
+        val reusableRectF = RectF()
+        val reusableLivePointsBuffer = ArrayList<NormalizedPoint>(512)
+
+        val multiplyXfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        var lastEdgeTint: Int = Int.MIN_VALUE
+        var lastEdgeFilter: android.graphics.PorterDuffColorFilter? = null
+        var lastCoreTint: Int = Int.MIN_VALUE
+        var lastCoreFilter: android.graphics.PorterDuffColorFilter? = null
+
+        fun ensureCapacity(required: Int) {
+            if (required <= ribbonScratchCapacity) return
+            var nextCap = ribbonScratchCapacity
+            while (nextCap < required) {
+                nextCap *= 2
+            }
+            ribbonScratchCapacity = nextCap
+            scratchSx = FloatArray(nextCap)
+            scratchSy = FloatArray(nextCap)
+            scratchSp = FloatArray(nextCap)
+            scratchLeftX = FloatArray(nextCap)
+            scratchLeftY = FloatArray(nextCap)
+            scratchRightX = FloatArray(nextCap)
+            scratchRightY = FloatArray(nextCap)
+        }
+
+        fun getEdgeColorFilter(tint: Int): android.graphics.PorterDuffColorFilter {
+            val cached = lastEdgeFilter
+            if (cached != null && lastEdgeTint == tint) return cached
+            return android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN).also {
+                lastEdgeTint = tint
+                lastEdgeFilter = it
+            }
+        }
+
+        fun getCoreColorFilter(tint: Int): android.graphics.PorterDuffColorFilter {
+            val cached = lastCoreFilter
+            if (cached != null && lastCoreTint == tint) return cached
+            return android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN).also {
+                lastCoreTint = tint
+                lastCoreFilter = it
+            }
+        }
+    }
+
+    private val threadScratch = object : ThreadLocal<RenderScratch>() {
+        override fun initialValue(): RenderScratch = RenderScratch()
+    }
+
+    private fun scratch(): RenderScratch = threadScratch.get() ?: RenderScratch()
+
     /**
      * Hardware-accelerated zero-allocation direct live stroke renderer:
-     * Renders the active in-progress stroke directly from in-memory [points] without String encoding/decoding!
+     * Renders the active in-progress stroke directly from in-memory [points] without String encoding/decoding,
+     * applying the exact same taper and brush geometry as committed strokes for 100% live-to-saved visual parity!
      */
     fun drawLiveStrokeDirectOnCanvas(
         canvas: Canvas,
@@ -1014,17 +1118,56 @@ class PdfEngine(private val context: Context) {
         predictedTip: NormalizedPoint? = null
     ) {
         if (points.isEmpty()) return
-        val effectivePoints = if (predictedTip != null && points.size >= 2) {
-            val copy = ArrayList<NormalizedPoint>(points.size + 1)
-            copy.addAll(points)
-            copy.add(predictedTip)
-            copy
-        } else {
-            points
+        val sc = scratch()
+        val liveBuffer = sc.reusableLivePointsBuffer
+        liveBuffer.clear()
+        val n = points.size
+        val applyLiveTaper = n >= 5 && (
+            tool == AnnotationToolType.PEN ||
+                tool == AnnotationToolType.FOUNTAIN_PEN ||
+                tool == AnnotationToolType.PENCIL ||
+                tool == AnnotationToolType.MARKER
+            )
+        val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN
+        val isPencil = tool == AnnotationToolType.PENCIL
+
+        for (i in 0 until n) {
+            val pt = points[i]
+            if (applyLiveTaper) {
+                val env = when {
+                    isPencil -> when {
+                        i == 0 -> 0.72f
+                        i == n - 1 && predictedTip == null -> 0.68f
+                        else -> 1.0f
+                    }
+                    n >= 6 && i == 0 -> if (isFountain) 0.34f else 0.50f
+                    n >= 6 && i == 1 -> if (isFountain) 0.60f else 0.74f
+                    n >= 6 && i == 2 -> if (isFountain) 0.84f else 0.90f
+                    n >= 5 && i == n - 1 -> if (isFountain) 0.24f else 0.38f
+                    n >= 5 && i == n - 2 -> if (isFountain) 0.50f else 0.64f
+                    n >= 6 && i == n - 3 -> if (isFountain) 0.76f else 0.84f
+                    else -> 1.0f
+                }
+                val minP = if (isFountain) 0.22f else 0.32f
+                liveBuffer.add(pt.copy(pressure = (pt.pressure * env).coerceAtLeast(minP)))
+            } else {
+                liveBuffer.add(pt)
+            }
         }
+        if (predictedTip != null && n >= 2) {
+            val minP = if (isFountain) 0.22f else 0.30f
+            liveBuffer.add(
+                predictedTip.copy(pressure = (predictedTip.pressure * (if (isFountain) 0.32f else 0.45f)).coerceAtLeast(minP))
+            )
+        }
+
         val baseAlpha = (opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
         val scaledStroke = (strokeWidth * (width / 600f)).coerceAtLeast(1.5f)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = sc.strokePaint.apply {
+            xfermode = null
+            shader = null
+            colorFilter = null
+            pathEffect = null
             color = colorArgb
             alpha = baseAlpha
             style = Paint.Style.STROKE
@@ -1041,8 +1184,10 @@ class PdfEngine(private val context: Context) {
             baseAlpha = baseAlpha,
             opacity = opacity,
             scaledStroke = scaledStroke,
-            points = effectivePoints,
-            paint = paint
+            points = liveBuffer,
+            paint = paint,
+            sc = sc,
+            hasOpaqueBackdrop = true
         )
     }
 
@@ -1051,45 +1196,45 @@ class PdfEngine(private val context: Context) {
         fullPath: Path,
         colorArgb: Int,
         baseAlpha: Int,
-        scaledStroke: Float
+        scaledStroke: Float,
+        avgPressure: Float = 0.92f,
+        avgTilt: Float = 0f,
+        sc: RenderScratch = scratch()
     ) {
         val r = Color.red(colorArgb)
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
+        val pressureMod = avgPressure.coerceIn(0.62f, 1.24f)
+        val tiltWidthBoost = if (avgTilt > 0.15f) 1.0f + sin(avgTilt.toDouble()).toFloat() * 0.32f else 1.0f
 
         // Pass 1: Outer fibrous paper-tooth grain rim (single continuous path -> ZERO internal cap dots!)
-        val edgeAlpha = (baseAlpha * 0.72f).toInt().coerceIn(2, 215)
+        val edgeAlpha = (baseAlpha * 0.72f * pressureMod.coerceIn(0.75f, 1.12f)).toInt().coerceIn(2, 225)
         val edgeTint = Color.argb(edgeAlpha, r, g, b)
-        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = (scaledStroke * 1.18f).coerceAtLeast(1.8f)
+        val edgePaint = sc.edgePaint.apply {
+            strokeWidth = (scaledStroke * 1.18f * pressureMod * tiltWidthBoost).coerceAtLeast(1.8f)
             shader = pencilEdgeGrainShader
-            colorFilter = android.graphics.PorterDuffColorFilter(edgeTint, android.graphics.PorterDuff.Mode.SRC_IN)
+            colorFilter = sc.getEdgeColorFilter(edgeTint)
             pathEffect = pencilOuterDiscreteEffect
         }
         canvas.drawPath(fullPath, edgePaint)
 
         // Pass 2: Dense micro-porous graphite lead core (single continuous path -> ZERO internal cap dots!)
-        val coreAlpha = (baseAlpha * 0.94f).toInt().coerceIn(2, 250)
+        val coreAlpha = (baseAlpha * 0.94f * pressureMod.coerceIn(0.80f, 1.06f)).toInt().coerceIn(2, 252)
         val coreTint = Color.argb(coreAlpha, r, g, b)
-        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = (scaledStroke * 0.88f).coerceAtLeast(1.3f)
+        val corePaint = sc.corePaint.apply {
+            strokeWidth = (scaledStroke * 0.88f * pressureMod).coerceAtLeast(1.3f)
             shader = pencilCoreGrainShader
-            colorFilter = android.graphics.PorterDuffColorFilter(coreTint, android.graphics.PorterDuff.Mode.SRC_IN)
+            colorFilter = sc.getCoreColorFilter(coreTint)
             pathEffect = pencilCoreDiscreteEffect
         }
         canvas.drawPath(fullPath, corePaint)
     }
 
     /**
-     * Google Keep / Google Notes Dynamic Tapered "Cikon-Mota" Pen & Calligraphy Fountain Pen Renderer:
-     * Builds a SINGLE closed variable-width ribbon outline Path and fills it in ONE GPU call (Paint.Style.FILL).
-     * Produces dramatic thick-to-thin ("cikon-mota") curves and flick tails with ZERO dot-dot overlap artifacts!
+     * Google Keep / Google Notes / Xiaomi Notes Dynamic Tapered "Cikon-Mota" Pen & Calligraphy Fountain Pen Renderer:
+     * Builds a SINGLE closed variable-width C1 cubic/quadratic ribbon outline Path using thread-local buffers
+     * and fills it in ONE GPU call (Paint.Style.FILL).
+     * Uses exact per-point pressure & stylus orientation without double-tapering so live and saved strokes match 1:1!
      */
     private fun drawVariableWidthInkRibbon(
         canvas: Canvas,
@@ -1099,30 +1244,32 @@ class PdfEngine(private val context: Context) {
         baseStrokePx: Float,
         colorArgb: Int,
         baseAlpha: Int,
-        isFountainPen: Boolean
+        isFountainPen: Boolean,
+        sc: RenderScratch = scratch()
     ) {
         if (points.size < 2) return
         val n = points.size
-        val baseRadius = (baseStrokePx * 0.52f).coerceAtLeast(0.8f)
+        val baseRadius = (baseStrokePx * 0.50f).coerceAtLeast(0.75f)
+        sc.ensureCapacity(n)
 
-        // Build smoothed screen-space spine points + local pressure
-        val sx = FloatArray(n)
-        val sy = FloatArray(n)
-        val sp = FloatArray(n)
+        val sx = sc.scratchSx
+        val sy = sc.scratchSy
+        val sp = sc.scratchSp
+        val leftX = sc.scratchLeftX
+        val leftY = sc.scratchLeftY
+        val rightX = sc.scratchRightX
+        val rightY = sc.scratchRightY
+
         for (i in 0 until n) {
-            sx[i] = points[i].x * width
-            sy[i] = points[i].y * height
-            sp[i] = points[i].pressure.coerceIn(0.24f, 1.48f)
+            val pt = points[i]
+            sx[i] = pt.x * width
+            sy[i] = pt.y * height
+            sp[i] = pt.pressure.coerceIn(0.20f, 1.48f)
         }
 
-        val leftX = FloatArray(n)
-        val leftY = FloatArray(n)
-        val rightX = FloatArray(n)
-        val rightY = FloatArray(n)
-
-        // 38° calligraphic fountain nib angle
-        val nibCos = 0.788f
-        val nibSin = 0.615f
+        // Default 38° calligraphic fountain nib angle (modulated by hardware stylus orientation when available)
+        val defaultNibCos = 0.788f
+        val defaultNibSin = 0.615f
 
         for (i in 0 until n) {
             val prevIdx = (i - 1).coerceAtLeast(0)
@@ -1140,42 +1287,34 @@ class PdfEngine(private val context: Context) {
             val nx = -dy
             val ny = dx
 
-            // Smooth start & end taper envelope (sharp Google Keep flick tail!)
-            val taperEnv = when {
-                n >= 6 && i == 0 -> 0.28f
-                n >= 6 && i == 1 -> 0.56f
-                n >= 6 && i == 2 -> 0.82f
-                n >= 5 && i == n - 1 -> 0.20f
-                n >= 5 && i == n - 2 -> 0.46f
-                n >= 6 && i == n - 3 -> 0.74f
-                else -> 1.0f
-            }
+            val ptOrient = points[i].orientation
+            val nibCos = if (abs(ptOrient) > 0.01f) cos(ptOrient.toDouble()).toFloat() else defaultNibCos
+            val nibSin = if (abs(ptOrient) > 0.01f) sin(ptOrient.toDouble()).toFloat() else defaultNibSin
 
             // Direction / nib modulation for "cikon-mota" expressive line variation
             val angleFactor = if (isFountainPen) {
-                // Dramatic Fountain Pen calligraphy: bold downstrokes, hairline cross-strokes
                 val cross = abs(dx * nibSin - dy * nibCos)
-                (0.26f + 1.08f * cross).coerceIn(0.26f, 1.34f)
+                (0.30f + 1.02f * cross).coerceIn(0.30f, 1.32f)
             } else {
-                // Google Keep dynamic Pen: subtle natural curve inflection + velocity pressure
                 val cross = abs(dx * nibSin - dy * nibCos)
-                (0.58f + 0.54f * cross).coerceIn(0.52f, 1.14f)
+                (0.74f + 0.34f * cross).coerceIn(0.72f, 1.08f)
             }
 
             val pressureFactor = if (isFountainPen) {
-                sp[i].coerceIn(0.32f, 1.38f)
+                sp[i].coerceIn(0.22f, 1.38f)
             } else {
-                sp[i].coerceIn(0.36f, 1.28f)
+                sp[i].coerceIn(0.32f, 1.26f)
             }
 
-            val r = (baseRadius * pressureFactor * angleFactor * taperEnv).coerceAtLeast(0.45f)
+            val r = (baseRadius * pressureFactor * angleFactor).coerceAtLeast(0.42f)
             leftX[i] = sx[i] + nx * r
             leftY[i] = sy[i] + ny * r
             rightX[i] = sx[i] - nx * r
             rightY[i] = sy[i] - ny * r
         }
 
-        val ribbon = Path().apply {
+        sc.reusableRibbonPath.reset()
+        val ribbon = sc.reusableRibbonPath.apply {
             fillType = Path.FillType.WINDING
             moveTo(leftX[0], leftY[0])
             for (i in 1 until n) {
@@ -1184,7 +1323,6 @@ class PdfEngine(private val context: Context) {
                 quadTo(leftX[i - 1], leftY[i - 1], midX, midY)
             }
             lineTo(leftX[n - 1], leftY[n - 1])
-            // Rounded end tip cap
             val tipDx = leftY[n - 1] - rightY[n - 1]
             val tipDy = rightX[n - 1] - leftX[n - 1]
             quadTo(
@@ -1199,7 +1337,6 @@ class PdfEngine(private val context: Context) {
                 quadTo(rightX[i + 1], rightY[i + 1], midX, midY)
             }
             lineTo(rightX[0], rightY[0])
-            // Rounded start tip cap
             val startDx = rightY[0] - leftY[0]
             val startDy = leftX[0] - rightX[0]
             quadTo(
@@ -1211,7 +1348,7 @@ class PdfEngine(private val context: Context) {
             close()
         }
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fillPaint = sc.fillPaint.apply {
             style = Paint.Style.FILL
             color = colorArgb
             alpha = baseAlpha
@@ -1229,7 +1366,9 @@ class PdfEngine(private val context: Context) {
         opacity: Float,
         scaledStroke: Float,
         points: List<NormalizedPoint>,
-        paint: Paint
+        paint: Paint,
+        sc: RenderScratch = scratch(),
+        hasOpaqueBackdrop: Boolean = true
     ) {
         when (tool) {
             AnnotationToolType.PENCIL,
@@ -1240,11 +1379,12 @@ class PdfEngine(private val context: Context) {
                 if (points.size == 1) {
                     val p = points.first()
                     if (tool == AnnotationToolType.PENCIL) {
-                        val dotPath = Path().apply {
+                        val dotPath = sc.reusableDotPath.apply {
+                            reset()
                             moveTo(p.x * width, p.y * height)
                             lineTo(p.x * width + 0.5f, p.y * height + 0.5f)
                         }
-                        drawRealisticGraphitePencilStroke(canvas, dotPath, colorArgb, baseAlpha, scaledStroke)
+                        drawRealisticGraphitePencilStroke(canvas, dotPath, colorArgb, baseAlpha, scaledStroke, p.pressure, p.tilt, sc)
                     } else {
                         paint.style = Paint.Style.FILL
                         paint.alpha = when (tool) {
@@ -1257,13 +1397,24 @@ class PdfEngine(private val context: Context) {
                 } else {
                     when (tool) {
                         AnnotationToolType.PENCIL -> {
-                            val fullPath = buildContinuousSmoothPath(points, width, height)
+                            val fullPath = buildContinuousSmoothPath(points, width, height, sc)
+                            var pSum = 0f
+                            var tSum = 0f
+                            for (i in points.indices) {
+                                pSum += points[i].pressure
+                                tSum += points[i].tilt
+                            }
+                            val avgP = pSum / points.size
+                            val avgT = tSum / points.size
                             drawRealisticGraphitePencilStroke(
                                 canvas = canvas,
                                 fullPath = fullPath,
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
-                                scaledStroke = scaledStroke
+                                scaledStroke = scaledStroke,
+                                avgPressure = avgP,
+                                avgTilt = avgT,
+                                sc = sc
                             )
                         }
                         AnnotationToolType.PEN -> {
@@ -1275,7 +1426,8 @@ class PdfEngine(private val context: Context) {
                                 baseStrokePx = scaledStroke,
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
-                                isFountainPen = false
+                                isFountainPen = false,
+                                sc = sc
                             )
                         }
                         AnnotationToolType.FOUNTAIN_PEN -> {
@@ -1287,28 +1439,35 @@ class PdfEngine(private val context: Context) {
                                 baseStrokePx = scaledStroke * 1.15f,
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
-                                isFountainPen = true
+                                isFountainPen = true,
+                                sc = sc
                             )
                         }
                         AnnotationToolType.HIGHLIGHTER -> {
-                            val fullPath = buildContinuousSmoothPath(points, width, height)
+                            val fullPath = buildContinuousSmoothPath(points, width, height, sc)
                             paint.style = Paint.Style.STROKE
-                            paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeCap = Paint.Cap.BUTT
                             paint.strokeJoin = Paint.Join.ROUND
-                            paint.alpha = (opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
                             paint.strokeWidth = scaledStroke
-                            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
+                            if (hasOpaqueBackdrop) {
+                                paint.alpha = (opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
+                                paint.xfermode = sc.multiplyXfermode
+                            } else {
+                                // Transparent overlay bitmap (PDF flatten export): SRC_OVER avoids PorterDuff MULTIPLY vanishing on alpha=0!
+                                paint.alpha = (opacity.coerceIn(0.01f, 0.55f) * 255f).toInt().coerceIn(2, 140)
+                                paint.xfermode = null
+                            }
                             canvas.drawPath(fullPath, paint)
                             paint.xfermode = null
+                            paint.strokeCap = Paint.Cap.ROUND
                         }
                         else -> {
-                            val fullPath = buildContinuousSmoothPath(points, width, height)
+                            // MARKER: smooth felt-tip chisel stroke with subtle pressure responsiveness
                             paint.style = Paint.Style.STROKE
                             paint.strokeCap = Paint.Cap.ROUND
                             paint.strokeJoin = Paint.Join.ROUND
                             paint.alpha = (baseAlpha * 0.92f).toInt().coerceIn(2, 248)
-                            paint.strokeWidth = scaledStroke
-                            canvas.drawPath(fullPath, paint)
+                            drawBatchedPressureBezier(canvas, points, width, height, scaledStroke, paint, sc)
                         }
                     }
                 }
@@ -1347,58 +1506,73 @@ class PdfEngine(private val context: Context) {
             AnnotationToolType.CIRCLE -> {
                 val start = points.first()
                 val end = points.last()
-                val rect = RectF(
+                sc.reusableRectF.set(
                     min(start.x, end.x) * width,
                     min(start.y, end.y) * height,
                     max(start.x, end.x) * width,
                     max(start.y, end.y) * height
                 )
-                canvas.drawOval(rect, paint)
+                canvas.drawOval(sc.reusableRectF, paint)
             }
             else -> {}
         }
     }
 
+    /**
+     * Builds a C1-continuous Quadratic/Catmull-Rom Bezier path through [points]
+     * using a thread-local pre-allocated Path instance to avoid per-frame allocations.
+     */
     private fun buildContinuousSmoothPath(
         points: List<NormalizedPoint>,
         width: Float,
-        height: Float
+        height: Float,
+        sc: RenderScratch = scratch()
     ): Path {
-        val fullPath = Path()
-        fullPath.moveTo(points[0].x * width, points[0].y * height)
-        for (i in 1 until points.size) {
+        val path = sc.reusableSmoothPath
+        path.reset()
+        val n = points.size
+        if (n == 0) return path
+        val p0x = points[0].x * width
+        val p0y = points[0].y * height
+        path.moveTo(p0x, p0y)
+        if (n == 1) {
+            path.lineTo(p0x + 0.2f, p0y + 0.2f)
+            return path
+        }
+        if (n == 2) {
+            path.lineTo(points[1].x * width, points[1].y * height)
+            return path
+        }
+        for (i in 1 until n) {
             val prev = points[i - 1]
             val curr = points[i]
-            fullPath.quadTo(
-                prev.x * width,
-                prev.y * height,
-                (prev.x + curr.x) * 0.5f * width,
-                (prev.y + curr.y) * 0.5f * height
-            )
+            val prevX = prev.x * width
+            val prevY = prev.y * height
+            val midX = (prev.x + curr.x) * 0.5f * width
+            val midY = (prev.y + curr.y) * 0.5f * height
+            path.quadTo(prevX, prevY, midX, midY)
         }
         val lastPt = points.last()
-        fullPath.lineTo(lastPt.x * width, lastPt.y * height)
-        return fullPath
+        path.lineTo(lastPt.x * width, lastPt.y * height)
+        return path
     }
 
     fun drawAnnotationsOnAndroidCanvas(
         canvas: Canvas,
         width: Float,
         height: Float,
-        annotations: List<AnnotationEntity>
+        annotations: List<AnnotationEntity>,
+        hasOpaqueBackdrop: Boolean = true
     ) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
+        val sc = scratch()
+        val paint = sc.strokePaint
 
         for (ann in annotations) {
             val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }
                 .getOrDefault(AnnotationToolType.PEN)
 
             if (tool == AnnotationToolType.SIGNATURE) {
-                drawSignatureAnnotation(canvas, width, height, ann)
+                drawSignatureAnnotation(canvas, width, height, ann, sc)
                 continue
             }
 
@@ -1406,6 +1580,13 @@ class PdfEngine(private val context: Context) {
             if (points.isEmpty()) continue
 
             val baseAlpha = (ann.opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
+            paint.xfermode = null
+            paint.shader = null
+            paint.colorFilter = null
+            paint.pathEffect = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.strokeCap = Paint.Cap.ROUND
             paint.color = ann.colorArgb
             paint.alpha = baseAlpha
             val scaledStroke = (ann.strokeWidth * (width / 600f) * ann.scaleFactor).coerceAtLeast(1.5f)
@@ -1429,7 +1610,9 @@ class PdfEngine(private val context: Context) {
                         opacity = ann.opacity,
                         scaledStroke = scaledStroke,
                         points = points,
-                        paint = paint
+                        paint = paint,
+                        sc = sc,
+                        hasOpaqueBackdrop = hasOpaqueBackdrop
                     )
                 }
                 AnnotationToolType.ARROW -> {
@@ -1461,13 +1644,13 @@ class PdfEngine(private val context: Context) {
                 AnnotationToolType.CIRCLE -> {
                     val start = points.first()
                     val end = points.last()
-                    val rect = RectF(
+                    sc.reusableRectF.set(
                         min(start.x, end.x) * width,
                         min(start.y, end.y) * height,
                         max(start.x, end.x) * width,
                         max(start.y, end.y) * height
                     )
-                    canvas.drawOval(rect, paint)
+                    canvas.drawOval(sc.reusableRectF, paint)
                 }
                 AnnotationToolType.TEXT -> {
                     val anchor = points.first()
@@ -1791,10 +1974,12 @@ class PdfEngine(private val context: Context) {
         width: Float,
         height: Float,
         baseStrokePx: Float,
-        paint: Paint
+        paint: Paint,
+        sc: RenderScratch = scratch()
     ) {
         if (points.size < 2) return
-        val batchPath = Path()
+        val batchPath = sc.reusableBatchPath
+        batchPath.reset()
         var prevMidX = points[0].x * width
         var prevMidY = points[0].y * height
         var batchPressure = ((points[0].pressure + points[1].pressure) * 0.5f).coerceIn(0.42f, 1.48f)
@@ -1889,7 +2074,8 @@ class PdfEngine(private val context: Context) {
         canvas: Canvas,
         width: Float,
         height: Float,
-        ann: AnnotationEntity
+        ann: AnnotationEntity,
+        sc: RenderScratch = scratch()
     ) {
         // pointsEncoded stores anchor center (first point); textContent stores either IMG:<pngPath> or normalized vector multi-strokes
         val anchor = ann.getPoints().firstOrNull() ?: NormalizedPoint(0.5f, 0.75f, 1f)
@@ -1910,16 +2096,14 @@ class PdfEngine(private val context: Context) {
             }
             val cx = anchor.x * width
             val cy = anchor.y * height
-            val dstRect = RectF(
+            sc.reusableRectF.set(
                 cx - drawW * 0.5f,
                 cy - drawH * 0.5f,
                 cx + drawW * 0.5f,
                 cy + drawH * 0.5f
             )
-            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = (ann.opacity * 255).toInt().coerceIn(50, 255)
-            }
-            canvas.drawBitmap(sigBmp, null, dstRect, bmpPaint)
+            sc.bmpPaint.alpha = (ann.opacity * 255).toInt().coerceIn(50, 255)
+            canvas.drawBitmap(sigBmp, null, sc.reusableRectF, sc.bmpPaint)
             return
         }
 
@@ -1931,7 +2115,11 @@ class PdfEngine(private val context: Context) {
         val left = anchor.x * width - sigW / 2f
         val top = anchor.y * height - sigH / 2f
 
-        val sigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val sigPaint = sc.strokePaint.apply {
+            xfermode = null
+            shader = null
+            colorFilter = null
+            pathEffect = null
             color = ann.colorArgb
             alpha = (ann.opacity * 255).toInt().coerceIn(50, 255)
             style = Paint.Style.STROKE
@@ -1940,12 +2128,13 @@ class PdfEngine(private val context: Context) {
             strokeWidth = (ann.strokeWidth * (width / 680f) * ann.scaleFactor).coerceAtLeast(2.2f)
         }
 
+        val path = sc.reusableSmoothPath
         for (stroke in strokes) {
             if (stroke.size == 1) {
                 val p = stroke.first()
                 canvas.drawPoint(left + p.x * sigW, top + p.y * sigH, sigPaint)
             } else {
-                val path = Path()
+                path.reset()
                 path.moveTo(left + stroke[0].x * sigW, top + stroke[0].y * sigH)
                 for (i in 1 until stroke.size) {
                     val prev = stroke[i - 1]
@@ -2431,13 +2620,19 @@ class PdfEngine(private val context: Context) {
                     if (pageIndex < 0 || pageIndex >= doc.numberOfPages || pageAnns.isEmpty()) continue
                     val page = doc.getPage(pageIndex)
                     val box = page.mediaBox ?: PDRectangle.A4
-                    // Crisp 3.5x archival overlay resolution so Bangla & English edits stay razor-sharp
-                    val wPx = (box.width * 3.5f).toInt().coerceIn(1400, 2600)
-                    val hPx = (wPx * (box.height / box.width.coerceAtLeast(1f))).toInt().coerceIn(1400, 3600)
+                    // Crisp 3.5x archival overlay resolution so Bangla & English edits & strokes stay razor-sharp
+                    val wPx = (box.width * 3.5f).toInt().coerceIn(1400, 3200)
+                    val hPx = (wPx * (box.height / box.width.coerceAtLeast(1f))).toInt().coerceIn(1400, 4200)
 
                     val overlayBmp = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(overlayBmp)
-                    drawAnnotationsOnAndroidCanvas(canvas, wPx.toFloat(), hPx.toFloat(), pageAnns)
+                    drawAnnotationsOnAndroidCanvas(
+                        canvas = canvas,
+                        width = wPx.toFloat(),
+                        height = hPx.toFloat(),
+                        annotations = pageAnns,
+                        hasOpaqueBackdrop = false
+                    )
 
                     val pdImage = LosslessFactory.createFromImage(doc, overlayBmp)
                     PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->

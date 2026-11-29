@@ -254,9 +254,18 @@ data class StampPayload(
 data class NormalizedPoint(
     val x: Float,
     val y: Float,
-    val pressure: Float = 1.0f
+    val pressure: Float = 1.0f,
+    val tilt: Float = 0.0f,
+    val orientation: Float = 0.0f
 ) {
-    fun encode(): String = String.format(Locale.US, "%.5f,%.5f,%.3f", x, y, pressure)
+    fun encode(): String {
+        val base = String.format(Locale.US, "%.5f,%.5f,%.3f", x, y, pressure)
+        return if (kotlin.math.abs(tilt) > 0.005f || kotlin.math.abs(orientation) > 0.005f) {
+            String.format(Locale.US, "%s,%.3f,%.3f", base, tilt, orientation)
+        } else {
+            base
+        }
+    }
 
     companion object {
         fun decode(raw: String): NormalizedPoint? {
@@ -265,7 +274,9 @@ data class NormalizedPoint(
             val px = parts[0].toFloatOrNull() ?: return null
             val py = parts[1].toFloatOrNull() ?: return null
             val pr = if (parts.size >= 3) parts[2].toFloatOrNull() ?: 1f else 1f
-            return NormalizedPoint(px, py, pr)
+            val tl = if (parts.size >= 4) parts[3].toFloatOrNull() ?: 0f else 0f
+            val or = if (parts.size >= 5) parts[4].toFloatOrNull() ?: 0f else 0f
+            return NormalizedPoint(px, py, pr, tl, or)
         }
 
         fun encodeList(points: List<NormalizedPoint>): String =

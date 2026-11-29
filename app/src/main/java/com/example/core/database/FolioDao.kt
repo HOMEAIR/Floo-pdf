@@ -50,11 +50,32 @@ interface FolioDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAnnotation(annotation: AnnotationEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAnnotations(annotations: List<AnnotationEntity>): List<Long>
+
     @Update
     suspend fun updateAnnotation(annotation: AnnotationEntity)
 
+    @Update
+    suspend fun updateAnnotations(annotations: List<AnnotationEntity>)
+
     @Query("DELETE FROM annotations WHERE id = :annotationId")
     suspend fun deleteAnnotationById(annotationId: Long)
+
+    @Query("DELETE FROM annotations WHERE id IN (:ids)")
+    suspend fun deleteAnnotationsByIds(ids: List<Long>)
+
+    @androidx.room.Transaction
+    suspend fun applyPartialEraseTransaction(
+        removedIds: List<Long>,
+        newFragments: List<AnnotationEntity>
+    ): List<Long> {
+        if (removedIds.isNotEmpty()) {
+            deleteAnnotationsByIds(removedIds)
+        }
+        if (newFragments.isEmpty()) return emptyList()
+        return insertAnnotations(newFragments.map { it.copy(id = 0L) })
+    }
 
     @Query("DELETE FROM annotations WHERE documentId = :docId AND pageIndex = :pageIndex")
     suspend fun clearAnnotationsForPage(docId: Long, pageIndex: Int)

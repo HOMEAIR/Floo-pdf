@@ -291,14 +291,35 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeSignatureId = MutableStateFlow<Long?>(null)
     val activeSignatureId: StateFlow<Long?> = _activeSignatureId.asStateFlow()
 
-    private val undoStack = ArrayDeque<AnnotationEntity>()
-    private val redoStack = ArrayDeque<AnnotationEntity>()
-    private val partialEraseHistory = mutableMapOf<Long, Pair<List<AnnotationEntity>, List<AnnotationEntity>>>()
-    private var nextPartialEraseMarkerId = -1000L
+    private sealed class UndoEntry {
+        data class Insert(val items: List<AnnotationEntity>) : UndoEntry()
+        data class Delete(val items: List<AnnotationEntity>) : UndoEntry()
+        data class Update(
+            val before: List<AnnotationEntity>,
+            val after: List<AnnotationEntity>
+        ) : UndoEntry()
+        data class PartialErase(
+            val removedOriginals: List<AnnotationEntity>,
+            val insertedFragments: List<AnnotationEntity>
+        ) : UndoEntry()
+    }
+
+    private val undoStack = ArrayDeque<UndoEntry>()
+    private val redoStack = ArrayDeque<UndoEntry>()
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private fun invalidateCacheForAnnotationEdit(docId: Long, pageIndex: Int? = null) {
+        val activeDoc = activeDocument.value
+        if (activeDoc != null && activeDoc.id == docId) {
+            pdfEngine.invalidateComposedPageCaches(activeDoc.filePath, pageIndex)
+        }
+        _unlockedSessionFilePath.value?.let { unlockedPath ->
+            pdfEngine.invalidateComposedPageCaches(unlockedPath, pageIndex)
+        }
+    }
 
     // Text-to-Speech (TTS) Engine
     private var tts: TextToSpeech? = null
@@ -565,7 +586,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _inPdfSearchResults.value = emptyList()
             undoStack.clear()
             redoStack.clear()
-            partialEraseHistory.clear()
             _canUndo.value = false
             _canRedo.value = false
 
@@ -960,11 +980,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             ensureSessionSnapshotCaptured(annotation.documentId)
             val insertedId = dao.insertAnnotation(annotation)
             val saved = annotation.copy(id = insertedId)
-            undoStack.addLast(saved)
+            undoStack.addLast(UndoEntry.Insert(listOf(saved)))
             redoStack.clear()
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
 
             if (pendingAutoCleanDocId != annotation.documentId || pendingAutoCleanPage != annotation.pageIndex) {
                 pendingAutoCleanStrokes.clear()
@@ -990,10 +1011,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Remove raw handwritten strokes and replace with clean computer-typed words
                 val batchIds = batch.map { it.annotationId }.toSet()
-                for (id in batchIds) {
-                    dao.deleteAnnotationById(id)
+                dao.deleteAnnotationsByIds(batchIds.toList())
+                undoStack.removeAll { entry ->
+                    entry is UndoEntry.Insert && entry.items.all { it.id in batchIds }
                 }
-                undoStack.removeAll { it.id in batchIds }
 
                 val writtenMinY = batch.flatMap { it.points }.minOfOrNull { it.yNorm } ?: 0.14f
                 val pageTextAnns = activeAnnotations.value
@@ -1060,7 +1081,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                                 scaleFactor = lastTextAnn.scaleFactor
                             )
                             val newId = dao.insertAnnotation(nextAnn)
-                            undoStack.addLast(nextAnn.copy(id = newId))
+                            undoStack.addLast(UndoEntry.Insert(listOf(nextAnn.copy(id = newId))))
                             nextY = (nextY + lineSpacing).coerceAtMost(0.93f)
                         }
                     }
@@ -1070,6 +1091,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     val maxCharsPerLine = if (hasBengali) 36 else 44
                     val splitChunks = splitTextIntoCleanLines(recognized, maxCharsPerLine)
                     var targetY = writtenMinY.coerceIn(0.08f, 0.90f)
+                    val insertedBlock = mutableListOf<AnnotationEntity>()
                     for (lineChunk in splitChunks) {
                         val typedAnn = AnnotationEntity(
                             documentId = targetDocId,
@@ -1083,13 +1105,19 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                             scaleFactor = 1.0f
                         )
                         val typedId = dao.insertAnnotation(typedAnn)
-                        undoStack.addLast(typedAnn.copy(id = typedId))
+                        insertedBlock.add(typedAnn.copy(id = typedId))
                         targetY = (targetY + lineSpacing).coerceAtMost(0.93f)
+                    }
+                    if (insertedBlock.isNotEmpty()) {
+                        undoStack.addLast(UndoEntry.Insert(insertedBlock))
                     }
                 }
 
+                redoStack.clear()
                 _canUndo.value = undoStack.isNotEmpty()
+                _canRedo.value = false
                 _hasUnsavedSessionEdits.value = true
+                invalidateCacheForAnnotationEdit(targetDocId, targetPage)
                 soundEngine.triggerHaptic(14L, 70)
                 showBanner("Auto-Clean: $recognized")
             }
@@ -1128,12 +1156,19 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Write with Pen or Pencil first to straighten & align lines.")
             return
         }
+        val alignedIds = aligned.map { it.id }.toSet()
+        val beforeList = pageAnns.filter { it.id in alignedIds }
         viewModelScope.launch {
             ensureSessionSnapshotCaptured(doc.id)
-            for (ann in aligned) {
-                dao.updateAnnotation(ann)
+            dao.updateAnnotations(aligned)
+            if (beforeList.size == aligned.size) {
+                undoStack.addLast(UndoEntry.Update(before = beforeList, after = aligned))
+                redoStack.clear()
+                _canUndo.value = undoStack.isNotEmpty()
+                _canRedo.value = false
             }
             _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(doc.id, page)
             soundEngine.triggerHaptic(18L, 85)
             showBanner("Aligned ${aligned.size} handwriting strokes neatly!")
         }
@@ -1162,6 +1197,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _activeColorArgb.value
             }
 
+            val insertedList = mutableListOf<AnnotationEntity>()
             for (line in lines) {
                 val formatted = if (isChecklist && !line.startsWith("☐") && !line.startsWith("☑")) {
                     "☐  $line"
@@ -1180,13 +1216,17 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     scaleFactor = 1.0f
                 )
                 val insertedId = dao.insertAnnotation(ann)
-                undoStack.addLast(ann.copy(id = insertedId))
+                insertedList.add(ann.copy(id = insertedId))
                 nextY = (nextY + 0.048f).coerceAtMost(0.93f)
+            }
+            if (insertedList.isNotEmpty()) {
+                undoStack.addLast(UndoEntry.Insert(insertedList))
             }
             redoStack.clear()
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(doc.id, page)
             soundEngine.triggerHaptic(12L, 65)
             showBanner(if (isChecklist) "Added checklist to page ${page + 1}" else "Added typed note to page ${page + 1}")
         }
@@ -1201,30 +1241,51 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             ensureSessionSnapshotCaptured(annotation.documentId)
             val insertedId = dao.insertAnnotation(annotation)
             val saved = annotation.copy(id = insertedId)
-            undoStack.addLast(saved)
+            undoStack.addLast(UndoEntry.Insert(listOf(saved)))
             redoStack.clear()
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
         }
     }
 
     fun updateAnnotation(annotation: AnnotationEntity) {
+        val cachedBefore = activeAnnotations.value.firstOrNull { it.id == annotation.id }
         viewModelScope.launch {
             ensureSessionSnapshotCaptured(annotation.documentId)
+            val before = dao.getAllAnnotationsForDocumentSync(annotation.documentId)
+                .firstOrNull { it.id == annotation.id } ?: cachedBefore
             dao.updateAnnotation(annotation)
+            if (before != null && before != annotation) {
+                undoStack.addLast(UndoEntry.Update(listOf(before), listOf(annotation)))
+                redoStack.clear()
+                _canUndo.value = undoStack.isNotEmpty()
+                _canRedo.value = false
+            }
             _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
         }
     }
 
     fun updateAnnotationsBatch(updatedList: List<AnnotationEntity>) {
         if (updatedList.isEmpty()) return
+        val docId = updatedList.first().documentId
+        val targetIds = updatedList.map { it.id }.toSet()
         viewModelScope.launch {
-            ensureSessionSnapshotCaptured(updatedList.first().documentId)
-            for (ann in updatedList) {
-                dao.updateAnnotation(ann)
+            ensureSessionSnapshotCaptured(docId)
+            val beforeById = dao.getAllAnnotationsForDocumentSync(docId).associateBy { it.id }
+            val beforeList = updatedList.mapNotNull { beforeById[it.id] }
+                .ifEmpty { activeAnnotations.value.filter { it.id in targetIds } }
+            dao.updateAnnotations(updatedList)
+            if (beforeList.size == updatedList.size) {
+                undoStack.addLast(UndoEntry.Update(before = beforeList, after = updatedList))
+                redoStack.clear()
+                _canUndo.value = undoStack.isNotEmpty()
+                _canRedo.value = false
             }
             _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(docId, null)
         }
     }
 
@@ -1281,89 +1342,99 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun eraseAnnotation(annotationId: Long) {
-        val existing = activeAnnotations.value.firstOrNull { it.id == annotationId }
+        val cachedExisting = activeAnnotations.value.firstOrNull { it.id == annotationId }
+        val docId = cachedExisting?.documentId ?: activeDocument.value?.id
         viewModelScope.launch {
-            existing?.let { ensureSessionSnapshotCaptured(it.documentId) }
+            docId?.let { ensureSessionSnapshotCaptured(it) }
+            val existing = if (docId != null) {
+                dao.getAllAnnotationsForDocumentSync(docId).firstOrNull { it.id == annotationId } ?: cachedExisting
+            } else cachedExisting
             dao.deleteAnnotationById(annotationId)
             if (_selectedAnnotationId.value == annotationId) {
                 _selectedAnnotationId.value = null
             }
             if (existing != null) {
-                redoStack.addLast(existing)
-                _canRedo.value = true
+                undoStack.addLast(UndoEntry.Delete(listOf(existing)))
+                redoStack.clear()
+                _canUndo.value = undoStack.isNotEmpty()
+                _canRedo.value = false
                 _hasUnsavedSessionEdits.value = true
+                invalidateCacheForAnnotationEdit(existing.documentId, existing.pageIndex)
             }
         }
     }
 
     /**
-     * Commits an atomic part-by-part Physical Rubber Eraser gesture to Room in a single batch
-     * and records a composite Undo/Redo snapshot so 1-tap Undo restores the exact pre-rub strokes.
+     * Commits an atomic part-by-part Physical Rubber Eraser gesture (or Marquee Split) to Room in a single
+     * @Transaction batch and records a composite Undo/Redo snapshot so 1-tap Undo restores the exact pre-rub strokes.
      */
     fun applyPhysicalPartialEraseBatch(
         removedIds: List<Long>,
         replacementFragments: List<AnnotationEntity>
     ) {
         if (removedIds.isEmpty() && replacementFragments.isEmpty()) return
-        val docId = activeDocument.value?.id ?: return
-        val pageIdx = _currentPageIndex.value
-        val originalsSnapshot = activeAnnotations.value.filter { it.id in removedIds }
+        val docId = activeDocument.value?.id ?: replacementFragments.firstOrNull()?.documentId ?: return
+        val removedIdSet = removedIds.toSet()
 
         viewModelScope.launch {
             ensureSessionSnapshotCaptured(docId)
-            removedIds.forEach { id ->
-                dao.deleteAnnotationById(id)
-                if (_selectedAnnotationId.value == id) {
-                    _selectedAnnotationId.value = null
-                }
+            val originalsSnapshot = dao.getAllAnnotationsForDocumentSync(docId)
+                .filter { it.id in removedIdSet }
+                .ifEmpty { activeAnnotations.value.filter { it.id in removedIdSet } }
+            if (_selectedAnnotationId.value in removedIdSet) {
+                _selectedAnnotationId.value = null
             }
-            val insertedFragments = replacementFragments.map { frag ->
-                val newId = dao.insertAnnotation(frag.copy(id = 0L))
+            val insertedIds = dao.applyPartialEraseTransaction(removedIds, replacementFragments)
+            val insertedFragments = replacementFragments.zip(insertedIds) { frag, newId ->
                 frag.copy(id = newId)
             }
             if (originalsSnapshot.isNotEmpty() || insertedFragments.isNotEmpty()) {
-                val markerId = nextPartialEraseMarkerId--
-                partialEraseHistory[markerId] = originalsSnapshot to insertedFragments
-                undoStack.addLast(
-                    AnnotationEntity(
-                        id = markerId,
-                        documentId = docId,
-                        pageIndex = pageIdx,
-                        toolType = "__PARTIAL_ERASE__",
-                        colorArgb = 0,
-                        strokeWidth = 0f,
-                        opacity = 1.0f,
-                        pointsEncoded = ""
-                    )
-                )
+                undoStack.addLast(UndoEntry.PartialErase(originalsSnapshot, insertedFragments))
                 redoStack.clear()
                 _canUndo.value = undoStack.isNotEmpty()
                 _canRedo.value = false
                 _hasUnsavedSessionEdits.value = true
+                invalidateCacheForAnnotationEdit(docId, null)
             }
         }
     }
 
     fun undoAnnotation() {
         if (undoStack.isEmpty()) return
-        val last = undoStack.removeLast()
+        val entry = undoStack.removeLast()
         soundEngine.triggerHaptic(10L, 55)
         viewModelScope.launch {
-            if (last.toolType == "__PARTIAL_ERASE__") {
-                val record = partialEraseHistory[last.id]
-                if (record != null) {
-                    val (originals, inserted) = record
-                    inserted.forEach { dao.deleteAnnotationById(it.id) }
-                    val restoredOriginals = originals.map { orig ->
-                        val restoredId = dao.insertAnnotation(orig.copy(id = 0L))
-                        orig.copy(id = restoredId)
+            when (entry) {
+                is UndoEntry.Insert -> {
+                    dao.deleteAnnotationsByIds(entry.items.map { it.id })
+                    if (_selectedAnnotationId.value in entry.items.map { it.id }) {
+                        _selectedAnnotationId.value = null
                     }
-                    partialEraseHistory[last.id] = restoredOriginals to inserted
-                    redoStack.addLast(last)
+                    redoStack.addLast(entry)
+                    entry.items.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
                 }
-            } else {
-                dao.deleteAnnotationById(last.id)
-                redoStack.addLast(last)
+                is UndoEntry.Delete -> {
+                    val restoredIds = dao.insertAnnotations(entry.items.map { it.copy(id = 0L) })
+                    val restored = entry.items.zip(restoredIds) { item, id -> item.copy(id = id) }
+                    redoStack.addLast(UndoEntry.Delete(restored))
+                    restored.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
+                }
+                is UndoEntry.Update -> {
+                    dao.updateAnnotations(entry.before)
+                    redoStack.addLast(entry)
+                    entry.before.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
+                }
+                is UndoEntry.PartialErase -> {
+                    val restoredIds = dao.applyPartialEraseTransaction(
+                        removedIds = entry.insertedFragments.map { it.id },
+                        newFragments = entry.removedOriginals
+                    )
+                    val restoredOriginals = entry.removedOriginals.zip(restoredIds) { orig, id ->
+                        orig.copy(id = id)
+                    }
+                    redoStack.addLast(UndoEntry.PartialErase(restoredOriginals, entry.insertedFragments))
+                    restoredOriginals.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
+                }
             }
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = redoStack.isNotEmpty()
@@ -1372,24 +1443,40 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun redoAnnotation() {
         if (redoStack.isEmpty()) return
-        val restored = redoStack.removeLast()
+        val entry = redoStack.removeLast()
         soundEngine.triggerHaptic(10L, 55)
         viewModelScope.launch {
-            if (restored.toolType == "__PARTIAL_ERASE__") {
-                val record = partialEraseHistory[restored.id]
-                if (record != null) {
-                    val (currentOriginals, fragmentsToReapply) = record
-                    currentOriginals.forEach { dao.deleteAnnotationById(it.id) }
-                    val reInsertedFragments = fragmentsToReapply.map { frag ->
-                        val newId = dao.insertAnnotation(frag.copy(id = 0L))
-                        frag.copy(id = newId)
-                    }
-                    partialEraseHistory[restored.id] = currentOriginals to reInsertedFragments
-                    undoStack.addLast(restored)
+            when (entry) {
+                is UndoEntry.Insert -> {
+                    val newIds = dao.insertAnnotations(entry.items.map { it.copy(id = 0L) })
+                    val reInserted = entry.items.zip(newIds) { item, id -> item.copy(id = id) }
+                    undoStack.addLast(UndoEntry.Insert(reInserted))
+                    reInserted.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
                 }
-            } else {
-                val newId = dao.insertAnnotation(restored.copy(id = 0))
-                undoStack.addLast(restored.copy(id = newId))
+                is UndoEntry.Delete -> {
+                    dao.deleteAnnotationsByIds(entry.items.map { it.id })
+                    if (_selectedAnnotationId.value in entry.items.map { it.id }) {
+                        _selectedAnnotationId.value = null
+                    }
+                    undoStack.addLast(entry)
+                    entry.items.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
+                }
+                is UndoEntry.Update -> {
+                    dao.updateAnnotations(entry.after)
+                    undoStack.addLast(entry)
+                    entry.after.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
+                }
+                is UndoEntry.PartialErase -> {
+                    val newFragIds = dao.applyPartialEraseTransaction(
+                        removedIds = entry.removedOriginals.map { it.id },
+                        newFragments = entry.insertedFragments
+                    )
+                    val reInsertedFragments = entry.insertedFragments.zip(newFragIds) { frag, id ->
+                        frag.copy(id = id)
+                    }
+                    undoStack.addLast(UndoEntry.PartialErase(entry.removedOriginals, reInsertedFragments))
+                    entry.removedOriginals.firstOrNull()?.let { invalidateCacheForAnnotationEdit(it.documentId, null) }
+                }
             }
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = redoStack.isNotEmpty()
@@ -1618,9 +1705,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             }
             undoStack.clear()
             redoStack.clear()
-            partialEraseHistory.clear()
             _canUndo.value = false
             _canRedo.value = false
+            invalidateCacheForAnnotationEdit(doc.id, null)
             _selectedAnnotationId.value = null
             _hasUnsavedSessionEdits.value = false
             sessionInitialAnnotations = null

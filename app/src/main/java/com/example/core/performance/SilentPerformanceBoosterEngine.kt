@@ -225,6 +225,11 @@ object SilentPerformanceBoosterEngine : ComponentCallbacks2 {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 view.isForceDarkAllowed = false
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                view.requestUnbufferedDispatch(
+                    android.view.InputDevice.SOURCE_STYLUS or android.view.InputDevice.SOURCE_TOUCHSCREEN
+                )
+            }
         }
     }
 
