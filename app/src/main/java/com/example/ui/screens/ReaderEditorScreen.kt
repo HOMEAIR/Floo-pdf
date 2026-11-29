@@ -454,7 +454,10 @@ fun ReaderEditorScreen(
 
     val currentBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex)
     val nextBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex + 1)
+    val next2Bmp: Bitmap? = resolvePageBitmapSync(currentPageIndex + 2)
+    val next3Bmp: Bitmap? = resolvePageBitmapSync(currentPageIndex + 3)
     val prevBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex - 1)
+    val prev2Bmp: Bitmap? = resolvePageBitmapSync(currentPageIndex - 2)
     val rightSpreadBmp: Bitmap? = nextBmp
 
     // 2-Step Tool Button Click Handler:
@@ -482,8 +485,8 @@ fun ReaderEditorScreen(
         }
     }
 
-    // Zero-Lag Multi-Page Pre-Cache Effect: immediately renders current, next, and previous pages
-    // and launches non-cancelling background pre-warming for [currentPageIndex - 3 .. currentPageIndex + 3]
+    // Zero-Lag Multi-Page Pre-Cache Effect: immediately renders current, next (+1, +2, +3), and previous (-1, -2) pages
+    // in strict priority order so both Portrait and Landscape (1-page & 2-page spread) have next/prev pages preloaded!
     LaunchedEffect(
         effectiveFilePath,
         currentPageIndex,
@@ -492,8 +495,33 @@ fun ReaderEditorScreen(
         if (includeAnnsInBitmap) annotations else 0
     ) {
         val renderW = settings.pdfRenderQuality.baseWidthPx
+        val priorityOffsets = intArrayOf(0, 1, -1, 2, -2, 3, -3)
+        for (offset in priorityOffsets) {
+            val targetIdx = currentPageIndex + offset
+            if (targetIdx !in 0 until totalPages) continue
+            val annsForTarget = if (includeAnnsInBitmap) {
+                when (offset) {
+                    0 -> pageAnnotations
+                    1 -> nextPageAnnotations
+                    -1 -> prevPageAnnotations
+                    else -> annotations.filter { it.pageIndex == targetIdx }
+                }
+            } else {
+                emptyList()
+            }
+            val rendered = viewModel.pdfEngine.renderPage(
+                filePath = effectiveFilePath,
+                pageIndex = targetIdx,
+                targetWidthPx = renderW,
+                annotations = annsForTarget,
+                useCache = true
+            )
+            if (!rendered.isRecycled) {
+                pageBitmapStore[targetIdx] = rendered
+            }
+        }
 
-        // Non-cancelling background pre-warmer ensures rapid page turns never cancel next/prev preloading
+        // Non-cancelling background pre-warmer keeps adjacent pages warm across rapid turns
         viewModel.pdfEngine.prewarmAdjacentPagesAsync(
             filePath = effectiveFilePath,
             centerPage = currentPageIndex,
@@ -509,42 +537,6 @@ fun ReaderEditorScreen(
                 }
             }
         )
-
-        val renderedCur = viewModel.pdfEngine.renderPage(
-            filePath = effectiveFilePath,
-            pageIndex = currentPageIndex,
-            targetWidthPx = renderW,
-            annotations = if (includeAnnsInBitmap) pageAnnotations else emptyList(),
-            useCache = true
-        )
-        if (!renderedCur.isRecycled) {
-            pageBitmapStore[currentPageIndex] = renderedCur
-        }
-
-        if (currentPageIndex + 1 < totalPages) {
-            val renderedNext = viewModel.pdfEngine.renderPage(
-                filePath = effectiveFilePath,
-                pageIndex = currentPageIndex + 1,
-                targetWidthPx = renderW,
-                annotations = if (includeAnnsInBitmap) nextPageAnnotations else emptyList(),
-                useCache = true
-            )
-            if (!renderedNext.isRecycled) {
-                pageBitmapStore[currentPageIndex + 1] = renderedNext
-            }
-        }
-        if (currentPageIndex - 1 >= 0) {
-            val renderedPrev = viewModel.pdfEngine.renderPage(
-                filePath = effectiveFilePath,
-                pageIndex = currentPageIndex - 1,
-                targetWidthPx = renderW,
-                annotations = if (includeAnnsInBitmap) prevPageAnnotations else emptyList(),
-                useCache = true
-            )
-            if (!renderedPrev.isRecycled) {
-                pageBitmapStore[currentPageIndex - 1] = renderedPrev
-            }
-        }
     }
 
     // Restore screen orientation on exit
@@ -847,16 +839,25 @@ fun ReaderEditorScreen(
             }
     ) {
         val isLandscape = maxWidth > maxHeight
+        val isNotebookDoc = document.category == DocumentCategory.NOTEBOOK.name
+        val isInfiniteStage = isNotebookDoc || isFullScreenLocked || !effectiveShowChrome
+        val parsedPaperStyle = remember(document.paperStyle, isNotebookDoc) {
+            document.paperStyle.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { com.example.core.database.NotebookPaperStyle.valueOf(raw) }.getOrNull()
+            } ?: if (isNotebookDoc) com.example.core.database.NotebookPaperStyle.DOTTED_MATRIX else null
+        }
         // User-selectable Landscape 1-Page vs 2-Page Spread!
         val effectiveDoubleSpread = isLandscape &&
             settings.landscapeTwoPageSpread &&
             settings.defaultReadingLayout != ReadingLayoutMode.CONTINUOUS_VERTICAL &&
             settings.defaultReadingLayout != ReadingLayoutMode.SINGLE_VERTICAL
 
-        val useInteractiveCanvas = activeTool != AnnotationToolType.NONE ||
+        val useInteractiveCanvas = isNotebookDoc ||
+            activeTool != AnnotationToolType.NONE ||
             laserPointerEnabled ||
             rulerOverlayVisible ||
-            zoomScale > 1.03f ||
+            zoomScale != 1f ||
+            panOffset != Offset.Zero ||
             settings.defaultReadingLayout == ReadingLayoutMode.SINGLE_HORIZONTAL ||
             settings.defaultReadingLayout == ReadingLayoutMode.SINGLE_VERTICAL
 
@@ -867,13 +868,13 @@ fun ReaderEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(
-                    if (effectiveShowChrome) WindowInsets.safeDrawing else WindowInsets.displayCutout
+                    if (effectiveShowChrome && !isInfiniteStage) WindowInsets.safeDrawing else WindowInsets(0, 0, 0, 0)
                 )
                 .padding(
-                    start = if (isLandscape) (if (landscapeEditorOnRight) navRailPad else editorRailPad) else 0.dp,
-                    end = if (isLandscape) (if (landscapeEditorOnRight) editorRailPad else navRailPad) else 0.dp,
-                    top = if (!isLandscape && effectiveShowChrome) 60.dp else 0.dp,
-                    bottom = if (!isLandscape && effectiveShowChrome) {
+                    start = if (isLandscape && !isInfiniteStage) (if (landscapeEditorOnRight) navRailPad else editorRailPad) else 0.dp,
+                    end = if (isLandscape && !isInfiniteStage) (if (landscapeEditorOnRight) editorRailPad else navRailPad) else 0.dp,
+                    top = if (!isLandscape && effectiveShowChrome && !isInfiniteStage) 60.dp else 0.dp,
+                    bottom = if (!isLandscape && effectiveShowChrome && !isInfiniteStage) {
                         if (isEditorDockExpanded) 158.dp else 58.dp
                     } else 0.dp
                 )
@@ -917,7 +918,7 @@ fun ReaderEditorScreen(
                             HorizontalPager(
                                 state = pagerState,
                                 beyondViewportPageCount = 2,
-                                userScrollEnabled = zoomScale <= 1.03f,
+                                userScrollEnabled = zoomScale in 0.97f..1.03f && panOffset.getDistance() < 12f,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
@@ -954,6 +955,7 @@ fun ReaderEditorScreen(
                                     onSelectAnnotation = { viewModel.selectAnnotation(it) },
                                     onCommitAnnotation = { viewModel.commitAnnotation(it) },
                                     onUpdateAnnotation = { viewModel.updateAnnotation(it) },
+                                    onUpdateAnnotationsBatch = { viewModel.updateAnnotationsBatch(it) },
                                     onEraseAnnotation = { viewModel.eraseAnnotation(it) },
                                     onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
                                     onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
@@ -985,7 +987,9 @@ fun ReaderEditorScreen(
                                     rulerOverlayVisible = rulerOverlayVisible,
                                     rulerAngleDeg = rulerAngleDeg,
                                     laserPointerEnabled = laserPointerEnabled,
-                                    onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) }
+                                    onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
+                                    isInfiniteCanvas = isNotebookDoc,
+                                    notebookPaperStyle = parsedPaperStyle
                                 )
                             }
                         }
@@ -1006,7 +1010,7 @@ fun ReaderEditorScreen(
                             VerticalPager(
                                 state = pagerState,
                                 beyondViewportPageCount = 2,
-                                userScrollEnabled = zoomScale <= 1.03f,
+                                userScrollEnabled = zoomScale in 0.97f..1.03f && panOffset.getDistance() < 12f,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
@@ -1043,6 +1047,7 @@ fun ReaderEditorScreen(
                                     onSelectAnnotation = { viewModel.selectAnnotation(it) },
                                     onCommitAnnotation = { viewModel.commitAnnotation(it) },
                                     onUpdateAnnotation = { viewModel.updateAnnotation(it) },
+                                    onUpdateAnnotationsBatch = { viewModel.updateAnnotationsBatch(it) },
                                     onEraseAnnotation = { viewModel.eraseAnnotation(it) },
                                     onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
                                     onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
@@ -1058,7 +1063,9 @@ fun ReaderEditorScreen(
                                     rulerOverlayVisible = rulerOverlayVisible,
                                     rulerAngleDeg = rulerAngleDeg,
                                     laserPointerEnabled = laserPointerEnabled,
-                                    onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) }
+                                    onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
+                                    isInfiniteCanvas = isNotebookDoc,
+                                    notebookPaperStyle = parsedPaperStyle
                                 )
                             }
                         }
@@ -1085,6 +1092,7 @@ fun ReaderEditorScreen(
                                 onSelectAnnotation = { viewModel.selectAnnotation(it) },
                                 onCommitAnnotation = { viewModel.commitAnnotation(it) },
                                 onUpdateAnnotation = { viewModel.updateAnnotation(it) },
+                                onUpdateAnnotationsBatch = { viewModel.updateAnnotationsBatch(it) },
                                 onEraseAnnotation = { viewModel.eraseAnnotation(it) },
                                 onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
                                 onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
@@ -1124,7 +1132,9 @@ fun ReaderEditorScreen(
                                 isDoublePageSpread = effectiveDoubleSpread && activeTool == AnnotationToolType.NONE,
                                 rightPageBitmap = rightSpreadBmp,
                                 rightPageIndex = if (currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1,
-                                rightAnnotations = nextPageAnnotations
+                                rightAnnotations = nextPageAnnotations,
+                                isInfiniteCanvas = isNotebookDoc,
+                                notebookPaperStyle = parsedPaperStyle
                             )
                         }
                     }
@@ -1133,11 +1143,33 @@ fun ReaderEditorScreen(
                 // 3. REALISTIC 3D PHYSICAL BOOK CURL READER (Aspect-Preserved + Seamless Pinch/Double-Tap Zoom!)
                 else -> {
                     val step = if (effectiveDoubleSpread) 2 else 1
+                    val effectiveNextBmp = if (effectiveDoubleSpread) {
+                        next2Bmp ?: nextBmp
+                    } else {
+                        nextBmp
+                    }
+                    val effectiveNextRightBmp = if (effectiveDoubleSpread) {
+                        next3Bmp
+                    } else {
+                        null
+                    }
+                    val effectivePrevBmp = if (effectiveDoubleSpread) {
+                        prev2Bmp ?: prevBmp
+                    } else {
+                        prevBmp
+                    }
+                    val effectivePrevRightBmp = if (effectiveDoubleSpread) {
+                        prevBmp
+                    } else {
+                        null
+                    }
                     PhysicalBookCurlView(
                         currentBitmap = currentBmp,
-                        nextBitmap = nextBmp,
-                        prevBitmap = prevBmp,
+                        nextBitmap = effectiveNextBmp,
+                        prevBitmap = effectivePrevBmp,
                         rightSpreadBitmap = rightSpreadBmp,
+                        nextRightSpreadBitmap = effectiveNextRightBmp,
+                        prevRightSpreadBitmap = effectivePrevRightBmp,
                         isDoublePageSpread = effectiveDoubleSpread,
                         currentPageIndex = currentPageIndex,
                         totalPages = totalPages,
@@ -1149,6 +1181,8 @@ fun ReaderEditorScreen(
                             // Pre-resolve target & lookahead pages synchronously into pageBitmapStore
                             resolvePageBitmapSync(nextIdx)
                             resolvePageBitmapSync(nextIdx + 1)
+                            resolvePageBitmapSync(nextIdx + 2)
+                            resolvePageBitmapSync(nextIdx + 3)
                             viewModel.setCurrentPage(
                                 nextIdx,
                                 playSound = true,
@@ -1160,6 +1194,7 @@ fun ReaderEditorScreen(
                             // Pre-resolve target & lookbehind pages synchronously into pageBitmapStore
                             resolvePageBitmapSync(prevIdx)
                             resolvePageBitmapSync(prevIdx - 1)
+                            resolvePageBitmapSync(prevIdx - 2)
                             resolvePageBitmapSync(prevIdx + 1)
                             viewModel.setCurrentPage(
                                 prevIdx,
@@ -2807,15 +2842,18 @@ private fun AnnotationEditorDock(
     onHideToolsKeepSelection: () -> Unit = {}
 ) {
     val palette = PRO_ANNOTATION_PALETTE
+    var isColorPickerMode by remember { mutableStateOf(false) }
 
     val tools = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
-        Triple(AnnotationToolType.TEXT_EDIT, "Edit Text", Icons.Default.Spellcheck),
-        Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
+        Triple(AnnotationToolType.SELECT, "Select", Icons.Default.OpenWith),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountain", Icons.Default.Create),
+        Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
         Triple(AnnotationToolType.HIGHLIGHTER, "Highlight", Icons.Default.Highlight),
         Triple(AnnotationToolType.MARKER, "Marker", Icons.Default.Brush),
         Triple(AnnotationToolType.ERASER, "Eraser", Icons.Default.CleaningServices),
+        Triple(AnnotationToolType.TEXT_EDIT, "Edit Text", Icons.Default.Spellcheck),
         Triple(AnnotationToolType.STAMP, "Stamp", Icons.Default.Approval),
         Triple(AnnotationToolType.SIGNATURE, "Sign", Icons.Default.Draw),
         Triple(AnnotationToolType.UNDERLINE, "Underline", Icons.Default.FormatUnderlined),
@@ -2824,8 +2862,7 @@ private fun AnnotationEditorDock(
         Triple(AnnotationToolType.RECTANGLE, "Box", Icons.Default.CropSquare),
         Triple(AnnotationToolType.CIRCLE, "Circle", Icons.Default.PanoramaFishEye),
         Triple(AnnotationToolType.TEXT, "Text Box", Icons.Default.TextFields),
-        Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2),
-        Triple(AnnotationToolType.SELECT, "Move", Icons.Default.OpenWith)
+        Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2)
     )
 
     val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
@@ -2887,7 +2924,7 @@ private fun AnnotationEditorDock(
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Subtle Classic Digital Handle Pill (Swipe down or tap for 2-stage hide: Style first, then Tools)
             Box(
@@ -2906,162 +2943,127 @@ private fun AnnotationEditorDock(
                 )
             }
 
-            // Row 1: Sleek Digital Tool Pills (Classic Editorial Precision)
+            // Redmi Notes & Google Keep Switchable Pen/Instrument Tray <-> 2-Tier 7-Shade & 13-Hue Spectrum Picker!
+            RedmiGoogleSwitchableStudioBar(
+                activeTool = activeTool,
+                activeColorArgb = activeColorArgb,
+                isColorPickerMode = isColorPickerMode,
+                onToggleColorPickerMode = { isColorPickerMode = !isColorPickerMode },
+                onSelectTool = onSelectTool,
+                onSelectColor = onSelectColor
+            )
+
+            // Secondary Compact Digital Tool Pills (for PDF Text Edit, Stamps, Signatures, Shapes, Notes, Read Mode)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 flingBehavior = rememberSilkyFlingBehavior(),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
+                    item {
+                        Surface(
+                            onClick = onToggleAutoStraightHighlight,
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (autoStraightHighlight) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            contentColor = if (autoStraightHighlight) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("editor_autostraight_button")
+                        ) {
+                            Text(
+                                text = if (autoStraightHighlight) "Straight" else "Free",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                } else if (activeTool == AnnotationToolType.TEXT_EDIT) {
+                    item {
+                        Surface(
+                            onClick = onOpenPageLinesPicker,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.testTag("pick_page_lines_button")
+                        ) {
+                            Text(
+                                text = "Pick Line",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                } else if (activeTool == AnnotationToolType.STAMP) {
+                    item {
+                        Surface(
+                            onClick = onOpenStampConfig,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            Text(
+                                text = "Stamps",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                } else if (activeTool == AnnotationToolType.SIGNATURE) {
+                    item {
+                        Surface(
+                            onClick = onOpenSignaturePad,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            Text(
+                                text = "Signatures",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
                 items(tools) { (tool, label, icon) ->
                     val selected = activeTool == tool
                     Surface(
                         onClick = { onSelectTool(tool) },
-                        shape = RoundedCornerShape(13.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                        shadowElevation = if (selected) 3.dp else 0.dp,
-                        modifier = Modifier
-                            .border(
-                                width = if (selected) 0.dp else 0.75.dp,
-                                color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(13.dp)
-                            )
-                            .testTag("editor_tool_${tool.name.lowercase()}")
+                        modifier = Modifier.testTag("editor_tool_${tool.name.lowercase()}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = label,
                                 tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 softWrap = false
                             )
                         }
-                    }
-                }
-            }
-
-            // Row 2: Dedicated Full-Width Color Palette Strip + Contextual Pill (NEVER squished!)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    flingBehavior = rememberSilkyFlingBehavior(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
-                        item {
-                            Surface(
-                                onClick = onToggleAutoStraightHighlight,
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (autoStraightHighlight) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                contentColor = if (autoStraightHighlight) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("editor_autostraight_button")
-                            ) {
-                                Text(
-                                    text = if (autoStraightHighlight) "Straight" else "Free",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    } else if (activeTool == AnnotationToolType.TEXT_EDIT) {
-                        item {
-                            Surface(
-                                onClick = onOpenPageLinesPicker,
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.testTag("pick_page_lines_button")
-                            ) {
-                                Text(
-                                    text = "Pick Line",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    } else if (activeTool == AnnotationToolType.STAMP) {
-                        item {
-                            Surface(
-                                onClick = onOpenStampConfig,
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ) {
-                                Text(
-                                    text = "Stamps",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    } else if (activeTool == AnnotationToolType.SIGNATURE) {
-                        item {
-                            Surface(
-                                onClick = onOpenSignaturePad,
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ) {
-                                Text(
-                                    text = "Signatures",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    items(palette) { color ->
-                        val argb = color.toArgb()
-                        val isSelected = activeColorArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .border(
-                                    width = if (isSelected) 2.2.dp else 0.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    shape = CircleShape
-                                )
-                                .padding(if (isSelected) 3.dp else 1.dp)
-                                .clip(CircleShape)
-                                .background(color)
-                                .border(
-                                    width = 0.8.dp,
-                                    color = Color.Gray.copy(alpha = 0.35f),
-                                    shape = CircleShape
-                                )
-                                .clickable { onSelectColor(argb) }
-                        )
                     }
                 }
             }

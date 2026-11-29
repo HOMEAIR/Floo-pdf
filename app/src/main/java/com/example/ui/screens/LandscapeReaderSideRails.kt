@@ -395,8 +395,10 @@ fun LandscapeAnnotationSideRail(
 
     val tools = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
-        Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
+        Triple(AnnotationToolType.SELECT, "Select", Icons.Default.OpenWith),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountn", Icons.Default.Create),
+        Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
         Triple(AnnotationToolType.HIGHLIGHTER, "Highlt", Icons.Default.Highlight),
         Triple(AnnotationToolType.MARKER, "Mark", Icons.Default.Brush),
         Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices),
@@ -409,8 +411,7 @@ fun LandscapeAnnotationSideRail(
         Triple(AnnotationToolType.RECTANGLE, "Box", Icons.Default.CropSquare),
         Triple(AnnotationToolType.CIRCLE, "Oval", Icons.Default.PanoramaFishEye),
         Triple(AnnotationToolType.TEXT, "T-Box", Icons.Default.TextFields),
-        Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2),
-        Triple(AnnotationToolType.SELECT, "Move", Icons.Default.OpenWith)
+        Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2)
     )
 
     // 2-Stage Landscape Gesture:

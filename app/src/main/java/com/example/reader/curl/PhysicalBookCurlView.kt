@@ -61,6 +61,8 @@ fun PhysicalBookCurlView(
     nextBitmap: Bitmap?,
     prevBitmap: Bitmap?,
     rightSpreadBitmap: Bitmap? = null,
+    nextRightSpreadBitmap: Bitmap? = null,
+    prevRightSpreadBitmap: Bitmap? = null,
     isDoublePageSpread: Boolean = false,
     currentPageIndex: Int = 0,
     totalPages: Int = 1,
@@ -79,6 +81,8 @@ fun PhysicalBookCurlView(
     val latestNextBitmap by rememberUpdatedState(nextBitmap)
     val latestPrevBitmap by rememberUpdatedState(prevBitmap)
     val latestRightSpreadBitmap by rememberUpdatedState(rightSpreadBitmap)
+    val latestNextRightSpreadBitmap by rememberUpdatedState(nextRightSpreadBitmap)
+    val latestPrevRightSpreadBitmap by rememberUpdatedState(prevRightSpreadBitmap)
     val latestCurrentPageIndex by rememberUpdatedState(currentPageIndex)
     val latestCanTurnNext by rememberUpdatedState(canTurnNext)
     val latestCanTurnPrev by rememberUpdatedState(canTurnPrev)
@@ -99,6 +103,7 @@ fun PhysicalBookCurlView(
     var curlTopBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var curlUnderBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var curlRightBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var curlUnderRightBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     // Zero-blink & zero-ghost landing latch: holds the exact landed page and rejects stale previous-page bitmaps
     var pendingLandingBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -145,14 +150,18 @@ fun PhysicalBookCurlView(
         val step = if (latestIsDoubleSpread) 2 else 1
         val oldBmp = curlTopBitmap ?: latestCurrentBitmap
         val landedBmp = (curlUnderBitmap ?: latestNextBitmap)?.takeIf { !it.isRecycled }
+        val landedRightBmp = if (latestIsDoubleSpread) {
+            (curlUnderRightBitmap ?: latestNextRightSpreadBitmap)?.takeIf { !it.isRecycled }
+        } else null
         pendingOldBitmap = oldBmp
         pendingLandingBitmap = landedBmp
-        pendingLandingRightBitmap = null
+        pendingLandingRightBitmap = landedRightBmp
         pendingTargetPageIndex = (latestCurrentPageIndex + step).coerceAtMost((totalPages - 1).coerceAtLeast(0))
         isCurling = false
         curlTopBitmap = null
         curlUnderBitmap = null
         curlRightBitmap = null
+        curlUnderRightBitmap = null
         latestOnTurnNext(isFast)
     }
 
@@ -160,14 +169,18 @@ fun PhysicalBookCurlView(
         val step = if (latestIsDoubleSpread) 2 else 1
         val oldBmp = curlUnderBitmap ?: latestCurrentBitmap
         val landedBmp = (curlTopBitmap ?: latestPrevBitmap)?.takeIf { !it.isRecycled }
+        val landedRightBmp = if (latestIsDoubleSpread) {
+            (curlRightBitmap ?: latestPrevRightSpreadBitmap)?.takeIf { !it.isRecycled }
+        } else null
         pendingOldBitmap = oldBmp
         pendingLandingBitmap = landedBmp
-        pendingLandingRightBitmap = if (latestIsDoubleSpread) curlUnderBitmap else null
+        pendingLandingRightBitmap = landedRightBmp
         pendingTargetPageIndex = (latestCurrentPageIndex - step).coerceAtLeast(0)
         isCurling = false
         curlTopBitmap = null
         curlUnderBitmap = null
         curlRightBitmap = null
+        curlUnderRightBitmap = null
         latestOnTurnPrev(isFast)
     }
 
@@ -176,6 +189,7 @@ fun PhysicalBookCurlView(
         curlTopBitmap = null
         curlUnderBitmap = null
         curlRightBitmap = null
+        curlUnderRightBitmap = null
     }
 
     Box(
@@ -282,16 +296,19 @@ fun PhysicalBookCurlView(
                                 anchorCornerY = if (normStartY > 0.5f) 1f else 0f
 
                                 val curBmp = pendingLandingBitmap ?: latestCurrentBitmap
+                                val curRightBmp = pendingLandingRightBitmap ?: latestRightSpreadBitmap
                                 if (forwardDirection) {
                                     curlTopBitmap = curBmp
+                                    curlRightBitmap = curRightBmp
                                     curlUnderBitmap = latestNextBitmap
-                                    curlRightBitmap = latestRightSpreadBitmap
+                                    curlUnderRightBitmap = latestNextRightSpreadBitmap
                                     val initX = ((change.position.x - bookLeftPx) / bw).coerceIn(0.65f, 0.99f)
                                     smoothCurlX = initX
                                 } else {
                                     curlTopBitmap = latestPrevBitmap
+                                    curlRightBitmap = latestPrevRightSpreadBitmap
                                     curlUnderBitmap = curBmp
-                                    curlRightBitmap = latestRightSpreadBitmap
+                                    curlUnderRightBitmap = curRightBmp
                                     val curNorm = ((change.position.x - bookLeftPx) / bw).coerceIn(0f, 1f)
                                     val initX = (curNorm * 2f - 1f).coerceIn(-0.98f, -0.55f)
                                     smoothCurlX = initX
@@ -377,8 +394,9 @@ fun PhysicalBookCurlView(
                                         isTurningForward = true
                                         anchorCornerY = if (normStartY > 0.5f) 1f else 0f
                                         curlTopBitmap = pendingLandingBitmap ?: latestCurrentBitmap
+                                        curlRightBitmap = pendingLandingRightBitmap ?: latestRightSpreadBitmap
                                         curlUnderBitmap = latestNextBitmap
-                                        curlRightBitmap = latestRightSpreadBitmap
+                                        curlUnderRightBitmap = latestNextRightSpreadBitmap
                                         curlXAnim.snapTo(0.95f)
                                         curlYAnim.snapTo(if (anchorCornerY > 0.5f) 0.90f else 0.10f)
                                         isCurling = true
@@ -406,8 +424,9 @@ fun PhysicalBookCurlView(
                                         isTurningForward = false
                                         anchorCornerY = if (normStartY > 0.5f) 1f else 0f
                                         curlTopBitmap = latestPrevBitmap
+                                        curlRightBitmap = latestPrevRightSpreadBitmap
                                         curlUnderBitmap = pendingLandingBitmap ?: latestCurrentBitmap
-                                        curlRightBitmap = latestRightSpreadBitmap
+                                        curlUnderRightBitmap = pendingLandingRightBitmap ?: latestRightSpreadBitmap
                                         curlXAnim.snapTo(-0.96f)
                                         curlYAnim.snapTo(if (anchorCornerY > 0.5f) 0.72f else 0.28f)
                                         isCurling = true
@@ -605,15 +624,24 @@ fun PhysicalBookCurlView(
                 )
                 drawSpineAndGutterShadows(canvas, bookW, bookH, isDoublePageSpread)
             } else {
-                val topPageBmp = curlTopBitmap ?: if (isTurningForward) currentBitmap else prevBitmap
-                val underPageBmp = curlUnderBitmap ?: if (isTurningForward) nextBitmap else currentBitmap
-                val spreadRightBmp = curlRightBitmap ?: rightSpreadBitmap
+                // Live fallback ensures that even if an adjacent page bitmap finishes loading
+                // a few milliseconds after the curl gesture begins, it immediately renders underneath!
+                val topPageBmp = (curlTopBitmap ?: if (isTurningForward) restingLeftBmp else prevBitmap)
+                    ?.takeIf { !it.isRecycled }
+                val spreadRightBmp = (curlRightBitmap ?: if (isTurningForward) restingRightBmp else prevRightSpreadBitmap)
+                    ?.takeIf { !it.isRecycled }
+                val underPageBmp = (curlUnderBitmap ?: if (isTurningForward) nextBitmap else restingLeftBmp)
+                    ?.takeIf { !it.isRecycled }
+                val underSpreadRightBmp = (curlUnderRightBitmap ?: if (isTurningForward) nextRightSpreadBitmap else restingRightBmp)
+                    ?.takeIf { !it.isRecycled }
 
                 render3DPageCurlGeometry(
                     canvas = canvas,
                     topBmp = topPageBmp,
                     underBmp = underPageBmp,
                     rightSpreadBmp = spreadRightBmp,
+                    underRightSpreadBmp = underSpreadRightBmp,
+                    isTurningForward = isTurningForward,
                     w = bookW,
                     h = bookH,
                     normCurlX = curlXAnim.value,
@@ -767,6 +795,8 @@ private fun render3DPageCurlGeometry(
     topBmp: Bitmap?,
     underBmp: Bitmap?,
     rightSpreadBmp: Bitmap?,
+    underRightSpreadBmp: Bitmap?,
+    isTurningForward: Boolean,
     w: Float,
     h: Float,
     normCurlX: Float,
@@ -775,21 +805,30 @@ private fun render3DPageCurlGeometry(
     isDoubleSpread: Boolean,
     bitmapPaint: Paint
 ) {
-    // 1. Underlying revealed page
+    // 1. Underlying revealed page/spread (visible to the right of the fold crease in curledOriginPath):
+    //    - When turning FORWARD: reveals the NEXT preloaded page/spread immediately as the corner lifts!
+    //    - When turning BACKWARD: holds the CURRENT page/spread while the previous page unrolls from the left!
     val paperBgPaint = Paint().apply {
         color = android.graphics.Color.parseColor("#FDFBF7")
         style = Paint.Style.FILL
     }
     canvas.drawRect(0f, 0f, w, h, paperBgPaint)
-    underBmp?.let { bmp ->
-        if (!bmp.isRecycled) {
-            if (isDoubleSpread) {
-                val halfW = w * 0.5f
-                topBmp?.let { lb ->
-                    if (!lb.isRecycled) canvas.drawBitmap(lb, null, RectF(0f, 0f, halfW, h), bitmapPaint)
-                }
-                canvas.drawBitmap(bmp, null, RectF(halfW, 0f, w, h), bitmapPaint)
-            } else {
+    if (isDoubleSpread) {
+        val halfW = w * 0.5f
+        val revealedLeftBmp = underBmp?.takeIf { !it.isRecycled }
+        // In 2-page spread forward turn, if the next spread only has 1 remaining page (underRightSpreadBmp == null),
+        // also display underBmp on the right half while the right page is being peeled back so the next page is always visible!
+        val revealedRightBmp = (underRightSpreadBmp ?: if (isTurningForward) underBmp else null)
+            ?.takeIf { !it.isRecycled }
+        if (revealedLeftBmp != null) {
+            canvas.drawBitmap(revealedLeftBmp, null, RectF(0f, 0f, halfW, h), bitmapPaint)
+        }
+        if (revealedRightBmp != null) {
+            canvas.drawBitmap(revealedRightBmp, null, RectF(halfW, 0f, w, h), bitmapPaint)
+        }
+    } else {
+        underBmp?.let { bmp ->
+            if (!bmp.isRecycled) {
                 canvas.drawBitmap(bmp, null, RectF(0f, 0f, w, h), bitmapPaint)
             }
         }

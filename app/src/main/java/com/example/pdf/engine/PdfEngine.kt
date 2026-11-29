@@ -946,6 +946,441 @@ class PdfEngine(private val context: Context) {
         return Typeface.create(base, style)
     }
 
+    // Lazily generated 96x96 seamless procedural Graphite Paper-Tooth Grain Shaders (Redmi Notes style!)
+    private val pencilCoreGrainShader: android.graphics.BitmapShader by lazy {
+        val size = 96
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(size * size)
+        val rng = java.util.Random(42071L)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                // Organic paper tooth clusters: ~76% rich graphite lead particles with micro paper pores
+                val wave = ((kotlin.math.sin(x * 0.65) + kotlin.math.cos(y * 0.72)) * 22.0).toInt()
+                val noise = rng.nextInt(100)
+                val alpha = when {
+                    noise < 16 -> rng.nextInt(35) // Paper pore valley (transparent grain tooth)
+                    noise < 38 -> (125 + rng.nextInt(70) + wave).coerceIn(75, 220)
+                    else -> (205 + rng.nextInt(50) + wave).coerceIn(165, 255)
+                }
+                pixels[y * size + x] = Color.argb(alpha, 255, 255, 255)
+            }
+        }
+        bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+        android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+    }
+
+    private val pencilEdgeGrainShader: android.graphics.BitmapShader by lazy {
+        val size = 96
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(size * size)
+        val rng = java.util.Random(91823L)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                // Outer fibrous paper-tooth stipple (~46% textured specks, ~54% clear pores for realistic rough edge)
+                val n = rng.nextInt(100)
+                val alpha = when {
+                    n < 52 -> 0
+                    n < 76 -> 85 + rng.nextInt(95)
+                    else -> 175 + rng.nextInt(80)
+                }
+                pixels[y * size + x] = Color.argb(alpha, 255, 255, 255)
+            }
+        }
+        bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+        android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+    }
+
+    private val pencilOuterDiscreteEffect by lazy {
+        android.graphics.DiscretePathEffect(2.3f, 0.82f)
+    }
+
+    private val pencilCoreDiscreteEffect by lazy {
+        android.graphics.DiscretePathEffect(1.6f, 0.34f)
+    }
+
+    /**
+     * Hardware-accelerated zero-allocation direct live stroke renderer:
+     * Renders the active in-progress stroke directly from in-memory [points] without String encoding/decoding!
+     */
+    fun drawLiveStrokeDirectOnCanvas(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        tool: AnnotationToolType,
+        colorArgb: Int,
+        strokeWidth: Float,
+        opacity: Float,
+        points: List<NormalizedPoint>,
+        predictedTip: NormalizedPoint? = null
+    ) {
+        if (points.isEmpty()) return
+        val effectivePoints = if (predictedTip != null && points.size >= 2) {
+            val copy = ArrayList<NormalizedPoint>(points.size + 1)
+            copy.addAll(points)
+            copy.add(predictedTip)
+            copy
+        } else {
+            points
+        }
+        val baseAlpha = (opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
+        val scaledStroke = (strokeWidth * (width / 600f)).coerceAtLeast(1.5f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colorArgb
+            alpha = baseAlpha
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            this.strokeWidth = scaledStroke
+        }
+        drawFreehandOrShapeToolPoints(
+            canvas = canvas,
+            width = width,
+            height = height,
+            tool = tool,
+            colorArgb = colorArgb,
+            baseAlpha = baseAlpha,
+            opacity = opacity,
+            scaledStroke = scaledStroke,
+            points = effectivePoints,
+            paint = paint
+        )
+    }
+
+    private fun drawRealisticGraphitePencilStroke(
+        canvas: Canvas,
+        fullPath: Path,
+        colorArgb: Int,
+        baseAlpha: Int,
+        scaledStroke: Float
+    ) {
+        val r = Color.red(colorArgb)
+        val g = Color.green(colorArgb)
+        val b = Color.blue(colorArgb)
+
+        // Pass 1: Outer fibrous paper-tooth grain rim (single continuous path -> ZERO internal cap dots!)
+        val edgeAlpha = (baseAlpha * 0.72f).toInt().coerceIn(2, 215)
+        val edgeTint = Color.argb(edgeAlpha, r, g, b)
+        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (scaledStroke * 1.18f).coerceAtLeast(1.8f)
+            shader = pencilEdgeGrainShader
+            colorFilter = android.graphics.PorterDuffColorFilter(edgeTint, android.graphics.PorterDuff.Mode.SRC_IN)
+            pathEffect = pencilOuterDiscreteEffect
+        }
+        canvas.drawPath(fullPath, edgePaint)
+
+        // Pass 2: Dense micro-porous graphite lead core (single continuous path -> ZERO internal cap dots!)
+        val coreAlpha = (baseAlpha * 0.94f).toInt().coerceIn(2, 250)
+        val coreTint = Color.argb(coreAlpha, r, g, b)
+        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (scaledStroke * 0.88f).coerceAtLeast(1.3f)
+            shader = pencilCoreGrainShader
+            colorFilter = android.graphics.PorterDuffColorFilter(coreTint, android.graphics.PorterDuff.Mode.SRC_IN)
+            pathEffect = pencilCoreDiscreteEffect
+        }
+        canvas.drawPath(fullPath, corePaint)
+    }
+
+    /**
+     * Google Keep / Google Notes Dynamic Tapered "Cikon-Mota" Pen & Calligraphy Fountain Pen Renderer:
+     * Builds a SINGLE closed variable-width ribbon outline Path and fills it in ONE GPU call (Paint.Style.FILL).
+     * Produces dramatic thick-to-thin ("cikon-mota") curves and flick tails with ZERO dot-dot overlap artifacts!
+     */
+    private fun drawVariableWidthInkRibbon(
+        canvas: Canvas,
+        points: List<NormalizedPoint>,
+        width: Float,
+        height: Float,
+        baseStrokePx: Float,
+        colorArgb: Int,
+        baseAlpha: Int,
+        isFountainPen: Boolean
+    ) {
+        if (points.size < 2) return
+        val n = points.size
+        val baseRadius = (baseStrokePx * 0.52f).coerceAtLeast(0.8f)
+
+        // Build smoothed screen-space spine points + local pressure
+        val sx = FloatArray(n)
+        val sy = FloatArray(n)
+        val sp = FloatArray(n)
+        for (i in 0 until n) {
+            sx[i] = points[i].x * width
+            sy[i] = points[i].y * height
+            sp[i] = points[i].pressure.coerceIn(0.24f, 1.48f)
+        }
+
+        val leftX = FloatArray(n)
+        val leftY = FloatArray(n)
+        val rightX = FloatArray(n)
+        val rightY = FloatArray(n)
+
+        // 38° calligraphic fountain nib angle
+        val nibCos = 0.788f
+        val nibSin = 0.615f
+
+        for (i in 0 until n) {
+            val prevIdx = (i - 1).coerceAtLeast(0)
+            val nextIdx = (i + 1).coerceAtMost(n - 1)
+            var dx = sx[nextIdx] - sx[prevIdx]
+            var dy = sy[nextIdx] - sy[prevIdx]
+            val len = kotlin.math.hypot(dx, dy)
+            if (len > 1e-3f) {
+                dx /= len
+                dy /= len
+            } else {
+                dx = 1f
+                dy = 0f
+            }
+            val nx = -dy
+            val ny = dx
+
+            // Smooth start & end taper envelope (sharp Google Keep flick tail!)
+            val taperEnv = when {
+                n >= 6 && i == 0 -> 0.28f
+                n >= 6 && i == 1 -> 0.56f
+                n >= 6 && i == 2 -> 0.82f
+                n >= 5 && i == n - 1 -> 0.20f
+                n >= 5 && i == n - 2 -> 0.46f
+                n >= 6 && i == n - 3 -> 0.74f
+                else -> 1.0f
+            }
+
+            // Direction / nib modulation for "cikon-mota" expressive line variation
+            val angleFactor = if (isFountainPen) {
+                // Dramatic Fountain Pen calligraphy: bold downstrokes, hairline cross-strokes
+                val cross = abs(dx * nibSin - dy * nibCos)
+                (0.26f + 1.08f * cross).coerceIn(0.26f, 1.34f)
+            } else {
+                // Google Keep dynamic Pen: subtle natural curve inflection + velocity pressure
+                val cross = abs(dx * nibSin - dy * nibCos)
+                (0.58f + 0.54f * cross).coerceIn(0.52f, 1.14f)
+            }
+
+            val pressureFactor = if (isFountainPen) {
+                sp[i].coerceIn(0.32f, 1.38f)
+            } else {
+                sp[i].coerceIn(0.36f, 1.28f)
+            }
+
+            val r = (baseRadius * pressureFactor * angleFactor * taperEnv).coerceAtLeast(0.45f)
+            leftX[i] = sx[i] + nx * r
+            leftY[i] = sy[i] + ny * r
+            rightX[i] = sx[i] - nx * r
+            rightY[i] = sy[i] - ny * r
+        }
+
+        val ribbon = Path().apply {
+            fillType = Path.FillType.WINDING
+            moveTo(leftX[0], leftY[0])
+            for (i in 1 until n) {
+                val midX = (leftX[i - 1] + leftX[i]) * 0.5f
+                val midY = (leftY[i - 1] + leftY[i]) * 0.5f
+                quadTo(leftX[i - 1], leftY[i - 1], midX, midY)
+            }
+            lineTo(leftX[n - 1], leftY[n - 1])
+            // Rounded end tip cap
+            val tipDx = leftY[n - 1] - rightY[n - 1]
+            val tipDy = rightX[n - 1] - leftX[n - 1]
+            quadTo(
+                sx[n - 1] + tipDx * 0.35f,
+                sy[n - 1] + tipDy * 0.35f,
+                rightX[n - 1],
+                rightY[n - 1]
+            )
+            for (i in n - 2 downTo 0) {
+                val midX = (rightX[i + 1] + rightX[i]) * 0.5f
+                val midY = (rightY[i + 1] + rightY[i]) * 0.5f
+                quadTo(rightX[i + 1], rightY[i + 1], midX, midY)
+            }
+            lineTo(rightX[0], rightY[0])
+            // Rounded start tip cap
+            val startDx = rightY[0] - leftY[0]
+            val startDy = leftX[0] - rightX[0]
+            quadTo(
+                sx[0] + startDx * 0.35f,
+                sy[0] + startDy * 0.35f,
+                leftX[0],
+                leftY[0]
+            )
+            close()
+        }
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = colorArgb
+            alpha = baseAlpha
+        }
+        canvas.drawPath(ribbon, fillPaint)
+    }
+
+    private fun drawFreehandOrShapeToolPoints(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        tool: AnnotationToolType,
+        colorArgb: Int,
+        baseAlpha: Int,
+        opacity: Float,
+        scaledStroke: Float,
+        points: List<NormalizedPoint>,
+        paint: Paint
+    ) {
+        when (tool) {
+            AnnotationToolType.PENCIL,
+            AnnotationToolType.PEN,
+            AnnotationToolType.FOUNTAIN_PEN,
+            AnnotationToolType.HIGHLIGHTER,
+            AnnotationToolType.MARKER -> {
+                if (points.size == 1) {
+                    val p = points.first()
+                    if (tool == AnnotationToolType.PENCIL) {
+                        val dotPath = Path().apply {
+                            moveTo(p.x * width, p.y * height)
+                            lineTo(p.x * width + 0.5f, p.y * height + 0.5f)
+                        }
+                        drawRealisticGraphitePencilStroke(canvas, dotPath, colorArgb, baseAlpha, scaledStroke)
+                    } else {
+                        paint.style = Paint.Style.FILL
+                        paint.alpha = when (tool) {
+                            AnnotationToolType.HIGHLIGHTER -> (opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
+                            else -> baseAlpha
+                        }
+                        canvas.drawCircle(p.x * width, p.y * height, scaledStroke / 2f, paint)
+                        paint.style = Paint.Style.STROKE
+                    }
+                } else {
+                    when (tool) {
+                        AnnotationToolType.PENCIL -> {
+                            val fullPath = buildContinuousSmoothPath(points, width, height)
+                            drawRealisticGraphitePencilStroke(
+                                canvas = canvas,
+                                fullPath = fullPath,
+                                colorArgb = colorArgb,
+                                baseAlpha = baseAlpha,
+                                scaledStroke = scaledStroke
+                            )
+                        }
+                        AnnotationToolType.PEN -> {
+                            drawVariableWidthInkRibbon(
+                                canvas = canvas,
+                                points = points,
+                                width = width,
+                                height = height,
+                                baseStrokePx = scaledStroke,
+                                colorArgb = colorArgb,
+                                baseAlpha = baseAlpha,
+                                isFountainPen = false
+                            )
+                        }
+                        AnnotationToolType.FOUNTAIN_PEN -> {
+                            drawVariableWidthInkRibbon(
+                                canvas = canvas,
+                                points = points,
+                                width = width,
+                                height = height,
+                                baseStrokePx = scaledStroke * 1.15f,
+                                colorArgb = colorArgb,
+                                baseAlpha = baseAlpha,
+                                isFountainPen = true
+                            )
+                        }
+                        AnnotationToolType.HIGHLIGHTER -> {
+                            val fullPath = buildContinuousSmoothPath(points, width, height)
+                            paint.style = Paint.Style.STROKE
+                            paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeJoin = Paint.Join.ROUND
+                            paint.alpha = (opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
+                            paint.strokeWidth = scaledStroke
+                            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
+                            canvas.drawPath(fullPath, paint)
+                            paint.xfermode = null
+                        }
+                        else -> {
+                            val fullPath = buildContinuousSmoothPath(points, width, height)
+                            paint.style = Paint.Style.STROKE
+                            paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeJoin = Paint.Join.ROUND
+                            paint.alpha = (baseAlpha * 0.92f).toInt().coerceIn(2, 248)
+                            paint.strokeWidth = scaledStroke
+                            canvas.drawPath(fullPath, paint)
+                        }
+                    }
+                }
+            }
+            AnnotationToolType.LINE, AnnotationToolType.UNDERLINE -> {
+                val start = points.first()
+                val end = points.last()
+                canvas.drawLine(start.x * width, start.y * height, end.x * width, end.y * height, paint)
+            }
+            AnnotationToolType.ARROW -> {
+                val start = points.first()
+                val end = points.last()
+                val sx = start.x * width
+                val sy = start.y * height
+                val ex = end.x * width
+                val ey = end.y * height
+                canvas.drawLine(sx, sy, ex, ey, paint)
+                val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+                val headLen = scaledStroke * 4.2f
+                val a1 = angle - Math.toRadians(28.0)
+                val a2 = angle + Math.toRadians(28.0)
+                canvas.drawLine(ex, ey, (ex - headLen * cos(a1)).toFloat(), (ey - headLen * sin(a1)).toFloat(), paint)
+                canvas.drawLine(ex, ey, (ex - headLen * cos(a2)).toFloat(), (ey - headLen * sin(a2)).toFloat(), paint)
+            }
+            AnnotationToolType.RECTANGLE -> {
+                val start = points.first()
+                val end = points.last()
+                canvas.drawRect(
+                    min(start.x, end.x) * width,
+                    min(start.y, end.y) * height,
+                    max(start.x, end.x) * width,
+                    max(start.y, end.y) * height,
+                    paint
+                )
+            }
+            AnnotationToolType.CIRCLE -> {
+                val start = points.first()
+                val end = points.last()
+                val rect = RectF(
+                    min(start.x, end.x) * width,
+                    min(start.y, end.y) * height,
+                    max(start.x, end.x) * width,
+                    max(start.y, end.y) * height
+                )
+                canvas.drawOval(rect, paint)
+            }
+            else -> {}
+        }
+    }
+
+    private fun buildContinuousSmoothPath(
+        points: List<NormalizedPoint>,
+        width: Float,
+        height: Float
+    ): Path {
+        val fullPath = Path()
+        fullPath.moveTo(points[0].x * width, points[0].y * height)
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val curr = points[i]
+            fullPath.quadTo(
+                prev.x * width,
+                prev.y * height,
+                (prev.x + curr.x) * 0.5f * width,
+                (prev.y + curr.y) * 0.5f * height
+            )
+        }
+        val lastPt = points.last()
+        fullPath.lineTo(lastPt.x * width, lastPt.y * height)
+        return fullPath
+    }
+
     fun drawAnnotationsOnAndroidCanvas(
         canvas: Canvas,
         width: Float,
@@ -979,69 +1414,23 @@ class PdfEngine(private val context: Context) {
             when (tool) {
                 AnnotationToolType.PENCIL,
                 AnnotationToolType.PEN,
+                AnnotationToolType.FOUNTAIN_PEN,
                 AnnotationToolType.HIGHLIGHTER,
-                AnnotationToolType.MARKER -> {
-                    if (points.size == 1) {
-                        val p = points.first()
-                        paint.style = Paint.Style.FILL
-                        paint.alpha = when (tool) {
-                            AnnotationToolType.HIGHLIGHTER -> (ann.opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
-                            AnnotationToolType.PENCIL -> (baseAlpha * 0.85f).toInt().coerceIn(2, 235)
-                            else -> baseAlpha
-                        }
-                        canvas.drawCircle(p.x * width, p.y * height, scaledStroke / 2f, paint)
-                        paint.style = Paint.Style.STROKE
-                    } else {
-                        // Single continuous quadratic Bezier Path — ZERO sub-path splits, ZERO internal round-cap dots!
-                        paint.style = Paint.Style.STROKE
-                        paint.strokeCap = Paint.Cap.ROUND
-                        paint.strokeJoin = Paint.Join.ROUND
-
-                        val fullPath = Path()
-                        fullPath.moveTo(points[0].x * width, points[0].y * height)
-                        for (i in 1 until points.size) {
-                            val prev = points[i - 1]
-                            val curr = points[i]
-                            fullPath.quadTo(
-                                prev.x * width,
-                                prev.y * height,
-                                (prev.x + curr.x) * 0.5f * width,
-                                (prev.y + curr.y) * 0.5f * height
-                            )
-                        }
-                        val lastPt = points.last()
-                        fullPath.lineTo(lastPt.x * width, lastPt.y * height)
-
-                        when (tool) {
-                            AnnotationToolType.PENCIL -> {
-                                paint.alpha = (baseAlpha * 0.86f).toInt().coerceIn(2, 240)
-                                paint.strokeWidth = scaledStroke
-                                canvas.drawPath(fullPath, paint)
-                            }
-                            AnnotationToolType.PEN -> {
-                                paint.alpha = baseAlpha
-                                paint.strokeWidth = scaledStroke
-                                canvas.drawPath(fullPath, paint)
-                            }
-                            AnnotationToolType.HIGHLIGHTER -> {
-                                paint.alpha = (ann.opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
-                                paint.strokeWidth = scaledStroke
-                                paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
-                                canvas.drawPath(fullPath, paint)
-                                paint.xfermode = null
-                            }
-                            else -> {
-                                paint.alpha = (baseAlpha * 0.92f).toInt().coerceIn(2, 248)
-                                paint.strokeWidth = scaledStroke
-                                canvas.drawPath(fullPath, paint)
-                            }
-                        }
-                    }
-                }
-                AnnotationToolType.LINE, AnnotationToolType.UNDERLINE -> {
-                    val start = points.first()
-                    val end = points.last()
-                    canvas.drawLine(start.x * width, start.y * height, end.x * width, end.y * height, paint)
+                AnnotationToolType.MARKER,
+                AnnotationToolType.LINE,
+                AnnotationToolType.UNDERLINE -> {
+                    drawFreehandOrShapeToolPoints(
+                        canvas = canvas,
+                        width = width,
+                        height = height,
+                        tool = tool,
+                        colorArgb = ann.colorArgb,
+                        baseAlpha = baseAlpha,
+                        opacity = ann.opacity,
+                        scaledStroke = scaledStroke,
+                        points = points,
+                        paint = paint
+                    )
                 }
                 AnnotationToolType.ARROW -> {
                     val start = points.first()

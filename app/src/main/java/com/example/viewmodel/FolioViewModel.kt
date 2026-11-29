@@ -1217,6 +1217,17 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateAnnotationsBatch(updatedList: List<AnnotationEntity>) {
+        if (updatedList.isEmpty()) return
+        viewModelScope.launch {
+            ensureSessionSnapshotCaptured(updatedList.first().documentId)
+            for (ann in updatedList) {
+                dao.updateAnnotation(ann)
+            }
+            _hasUnsavedSessionEdits.value = true
+        }
+    }
+
     fun scaleSelectedAnnotation(deltaScale: Float) {
         val selId = _selectedAnnotationId.value ?: return
         val existing = activeAnnotations.value.firstOrNull { it.id == selId } ?: return

@@ -186,11 +186,13 @@ fun FullScreenFloatingEditDock(
 
     val quickTools: List<Triple<AnnotationToolType, String, ImageVector>> = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
-        Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountain", Icons.Default.Create),
+        Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
         Triple(AnnotationToolType.HIGHLIGHTER, "Highlight", Icons.Default.Highlight),
         Triple(AnnotationToolType.MARKER, "Marker", Icons.Default.Brush),
-        Triple(AnnotationToolType.ERASER, "Eraser", Icons.Default.CleaningServices)
+        Triple(AnnotationToolType.ERASER, "Eraser", Icons.Default.CleaningServices),
+        Triple(AnnotationToolType.SELECT, "Select", Icons.Default.Category)
     )
 
     val activeIcon = quickTools.firstOrNull { it.first == activeTool }?.third ?: Icons.Default.Edit
@@ -1476,3 +1478,534 @@ fun NotepadProToolsSheet(
         }
     }
 }
+
+/**
+ * 13 Base Hues for the Redmi Notes Segmented Rainbow Spectrum Bar (Screenshot 1),
+ * each generating 7 rich shades from deep dark ink (left) to soft pastel tint (right).
+ */
+val REDMI_SPECTRUM_BASE_HUES: List<Color> = listOf(
+    Color(0xFFF44336), // 0: Crimson Red
+    Color(0xFFFF7043), // 1: Coral Orange
+    Color(0xFFFFA726), // 2: Warm Amber
+    Color(0xFFFFCA28), // 3: Golden Yellow
+    Color(0xFFFFEE58), // 4: Lemon Yellow
+    Color(0xFF9CCC65), // 5: Fresh Lime
+    Color(0xFF66BB6A), // 6: Emerald Green
+    Color(0xFF26C6DA), // 7: Turquoise / Teal Cyan (highlighted in Screenshot 1!)
+    Color(0xFF42A5F5), // 8: Sky Blue
+    Color(0xFF5C6BC0), // 9: Indigo Cobalt
+    Color(0xFF8E24AA), // 10: Royal Purple
+    Color(0xFFEC407A), // 11: Rose Magenta
+    Color(0xFF2B2D30)  // 12: Graphite Charcoal / Black
+)
+
+fun generateSevenShadesForHue(baseColor: Color, isNeutralIndex: Boolean): List<Color> {
+    if (isNeutralIndex) {
+        // 7 authentic Graphite & Charcoal shades from Pitch Ink to Soft Silver Ash
+        return listOf(
+            Color(0xFF111315),
+            Color(0xFF232629),
+            Color(0xFF3A3E44),
+            Color(0xFF525760),
+            Color(0xFF737982),
+            Color(0xFFA2A8B0),
+            Color(0xFFD5D9DF)
+        )
+    }
+    fun mix(a: Color, b: Color, t: Float): Color {
+        val k = t.coerceIn(0f, 1f)
+        return Color(
+            red = a.red * (1f - k) + b.red * k,
+            green = a.green * (1f - k) + b.green * k,
+            blue = a.blue * (1f - k) + b.blue * k,
+            alpha = 1f
+        )
+    }
+    val deepBlack = Color(0xFF071418)
+    val pureWhite = Color(0xFFF6FEFF)
+    return listOf(
+        mix(baseColor, deepBlack, 0.76f), // Shade 0: Ultra Deep
+        mix(baseColor, deepBlack, 0.50f), // Shade 1: Dark Rich
+        mix(baseColor, deepBlack, 0.22f), // Shade 2: Medium Deep
+        baseColor,                        // Shade 3: Pure Hue (Center default)
+        mix(baseColor, pureWhite, 0.32f), // Shade 4: Light Vibrant
+        mix(baseColor, pureWhite, 0.58f), // Shade 5: Soft Tint
+        mix(baseColor, pureWhite, 0.80f)  // Shade 6: Pastel Whisper
+    )
+}
+
+/**
+ * Redmi Notes + Google Keep Switchable Pen/Instrument Tray <-> 2-Tier 7-Shade & 13-Hue Color Spectrum Picker:
+ * - Tapping the left circular color button switches between the realistic vertical drawing instruments
+ *   (Select Box, Graphite Pencil, Fountain Pen, Dynamic Pen, Brush Marker, Chisel Highlighter, Physical Eraser, Shapes)
+ *   and the 2-Tier Color & 7-Shade Spectrum Picker (Screenshot 1 & Screenshot 2).
+ */
+@Composable
+fun RedmiGoogleSwitchableStudioBar(
+    activeTool: AnnotationToolType,
+    activeColorArgb: Int,
+    isColorPickerMode: Boolean,
+    onToggleColorPickerMode: () -> Unit,
+    onSelectTool: (AnnotationToolType) -> Unit,
+    onSelectColor: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Determine which of the 13 base hues best matches activeColorArgb
+    var selectedHueIndex by remember {
+        mutableStateOf(12) // Default Graphite/Charcoal
+    }
+    val activeColor = Color(activeColorArgb)
+    val shades = remember(selectedHueIndex) {
+        generateSevenShadesForHue(
+            baseColor = REDMI_SPECTRUM_BASE_HUES[selectedHueIndex],
+            isNeutralIndex = selectedHueIndex == 12
+        )
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (isColorPickerMode) {
+            // =========================================================================
+            // VIEW MODE 2: REDMI NOTES 2-TIER 7-SHADE PILL + 13-HUE SPECTRUM BAR (Screenshot 1)
+            // =========================================================================
+            // Tier 1: Floating White/Surface Rounded Pill Card with 7 Circular Shade Swatches
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    .testTag("redmi_seven_shades_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shades.forEachIndexed { idx, shadeColor ->
+                        val shadeArgb = shadeColor.toArgb()
+                        val isShadeSelected = activeColorArgb == shadeArgb
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isShadeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                    else Color.Transparent
+                                )
+                                .clickable { onSelectColor(shadeArgb) }
+                                .testTag("redmi_shade_swatch_$idx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isShadeSelected) 28.dp else 26.dp)
+                                    .clip(CircleShape)
+                                    .background(shadeColor)
+                                    .border(
+                                        width = if (isShadeSelected) 2.6.dp else 1.dp,
+                                        color = if (isShadeSelected) Color.White else Color.Black.copy(alpha = 0.12f),
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Tier 2: Back-to-Pens Swatch Button + 13-Hue Segmented Rainbow Bar with Elevated Square Frame
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Button to switch back from Color Spectrum to Pen/Instrument Tray
+                Surface(
+                    onClick = onToggleColorPickerMode,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 5.dp,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                        .testTag("switch_to_pens_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Switch to Pens",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Segmented 13-Hue Rainbow Bar with Elevated Rounded-Square Active Frame
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Underlying continuous segmented pill bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, Color.Black.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    ) {
+                        REDMI_SPECTRUM_BASE_HUES.forEachIndexed { hueIdx, hueColor ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(hueColor)
+                                    .clickable {
+                                        selectedHueIndex = hueIdx
+                                        val newShades = generateSevenShadesForHue(
+                                            baseColor = hueColor,
+                                            isNeutralIndex = hueIdx == 12
+                                        )
+                                        onSelectColor(newShades[3].toArgb())
+                                    }
+                                    .testTag("redmi_hue_segment_$hueIdx")
+                            )
+                        }
+                    }
+
+                    // Overlay Row for the Elevated Square Selection Frame over the active hue
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        REDMI_SPECTRUM_BASE_HUES.forEachIndexed { hueIdx, hueColor ->
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (hueIdx == selectedHueIndex) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White,
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.size(width = 32.dp, height = 38.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(4.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(hueColor)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // =========================================================================
+            // VIEW MODE 1: ILLUSTRATED REDMI NOTES + GOOGLE KEEP INSTRUMENT TRAY (Screenshot 2 & 4)
+            // =========================================================================
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Far-Left Circular Active Color Swatch Button (tapping switches to 2-Tier Color & 7-Shade Picker!)
+                Surface(
+                    onClick = onToggleColorPickerMode,
+                    shape = CircleShape,
+                    color = Color.White,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .border(1.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
+                        .testTag("toggle_color_spectrum_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(3.5.dp)
+                            .clip(CircleShape)
+                            .background(activeColor)
+                    )
+                }
+
+                // Scrollable Realistic Vertical Drawing Instruments (Pencil, Fountain Pen, Pen, Brush, Highlighter, Eraser, Select Box, Shapes)
+                val instruments: List<Triple<AnnotationToolType, String, Color>> = listOf(
+                    Triple(AnnotationToolType.SELECT, "Select", Color(0xFF2563EB)),
+                    Triple(AnnotationToolType.PENCIL, "Pencil", Color(0xFF374151)),
+                    Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountain", activeColor),
+                    Triple(AnnotationToolType.PEN, "Pen", activeColor),
+                    Triple(AnnotationToolType.MARKER, "Brush", activeColor),
+                    Triple(AnnotationToolType.HIGHLIGHTER, "Highlight", activeColor),
+                    Triple(AnnotationToolType.ERASER, "Eraser", Color(0xFF94A3B8)),
+                    Triple(AnnotationToolType.RECTANGLE, "Shape", activeColor)
+                )
+
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    flingBehavior = rememberSilkyFlingBehavior()
+                ) {
+                    items(instruments) { (tool, label, nibTint) ->
+                        val isSelected = activeTool == tool ||
+                            (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
+                                AnnotationToolType.RECTANGLE,
+                                AnnotationToolType.CIRCLE,
+                                AnnotationToolType.LINE,
+                                AnnotationToolType.ARROW
+                            ))
+                        RedmiInstrumentNibItem(
+                            tool = tool,
+                            label = label,
+                            nibColor = nibTint,
+                            isSelected = isSelected,
+                            onClick = { onSelectTool(tool) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RedmiInstrumentNibItem(
+    tool: AnnotationToolType,
+    label: String,
+    nibColor: Color,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val liftPadding = if (isSelected) 0.dp else 8.dp
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        shadowElevation = if (isSelected) 6.dp else 1.dp,
+        modifier = Modifier
+            .padding(top = liftPadding)
+            .width(52.dp)
+            .height(if (isSelected) 66.dp else 58.dp)
+            .border(
+                width = if (isSelected) 1.8.dp else 0.8.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+            )
+            .testTag("instrument_nib_${tool.name.lowercase()}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Illustrated vector nib graphic matching Redmi Notes & Google Keep
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier.size(width = 28.dp, height = 34.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val cx = w * 0.5f
+                when (tool) {
+                    AnnotationToolType.PENCIL -> {
+                        // Sharpened Graphite Pencil: dark graphite tip + wood cone + white barrel
+                        val bodyPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx - w * 0.26f, h)
+                            lineTo(cx - w * 0.26f, h * 0.42f)
+                            lineTo(cx, h * 0.05f)
+                            lineTo(cx + w * 0.26f, h * 0.42f)
+                            lineTo(cx + w * 0.26f, h)
+                            close()
+                        }
+                        drawPath(bodyPath, color = Color(0xFFE5E7EB))
+                        val tipPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.05f)
+                            lineTo(cx - w * 0.11f, h * 0.22f)
+                            lineTo(cx + w * 0.11f, h * 0.22f)
+                            close()
+                        }
+                        drawPath(tipPath, color = Color(0xFF1F2937))
+                    }
+                    AnnotationToolType.FOUNTAIN_PEN -> {
+                        // Calligraphic Split-Nib Fountain Pen with vertical ink slot
+                        val nibPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.04f)
+                            lineTo(cx - w * 0.24f, h * 0.44f)
+                            lineTo(cx - w * 0.18f, h * 0.62f)
+                            lineTo(cx + w * 0.18f, h * 0.62f)
+                            lineTo(cx + w * 0.24f, h * 0.44f)
+                            close()
+                        }
+                        drawPath(nibPath, color = Color(0xFFCBD5E1))
+                        // Slit & breather hole
+                        drawLine(
+                            color = nibColor,
+                            start = androidx.compose.ui.geometry.Offset(cx, h * 0.06f),
+                            end = androidx.compose.ui.geometry.Offset(cx, h * 0.38f),
+                            strokeWidth = 2.2f
+                        )
+                        drawCircle(
+                            color = nibColor,
+                            radius = 2.4f,
+                            center = androidx.compose.ui.geometry.Offset(cx, h * 0.40f)
+                        )
+                        // Barrel with colored ink indicator strip
+                        drawRoundRect(
+                            color = Color(0xFFF1F5F9),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.24f, h * 0.62f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.38f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                        )
+                        drawRoundRect(
+                            color = nibColor,
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - 2.2f, h * 0.68f),
+                            size = androidx.compose.ui.geometry.Size(4.4f, h * 0.26f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                        )
+                    }
+                    AnnotationToolType.PEN -> {
+                        // Precision Dynamic Gel/Roller Pen
+                        val tipPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.06f)
+                            lineTo(cx - w * 0.22f, h * 0.50f)
+                            lineTo(cx + w * 0.22f, h * 0.50f)
+                            close()
+                        }
+                        drawPath(tipPath, color = nibColor)
+                        drawRoundRect(
+                            color = Color(0xFFF1F5F9),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.24f, h * 0.50f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.50f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                        drawCircle(
+                            color = nibColor,
+                            radius = 2.8f,
+                            center = androidx.compose.ui.geometry.Offset(cx, h * 0.72f)
+                        )
+                    }
+                    AnnotationToolType.MARKER -> {
+                        // Soft Artist Brush Marker (Screenshot 2 blue tapered brush)
+                        val brushPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.04f)
+                            quadraticTo(cx - w * 0.24f, h * 0.30f, cx - w * 0.18f, h * 0.52f)
+                            lineTo(cx + w * 0.18f, h * 0.52f)
+                            quadraticTo(cx + w * 0.24f, h * 0.30f, cx, h * 0.04f)
+                            close()
+                        }
+                        drawPath(brushPath, color = nibColor)
+                        drawRoundRect(
+                            color = Color(0xFFF1F5F9),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.25f, h * 0.52f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.50f, h * 0.48f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                    }
+                    AnnotationToolType.HIGHLIGHTER -> {
+                        // Angled Chisel Highlighter Tip (Screenshot 2 orange chisel marker)
+                        val chiselPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx - w * 0.22f, h * 0.22f)
+                            lineTo(cx + w * 0.22f, h * 0.08f)
+                            lineTo(cx + w * 0.22f, h * 0.46f)
+                            lineTo(cx - w * 0.22f, h * 0.46f)
+                            close()
+                        }
+                        drawPath(chiselPath, color = nibColor.copy(alpha = 0.85f))
+                        drawRoundRect(
+                            color = Color(0xFFF1F5F9),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.30f, h * 0.46f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.60f, h * 0.54f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                        drawCircle(
+                            color = nibColor,
+                            radius = 2.6f,
+                            center = androidx.compose.ui.geometry.Offset(cx, h * 0.74f)
+                        )
+                    }
+                    AnnotationToolType.ERASER -> {
+                        // Rounded White Physical Block / Glass Globe Eraser
+                        drawRoundRect(
+                            color = Color(0xFFE2E8F0),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.34f, h * 0.12f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.86f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f)
+                        )
+                        drawCircle(
+                            color = Color(0xFF38BDF8).copy(alpha = 0.55f),
+                            radius = w * 0.18f,
+                            center = androidx.compose.ui.geometry.Offset(cx, h * 0.48f)
+                        )
+                    }
+                    AnnotationToolType.SELECT -> {
+                        // Google Keep Dashed Marquee Selection Box with Blue Corner Squares
+                        val left = cx - w * 0.32f
+                        val top = h * 0.18f
+                        val boxW = w * 0.64f
+                        val boxH = h * 0.62f
+                        drawRect(
+                            color = Color(0xFF2563EB),
+                            topLeft = androidx.compose.ui.geometry.Offset(left, top),
+                            size = androidx.compose.ui.geometry.Size(boxW, boxH),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 2.2f,
+                                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5f, 4f), 0f)
+                            )
+                        )
+                        val sq = 4.6f
+                        drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left - sq * 0.5f, top - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
+                        drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left + boxW - sq * 0.5f, top - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
+                        drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left - sq * 0.5f, top + boxH - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
+                        drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left + boxW - sq * 0.5f, top + boxH - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
+                    }
+                    else -> {
+                        // Smart Geometric Shape Triangle
+                        val tri = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.16f)
+                            lineTo(cx - w * 0.32f, h * 0.78f)
+                            lineTo(cx + w * 0.32f, h * 0.78f)
+                            close()
+                        }
+                        drawPath(
+                            path = tri,
+                            color = nibColor,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4f)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+

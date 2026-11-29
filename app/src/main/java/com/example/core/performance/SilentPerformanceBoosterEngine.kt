@@ -200,6 +200,44 @@ object SilentPerformanceBoosterEngine : ComponentCallbacks2 {
     }
 
     /**
+     * Hardware-level GPU & display pipeline acceleration (Xiaomi MIUI Notes / Google Keep style):
+     * - Forces Window FLAG_HARDWARE_ACCELERATED & View LAYER_TYPE_HARDWARE GPU RenderNode pipeline.
+     * - Elevates main drawing thread priority to URGENT_DISPLAY during active ink strokes.
+     * - Requests minimal display post-processing on API 30+ for zero compositor frame delay.
+     */
+    fun enableHardwareLowLatencyDrawing(view: android.view.View?) {
+        runCatching {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        }
+        if (view == null) return
+        runCatching {
+            val act = view.context as? android.app.Activity
+            act?.window?.let { win ->
+                win.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val lp = win.attributes
+                    if (!lp.preferMinimalPostProcessing) {
+                        lp.preferMinimalPostProcessing = true
+                        win.attributes = lp
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                view.isForceDarkAllowed = false
+            }
+        }
+    }
+
+    /**
+     * Pulse hardware display & thread priority on every touch down / move while drawing or erasing.
+     */
+    fun pulseHardwareInkBoost() {
+        runCatching {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        }
+    }
+
+    /**
      * Silent storage & cache cleaner: purges stale temp files in cacheDir (e.g. old share exports,
      * expired unlocked temp PDFs, stale scanner previews) without touching user documents or active caches.
      */

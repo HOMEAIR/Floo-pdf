@@ -81,17 +81,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    companion object {
-        @Volatile
-        private var hasShownProcessSplash = false
-    }
-
     private val viewModel: FolioViewModel by viewModels()
     private lateinit var refreshRateController: AdaptiveRefreshRateController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Immediately dismiss Android 12+ system splash with zero blank lingering screen
+        // Immediately dismiss Android 12+ system splash into our video splash overlay with zero blank screen
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 splashScreen.setOnExitAnimationListener { splashView ->
@@ -110,18 +105,10 @@ class MainActivity : ComponentActivity() {
         val isExternalOpenIntent = intent?.action == Intent.ACTION_VIEW ||
             intent?.action == Intent.ACTION_SEND ||
             intent?.action == Intent.ACTION_SEND_MULTIPLE
-        val isFromRecents = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
 
-        // NEVER replay splash when returning from Recents, switching back from other apps,
-        // restoring a previous session after process death, or opening an external PDF!
-        val shouldPlayBookSplash = !hasShownProcessSplash &&
-            savedInstanceState == null &&
-            !isExternalOpenIntent &&
-            !isFromRecents &&
-            !viewModel.shouldSkipLaunchSplash
-        if (shouldPlayBookSplash) {
-            hasShownProcessSplash = true
-        }
+        // Play the video splash animation on every fresh app launch / re-entry after closing
+        // (skip only on screen rotation configuration change or external PDF open intent)
+        val shouldPlayBookSplash = savedInstanceState == null && !isExternalOpenIntent
 
         setContent {
             val settings by viewModel.userSettings.collectAsStateWithLifecycle()
@@ -245,8 +232,7 @@ fun FolioAppRoot(
     val statusBanner by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyProcessing.collectAsStateWithLifecycle()
 
-    // Zero-flash instant Frame-0 reveal + Double-Tap Back to Close Physics
-    var isAppExiting by remember { mutableStateOf(false) }
+    // Double-Tap Back to Close Physics (without fading root alpha to 0f so OS never snapshots a blank white frame)
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var showDoubleTapExitPill by remember { mutableStateOf(false) }
 
@@ -270,29 +256,14 @@ fun FolioAppRoot(
         val now = System.currentTimeMillis()
         if (now - lastBackPressMs <= 2200L) {
             showDoubleTapExitPill = false
-            isAppExiting = true
             viewModel.soundEngine.triggerHaptic(12L, 65)
-            scope.launch {
-                delay(160L)
-                onSmoothExitApp()
-            }
+            onSmoothExitApp()
         } else {
             lastBackPressMs = now
             showDoubleTapExitPill = true
             viewModel.soundEngine.triggerHaptic(8L, 45)
         }
     }
-
-    val rootScale by animateFloatAsState(
-        targetValue = if (isAppExiting) 0.94f else 1.0f,
-        animationSpec = tween(durationMillis = 150, easing = FolioMotion.FluidEaseOut),
-        label = "app_open_close_scale"
-    )
-    val rootAlpha by animateFloatAsState(
-        targetValue = if (isAppExiting) 0f else 1f,
-        animationSpec = tween(durationMillis = 150, easing = FolioMotion.FluidEaseOut),
-        label = "app_open_close_alpha"
-    )
 
     // 1. SAF PDF Document Picker
     val openPdfLauncher = rememberLauncherForActivityResult(
@@ -344,13 +315,7 @@ fun FolioAppRoot(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                scaleX = rootScale
-                scaleY = rootScale
-                alpha = rootAlpha
-            }
+        modifier = Modifier.fillMaxSize()
     ) {
         // Shared animated cosmic neon background + top/bottom neon wave lines across Dashboard and all other tabs/screens (excluded in Reading Mode)
         if (currentScreen != AppScreen.READER_EDITOR) {
@@ -602,8 +567,8 @@ fun FolioAppRoot(
             }
         }
 
-        // Fast-forwarded silent video launch splash overlay (zero blank flash)
-        if (showLaunchBookSplash && currentScreen == AppScreen.DASHBOARD) {
+        // Fast-forwarded silent video launch splash overlay (zero blank flash on any screen)
+        if (showLaunchBookSplash) {
             FolioVideoSplashOverlay(
                 onFinished = {
                     showLaunchBookSplash = false

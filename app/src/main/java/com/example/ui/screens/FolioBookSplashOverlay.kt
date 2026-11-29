@@ -10,19 +10,18 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -35,13 +34,12 @@ import kotlinx.coroutines.launch
  * Bulletproof, zero-blank-frame, compressed fast-forward video launch splash overlay.
  *
  * Key Android rendering guarantees:
- * 1. TextureView ALWAYS stays at alpha = 1f (never alpha = 0f, which prevents SurfaceTexture creation
- *    on several Android GPUs/compositors).
- * 2. Frame-0 still image (`splash_video_first_frame`) renders ON TOP of TextureView immediately on
- *    Frame 0, then hides instantaneously on the first decoded video frame (`onSurfaceTextureUpdated`),
- *    eliminating any black/blank flash before MediaPlayer draws frame 1.
- * 3. Uses H.264 Constrained Baseline Level 3.1 (540x960, 30fps, 0 B-frames, ~246KB, 2.8s fast-forward)
- *    with FD + Uri fallback for universal hardware/software decode reliability.
+ * 1. Layer 0 (Base) is ALWAYS `splash_video_first_frame` (never a blank white/ice-blue background),
+ *    so it is physically impossible for a blank screen to ever appear behind or before the video.
+ * 2. Layer 1 (`TextureView`) stays at alpha = 1f so `SurfaceTexture` attaches immediately on all GPUs.
+ * 3. Layer 2 (Top Cover `splash_video_first_frame`) renders on Frame 0 and stays opaque until
+ *    MediaPlayer has genuinely decoded and pushed >= 2 active video frames (`currentPosition >= 35ms`),
+ *    eliminating any initial black or blank surface buffer flush on cold or warm re-entry.
  */
 @Composable
 fun FolioVideoSplashOverlay(
@@ -49,7 +47,9 @@ fun FolioVideoSplashOverlay(
 ) {
     val scope = rememberCoroutineScope()
     val overlayAlpha = remember { Animatable(1f) }
-    var hasFirstVideoFrame by remember { mutableStateOf(false) }
+    val topCoverAlpha = remember { Animatable(1f) }
+    var hasVerifiedVideoFrames by remember { mutableStateOf(false) }
+    var decodedFrameUpdates by remember { mutableIntStateOf(0) }
     var isFinishing by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
@@ -60,15 +60,24 @@ fun FolioVideoSplashOverlay(
         scope.launch {
             overlayAlpha.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
             onFinished()
         }
     }
 
+    LaunchedEffect(hasVerifiedVideoFrames) {
+        if (hasVerifiedVideoFrames) {
+            topCoverAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
     // Watchdog slightly longer than the 2.80s fast-forwarded clip so playback finishes naturally
     LaunchedEffect(Unit) {
-        delay(3500L)
+        delay(3100L)
         triggerSmoothExit()
     }
 
@@ -86,8 +95,15 @@ fun FolioVideoSplashOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
-            .background(Color(0xFFF6FAFF))
     ) {
+        // Layer 0 (PERMANENT ARTWORK BASE): Guarantees a blank white screen can NEVER be seen
+        Image(
+            painter = painterResource(id = R.drawable.splash_video_first_frame),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+
         // Layer 1: Always-visible TextureView (alpha = 1f so SurfaceTexture attaches immediately)
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -143,9 +159,15 @@ fun FolioVideoSplashOverlay(
                             mp.setOnVideoSizeChangedListener { _, vw, vh ->
                                 post { applyCenterCropTransform(width, height, vw, vh) }
                             }
-                            mp.setOnInfoListener { _, what, _ ->
+                            mp.setOnInfoListener { player, what, _ ->
                                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                                    post { hasFirstVideoFrame = true }
+                                    post {
+                                        decodedFrameUpdates += 1
+                                        val pos = runCatching { player.currentPosition }.getOrDefault(0)
+                                        if (decodedFrameUpdates >= 2 || pos >= 20) {
+                                            hasVerifiedVideoFrames = true
+                                        }
+                                    }
                                 }
                                 false
                             }
@@ -158,18 +180,29 @@ fun FolioVideoSplashOverlay(
                                         player.videoHeight
                                     )
                                 }
-                                player.start()
+                                runCatching { player.start() }
                             }
                             mp.setOnCompletionListener {
                                 post { triggerSmoothExit() }
                             }
                             mp.setOnErrorListener { _, _, _ ->
-                                post { triggerSmoothExit() }
+                                // Keep first-frame artwork visible briefly then smoothly enter app
+                                post {
+                                    scope.launch {
+                                        delay(900L)
+                                        triggerSmoothExit()
+                                    }
+                                }
                                 true
                             }
                             mp.prepareAsync()
                         }.onFailure {
-                            post { triggerSmoothExit() }
+                            post {
+                                scope.launch {
+                                    delay(900L)
+                                    triggerSmoothExit()
+                                }
+                            }
                         }
                     }
 
@@ -201,8 +234,14 @@ fun FolioVideoSplashOverlay(
                         }
 
                         override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
-                            if (!hasFirstVideoFrame) {
-                                hasFirstVideoFrame = true
+                            if (!hasVerifiedVideoFrames) {
+                                decodedFrameUpdates += 1
+                                val mp = mediaPlayerRef
+                                val pos = runCatching { mp?.currentPosition ?: 0 }.getOrDefault(0)
+                                val playing = runCatching { mp?.isPlaying == true }.getOrDefault(false)
+                                if ((playing && pos >= 30) || decodedFrameUpdates >= 3) {
+                                    hasVerifiedVideoFrames = true
+                                }
                             }
                         }
                     }
@@ -210,13 +249,15 @@ fun FolioVideoSplashOverlay(
             }
         )
 
-        // Layer 2 (ON TOP): Instant Frame-0 cover that vanishes the millisecond video frame 1 renders
-        if (!hasFirstVideoFrame) {
+        // Layer 2 (ON TOP): Instant Frame-0 cover that stays solid until real decoded video frames are playing
+        if (topCoverAlpha.value > 0.005f) {
             Image(
                 painter = painterResource(id = R.drawable.splash_video_first_frame),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = topCoverAlpha.value }
             )
         }
     }

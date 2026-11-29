@@ -120,6 +120,7 @@ private fun rubStrokeWithPhysicalEraser(
 
     val isSplittableStroke = tool in setOf(
         AnnotationToolType.PEN,
+        AnnotationToolType.FOUNTAIN_PEN,
         AnnotationToolType.PENCIL,
         AnnotationToolType.HIGHLIGHTER,
         AnnotationToolType.MARKER,
@@ -185,8 +186,8 @@ private fun rubStrokeWithPhysicalEraser(
             (0..steps).map { idx ->
                 val ang = (2.0 * PI * idx) / steps
                 NormalizedPoint(
-                    (cx + rx * cos(ang).toFloat()).coerceIn(0.002f, 0.998f),
-                    (cy + ry * sin(ang).toFloat()).coerceIn(0.002f, 0.998f),
+                    cx + rx * cos(ang).toFloat(),
+                    cy + ry * sin(ang).toFloat(),
                     1f
                 )
             }
@@ -275,6 +276,99 @@ private fun rubStrokeWithPhysicalEraser(
 }
 
 /**
+ * Splits a freehand stroke along a marquee selection rectangle [boxMinX..boxMaxX, boxMinY..boxMaxY]
+ * when the marquee box cuts across part of the stroke ("oi part tuku select kore choto boro kora jay").
+ * Returns Triple(wasPartiallySplit, insideFragments, outsideFragments).
+ */
+private fun splitStrokeByMarqueeBox(
+    ann: AnnotationEntity,
+    boxMinX: Float,
+    boxMinY: Float,
+    boxMaxX: Float,
+    boxMaxY: Float
+): Triple<Boolean, List<AnnotationEntity>, List<AnnotationEntity>> {
+    val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }.getOrNull()
+        ?: return Triple(false, emptyList(), emptyList())
+    val isFreehand = tool in setOf(
+        AnnotationToolType.PEN,
+        AnnotationToolType.FOUNTAIN_PEN,
+        AnnotationToolType.PENCIL,
+        AnnotationToolType.HIGHLIGHTER,
+        AnnotationToolType.MARKER
+    )
+    if (!isFreehand) return Triple(false, emptyList(), emptyList())
+
+    val pts = ann.getPoints()
+    if (pts.size < 4) return Triple(false, emptyList(), emptyList())
+
+    // Densify long segments so the cut at the selection border is razor clean
+    val dense = ArrayList<NormalizedPoint>(pts.size + 16)
+    dense.add(pts[0])
+    for (i in 1 until pts.size) {
+        val a = pts[i - 1]
+        val b = pts[i]
+        val d = hypot(b.x - a.x, b.y - a.y)
+        if (d > 0.012f) {
+            val steps = (d / 0.008f).toInt().coerceIn(2, 32)
+            for (s in 1..steps) {
+                val t = s.toFloat() / steps
+                dense.add(
+                    NormalizedPoint(
+                        x = a.x + (b.x - a.x) * t,
+                        y = a.y + (b.y - a.y) * t,
+                        pressure = a.pressure + (b.pressure - a.pressure) * t
+                    )
+                )
+            }
+        } else {
+            dense.add(b)
+        }
+    }
+
+    var inCount = 0
+    var outCount = 0
+    val insideRuns = mutableListOf<MutableList<NormalizedPoint>>()
+    val outsideRuns = mutableListOf<MutableList<NormalizedPoint>>()
+    var currentRun = mutableListOf<NormalizedPoint>()
+    var currentIsIn: Boolean? = null
+
+    for (pt in dense) {
+        val isIn = pt.x in boxMinX..boxMaxX && pt.y in boxMinY..boxMaxY
+        if (isIn) inCount++ else outCount++
+        if (currentIsIn == null) {
+            currentIsIn = isIn
+            currentRun.add(pt)
+        } else if (currentIsIn == isIn) {
+            currentRun.add(pt)
+        } else {
+            // Add boundary bridge point to both runs so there is no gap at the cut edge
+            currentRun.add(pt)
+            if (currentIsIn) insideRuns.add(currentRun) else outsideRuns.add(currentRun)
+            currentRun = mutableListOf(pt)
+            currentIsIn = isIn
+        }
+    }
+    if (currentRun.isNotEmpty() && currentIsIn != null) {
+        if (currentIsIn) insideRuns.add(currentRun) else outsideRuns.add(currentRun)
+    }
+
+    if (inCount < 2 || outCount < 2) {
+        return Triple(false, emptyList(), emptyList())
+    }
+
+    val insideAnns = insideRuns.filter { it.size >= 2 }.map { run ->
+        ann.copy(id = 0L, pointsEncoded = NormalizedPoint.encodeList(run))
+    }
+    val outsideAnns = outsideRuns.filter { it.size >= 2 }.map { run ->
+        ann.copy(id = 0L, pointsEncoded = NormalizedPoint.encodeList(run))
+    }
+    if (insideAnns.isEmpty() || outsideAnns.isEmpty()) {
+        return Triple(false, emptyList(), emptyList())
+    }
+    return Triple(true, insideAnns, outsideAnns)
+}
+
+/**
  * Soft hyperbolic elastic rubber-band resistance (silky iOS-grade tension past edges & zoom limits).
  */
 internal fun rubberBandResistance(overshoot: Float, maxStretch: Float): Float {
@@ -284,17 +378,7 @@ internal fun rubberBandResistance(overshoot: Float, maxStretch: Float): Float {
     return if (overshoot >= 0f) damped else -damped
 }
 
-/**
- * Interactive PDF Page, Zero-Quality-Drop Zoom Viewport Tile Renderer,
- * Butter-Smooth 120Hz Elastic Rubber-Band Pinch/Zoom Engine, and Modern Physics Annotation Canvas.
- *
- * Key Architecture Guarantees:
- * - Outer untransformed gesture container + inner draw-phase graphicsLayer reading Animatable.value
- *   => ZERO recompositions per frame during 120Hz pinch, pan, fling, or spring bounce-back!
- * - True focal-point (centroid) pinch zoom with silky elastic rubber-band below 1.0x and above 5.0x.
- * - Inertial pan fling with smooth edge bounce-back and focal double-tap zoom (1x -> 2.45x -> 4x -> 1x).
- * - Google Drive-style Vector Viewport Tile Rendering deferred until gesture settle so 120Hz frames stay locked.
- */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun PdfAnnotationCanvas(
     filePath: String,
@@ -316,6 +400,7 @@ fun PdfAnnotationCanvas(
     onSelectAnnotation: (AnnotationEntity?) -> Unit,
     onCommitAnnotation: (AnnotationEntity) -> Unit,
     onUpdateAnnotation: (AnnotationEntity) -> Unit,
+    onUpdateAnnotationsBatch: (List<AnnotationEntity>) -> Unit = { list -> list.forEach(onUpdateAnnotation) },
     onEraseAnnotation: (Long) -> Unit,
     onPartialEraseBatch: (removedIds: List<Long>, replacementFragments: List<AnnotationEntity>) -> Unit = { _, _ -> },
     onRequestTextOrStickyDialog: (AnnotationToolType, NormalizedPoint) -> Unit,
@@ -337,10 +422,18 @@ fun PdfAnnotationCanvas(
     isDoublePageSpread: Boolean = false,
     rightPageBitmap: Bitmap? = null,
     rightPageIndex: Int = -1,
-    rightAnnotations: List<AnnotationEntity> = emptyList()
+    rightAnnotations: List<AnnotationEntity> = emptyList(),
+    isInfiniteCanvas: Boolean = false,
+    notebookPaperStyle: com.example.core.database.NotebookPaperStyle? = com.example.core.database.NotebookPaperStyle.DOTTED_MATRIX
 ) {
     val scope = rememberCoroutineScope()
     val boostRefreshRate = LocalRefreshRateBooster.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
+
+    // Enable hardware-level minimal post-processing & urgent display priority for zero-latency ink
+    LaunchedEffect(hostView) {
+        com.example.core.performance.SilentPerformanceBoosterEngine.enableHardwareLowLatencyDrawing(hostView)
+    }
 
     // Latest callback / state references so pointerInput NEVER restarts mid-pinch!
     val latestAnnotations by rememberUpdatedState(annotations)
@@ -351,6 +444,7 @@ fun PdfAnnotationCanvas(
     val latestOnCommitAnnotation by rememberUpdatedState(onCommitAnnotation)
     val latestOnCommitAutoCleanStroke by rememberUpdatedState(onCommitAutoCleanStroke)
     val latestOnUpdateAnnotation by rememberUpdatedState(onUpdateAnnotation)
+    val latestOnUpdateAnnotationsBatch by rememberUpdatedState(onUpdateAnnotationsBatch)
     val latestOnEraseAnnotation by rememberUpdatedState(onEraseAnnotation)
     val latestOnPartialEraseBatch by rememberUpdatedState(onPartialEraseBatch)
     val latestOnRequestTextOrSticky by rememberUpdatedState(onRequestTextOrStickyDialog)
@@ -366,13 +460,46 @@ fun PdfAnnotationCanvas(
     val latestRulerVisible by rememberUpdatedState(rulerOverlayVisible)
     val latestRulerAngleDeg by rememberUpdatedState(rulerAngleDeg)
     val latestLaserPointerEnabled by rememberUpdatedState(laserPointerEnabled)
+    val latestIsInfiniteCanvas by rememberUpdatedState(isInfiniteCanvas)
 
     val livePoints = remember { mutableStateListOf<NormalizedPoint>() }
+    var predictedLiveTipNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     var isDrawingLive by remember { mutableStateOf(false) }
     var liveToolOverride by remember { mutableStateOf<AnnotationToolType?>(null) }
     var liveCursorNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     // Local 120Hz drag preview so dragging text/notes/stamps NEVER writes to Room DB per frame!
     var draggingAnnotation by remember { mutableStateOf<AnnotationEntity?>(null) }
+
+    // Google Keep / Google Notes Marquee Multi-Stroke Selection & 8-Handle Blue Resize Box State!
+    var multiSelectedIds by remember(filePath, pageIndex) { mutableStateOf<Set<Long>>(emptySet()) }
+    var liveTransformOverrides by remember { mutableStateOf<Map<Long, AnnotationEntity>>(emptyMap()) }
+    var marqueeStartNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var marqueeCurrentNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var pendingSelectLatestNewSplitCount by remember { mutableStateOf(0) }
+    var knownIdsBeforeSplit by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    // Keep single selectedAnnotationId synchronized with multiSelectedIds
+    LaunchedEffect(selectedAnnotationId) {
+        if (selectedAnnotationId != null && selectedAnnotationId !in multiSelectedIds) {
+            multiSelectedIds = setOf(selectedAnnotationId)
+        } else if (selectedAnnotationId == null && activeTool != AnnotationToolType.SELECT) {
+            multiSelectedIds = emptySet()
+        }
+    }
+
+    // When a partial marquee selection splits a stroke into inside + outside fragments, auto-select the newly inserted inside fragment(s)!
+    LaunchedEffect(annotations) {
+        if (pendingSelectLatestNewSplitCount > 0) {
+            val newlyAdded = annotations.filter { it.id > 0L && it.id !in knownIdsBeforeSplit }
+                .sortedBy { it.id }
+            if (newlyAdded.isNotEmpty()) {
+                val targetInside = newlyAdded.take(pendingSelectLatestNewSplitCount)
+                multiSelectedIds = targetInside.map { it.id }.toSet()
+                targetInside.firstOrNull()?.let { latestOnSelectAnnotation(it) }
+                pendingSelectLatestNewSplitCount = 0
+            }
+        }
+    }
 
     // Physical Rubber Eraser 120Hz Live State + Tumbling Crumb Particles Physics!
     var erasingLiveAnnotations by remember(filePath, pageIndex) { mutableStateOf<List<AnnotationEntity>?>(null) }
@@ -396,8 +523,8 @@ fun PdfAnnotationCanvas(
                 if (now - c.bornAtMs > c.lifeMs) {
                     eraserCrumbs.removeAt(idx)
                 } else {
-                    c.xNorm = (c.xNorm + c.vx * dt).coerceIn(0.005f, 0.995f)
-                    c.yNorm = (c.yNorm + c.vy * dt).coerceIn(0.005f, 0.995f)
+                    c.xNorm = c.xNorm + c.vx * dt
+                    c.yNorm = c.yNorm + c.vy * dt
                     // Paper surface friction decelerates crumbs while gentle gravity pulls slightly down
                     c.vx *= 0.89f
                     c.vy = c.vy * 0.89f + 0.045f * dt
@@ -433,16 +560,19 @@ fun PdfAnnotationCanvas(
     var pageRectWidth by remember { mutableFloatStateOf(1f) }
     var pageRectHeight by remember { mutableFloatStateOf(1f) }
 
+    val minZoom = if (isInfiniteCanvas) 0.12f else 0.35f
+    val maxZoom = if (isInfiniteCanvas) 12.0f else 8.0f
+
     // 120Hz Draw-Phase Animatables for Butter Rubber-Band Zoom & Pan
-    val scaleAnim = remember(filePath, pageIndex) { Animatable(zoomScale.coerceIn(1f, 5f)) }
+    val scaleAnim = remember(filePath, pageIndex) { Animatable(zoomScale.coerceIn(minZoom, maxZoom)) }
     val panXAnim = remember(filePath, pageIndex) { Animatable(panOffset.x) }
     val panYAnim = remember(filePath, pageIndex) { Animatable(panOffset.y) }
 
     var isGestureActive by remember(filePath, pageIndex) { mutableStateOf(false) }
-    var settledScale by remember(filePath, pageIndex) { mutableFloatStateOf(zoomScale.coerceIn(1f, 5f)) }
+    var settledScale by remember(filePath, pageIndex) { mutableFloatStateOf(zoomScale.coerceIn(minZoom, maxZoom)) }
     var settledPan by remember(filePath, pageIndex) { mutableStateOf(panOffset) }
     var settleAnimJob by remember(filePath, pageIndex) { mutableStateOf<Job?>(null) }
-    var lastInternalSyncScale by remember(filePath, pageIndex) { mutableFloatStateOf(zoomScale.coerceIn(1f, 5f)) }
+    var lastInternalSyncScale by remember(filePath, pageIndex) { mutableFloatStateOf(zoomScale.coerceIn(minZoom, maxZoom)) }
     var lastInternalSyncPan by remember(filePath, pageIndex) { mutableStateOf(panOffset) }
 
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
@@ -459,27 +589,33 @@ fun PdfAnnotationCanvas(
         createReaderColorFilter(colorFilterMode)
     }
 
-    val minZoom = 1.0f
-    val maxZoom = 5.0f
-
     fun computeMaxPan(scale: Float): Pair<Float, Float> {
-        if (scale <= 1.005f || canvasSize.width <= 0 || canvasSize.height <= 0) return 0f to 0f
+        if (latestIsInfiniteCanvas) {
+            // INFINITE 4-DIRECTION CANVAS (Left, Right, Top, Bottom — unbounded in all 4 directions!)
+            val inf = 500_000f
+            return inf to inf
+        }
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) return 0f to 0f
         val scaledPageW = pageRectWidth * scale
         val scaledPageH = pageRectHeight * scale
-        val maxX = max(0f, (scaledPageW - canvasSize.width) * 0.5f + canvasSize.width * 0.04f)
-        val maxY = max(0f, (scaledPageH - canvasSize.height) * 0.5f + canvasSize.height * 0.04f)
+        // Allow generous 4-direction free pan even on PDF pages
+        val freeMarginX = canvasSize.width * 1.5f
+        val freeMarginY = canvasSize.height * 1.5f
+        val maxX = max(freeMarginX, (scaledPageW - canvasSize.width) * 0.5f + freeMarginX)
+        val maxY = max(freeMarginY, (scaledPageH - canvasSize.height) * 0.5f + freeMarginY)
         return maxX to maxY
     }
 
     fun applyScaleRubberBand(rawScale: Float): Float {
         return when {
-            rawScale < minZoom -> minZoom - rubberBandResistance(minZoom - rawScale, 0.28f)
-            rawScale > maxZoom -> maxZoom + rubberBandResistance(rawScale - maxZoom, 0.90f)
+            rawScale < minZoom -> minZoom - rubberBandResistance(minZoom - rawScale, 0.08f)
+            rawScale > maxZoom -> maxZoom + rubberBandResistance(rawScale - maxZoom, 1.50f)
             else -> rawScale
         }
     }
 
     fun applyPanRubberBand(rawPan: Float, limit: Float, maxStretch: Float): Float {
+        if (latestIsInfiniteCanvas) return rawPan
         return when {
             rawPan > limit -> limit + rubberBandResistance(rawPan - limit, maxStretch)
             rawPan < -limit -> -limit - rubberBandResistance(-limit - rawPan, maxStretch)
@@ -489,7 +625,11 @@ fun PdfAnnotationCanvas(
 
     fun syncSettledTransform(scale: Float, panX: Float, panY: Float) {
         val cleanScale = scale.coerceIn(minZoom, maxZoom)
-        val cleanPan = if (cleanScale <= 1.02f) Offset.Zero else Offset(panX, panY)
+        val cleanPan = if (!latestIsInfiniteCanvas && abs(cleanScale - 1.0f) <= 0.02f && hypot(panX, panY) < 12f) {
+            Offset.Zero
+        } else {
+            Offset(panX, panY)
+        }
         settledScale = cleanScale
         settledPan = cleanPan
         lastInternalSyncScale = cleanScale
@@ -506,8 +646,8 @@ fun PdfAnnotationCanvas(
             settleAnimJob?.cancel()
             val targetS = zoomScale.coerceIn(minZoom, maxZoom)
             val (mx, my) = computeMaxPan(targetS)
-            val targetPx = if (targetS <= 1.02f) 0f else panOffset.x.coerceIn(-mx, mx)
-            val targetPy = if (targetS <= 1.02f) 0f else panOffset.y.coerceIn(-my, my)
+            val targetPx = panOffset.x.coerceIn(-mx, mx)
+            val targetPy = panOffset.y.coerceIn(-my, my)
             val butterSpring = spring<Float>(dampingRatio = 0.80f, stiffness = 320f)
             settleAnimJob = scope.launch {
                 val j1 = launch { scaleAnim.animateTo(targetS, butterSpring) }
@@ -538,7 +678,7 @@ fun PdfAnnotationCanvas(
         pageRectWidth,
         pageRectHeight
     ) {
-        if (isGestureActive) return@LaunchedEffect
+        if (isGestureActive || latestIsInfiniteCanvas) return@LaunchedEffect
         if (settledScale <= 1.25f || canvasSize.width <= 0 || pageRectWidth <= 10f) {
             zoomTileBitmap = null
             zoomTileNormRect = null
@@ -628,16 +768,21 @@ fun PdfAnnotationCanvas(
         }
     }
 
-    // Invert live graphicsLayer transform so drawing, tapping, and text editing stay pinpoint accurate at any zoom
+    // Invert live graphicsLayer transform so drawing, tapping, and text editing stay pinpoint accurate at any zoom (and unbounded on Infinite Canvas!)
     fun screenToNormalizedPage(screenPos: Offset): NormalizedPoint {
         val cx = canvasSize.width * 0.5f
         val cy = canvasSize.height * 0.5f
         val s = scaleAnim.value.coerceAtLeast(0.05f)
         val unscaledX = (screenPos.x - panXAnim.value - cx) / s + cx
         val unscaledY = (screenPos.y - panYAnim.value - cy) / s + cy
-        val nx = ((unscaledX - pageRectLeft) / pageRectWidth.coerceAtLeast(1f)).coerceIn(0.005f, 0.995f)
-        val ny = ((unscaledY - pageRectTop) / pageRectHeight.coerceAtLeast(1f)).coerceIn(0.005f, 0.995f)
-        return NormalizedPoint(nx, ny, 1.0f)
+        val rawNx = (unscaledX - pageRectLeft) / pageRectWidth.coerceAtLeast(1f)
+        val rawNy = (unscaledY - pageRectTop) / pageRectHeight.coerceAtLeast(1f)
+        return if (latestIsInfiniteCanvas) {
+            // Unbounded in all 4 directions (-∞ to +∞ left, right, top, bottom)!
+            NormalizedPoint(rawNx.coerceIn(-100f, 100f), rawNy.coerceIn(-100f, 100f), 1.0f)
+        } else {
+            NormalizedPoint(rawNx.coerceIn(-4f, 5f), rawNy.coerceIn(-4f, 5f), 1.0f)
+        }
     }
 
     fun findHitAnnotation(normPt: NormalizedPoint, hitRadiusNorm: Float = 0.045f): AnnotationEntity? {
@@ -664,6 +809,48 @@ fun PdfAnnotationCanvas(
         }
     }
 
+    /**
+     * Computes the normalized bounding box RectF(left, top, right, bottom) of a set of selected annotations.
+     */
+    fun computeSelectionBoundsNorm(targetAnnotations: List<AnnotationEntity>): RectF? {
+        if (targetAnnotations.isEmpty()) return null
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var anyPt = false
+        for (ann in targetAnnotations) {
+            val pts = ann.getPoints()
+            if (pts.isEmpty()) continue
+            anyPt = true
+            val isCentered = ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name
+            val halfW = if (isCentered) 0.16f * ann.scaleFactor else 0f
+            val halfH = if (isCentered) 0.08f * ann.scaleFactor else 0f
+            val extraW = when (ann.toolType) {
+                AnnotationToolType.TEXT.name -> 0.45f * ann.scaleFactor
+                AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+                else -> 0f
+            }
+            val extraH = when (ann.toolType) {
+                AnnotationToolType.TEXT.name -> 0.045f * ann.scaleFactor
+                AnnotationToolType.STICKY_NOTE.name -> 0.10f * ann.scaleFactor
+                else -> 0f
+            }
+            val aMinX = pts.minOf { it.x } - halfW
+            val aMaxX = pts.maxOf { it.x } + halfW + extraW
+            val aMinY = pts.minOf { it.y } - halfH
+            val aMaxY = pts.maxOf { it.y } + halfH + extraH
+            if (aMinX < minX) minX = aMinX
+            if (aMaxX > maxX) maxX = aMaxX
+            if (aMinY < minY) minY = aMinY
+            if (aMaxY > maxY) maxY = aMaxY
+        }
+        if (!anyPt) return null
+        val padX = 0.012f
+        val padY = 0.010f
+        return RectF(minX - padX, minY - padY, max(minX + 0.02f, maxX + padX), max(minY + 0.02f, maxY + padY))
+    }
+
     fun findHitTextLine(normPt: NormalizedPoint): PositionedTextLine? {
         return latestPositionedLines.firstOrNull { line ->
             val padX = 0.015f
@@ -682,65 +869,56 @@ fun PdfAnnotationCanvas(
         settleAnimJob = scope.launch {
             latestBoostRefreshRate()
             val currentS = scaleAnim.value
-            val targetS = when {
-                currentS < 1.045f -> 1.0f
-                currentS > maxZoom -> maxZoom
-                else -> currentS
-            }
+            val targetS = currentS.coerceIn(minZoom, maxZoom)
             val (maxPx, maxPy) = computeMaxPan(targetS)
             val rubberSpring = spring<Float>(
                 dampingRatio = 0.78f,
                 stiffness = 340f
             )
 
-            if (targetS <= 1.005f) {
-                // Elastic rubber snap-back to crisp 100% centered fit
-                val j1 = launch { scaleAnim.animateTo(1.0f, rubberSpring) }
-                val j2 = launch { panXAnim.animateTo(0f, rubberSpring) }
-                val j3 = launch { panYAnim.animateTo(0f, rubberSpring) }
-                j1.join()
-                j2.join()
-                j3.join()
-                isGestureActive = false
-                syncSettledTransform(1.0f, 0f, 0f)
-                return@launch
-            }
-
-            // Spring scale back if over-zoomed beyond 5.0x
+            // Spring scale back only if outside [minZoom..maxZoom]
             val scaleJob = if (abs(currentS - targetS) > 0.002f) {
                 launch { scaleAnim.animateTo(targetS, rubberSpring) }
             } else null
 
-            // Inertial decay fling on X & Y with silky rubber edge bounce-back
+            // Inertial decay fling on X & Y in all 4 directions!
             val decay = exponentialDecay<Float>(frictionMultiplier = 1.65f)
             val panXJob = launch {
-                if (allowFling && abs(velocityX) > 120f && panXAnim.value in -maxPx..maxPx) {
-                    val overscrollMargin = canvasSize.width * 0.14f
-                    panXAnim.updateBounds(
-                        lowerBound = -maxPx - overscrollMargin,
-                        upperBound = maxPx + overscrollMargin
-                    )
+                if (allowFling && abs(velocityX) > 100f) {
+                    if (!latestIsInfiniteCanvas) {
+                        val overscrollMargin = canvasSize.width * 0.18f
+                        panXAnim.updateBounds(
+                            lowerBound = -maxPx - overscrollMargin,
+                            upperBound = maxPx + overscrollMargin
+                        )
+                    }
                     panXAnim.animateDecay(velocityX, decay)
                     panXAnim.updateBounds(lowerBound = null, upperBound = null)
                 }
-                val clampedX = panXAnim.value.coerceIn(-maxPx, maxPx)
-                if (abs(panXAnim.value - clampedX) > 0.5f) {
-                    panXAnim.animateTo(clampedX, rubberSpring)
+                if (!latestIsInfiniteCanvas) {
+                    val clampedX = panXAnim.value.coerceIn(-maxPx, maxPx)
+                    if (abs(panXAnim.value - clampedX) > 0.5f) {
+                        panXAnim.animateTo(clampedX, rubberSpring)
+                    }
                 }
             }
             val panYJob = launch {
-                if (allowFling && abs(velocityY) > 120f && panYAnim.value in -maxPy..maxPy) {
-                    val overscrollMargin = canvasSize.height * 0.14f
-                    panYAnim.updateBounds(
-                        lowerBound = -maxPy - overscrollMargin,
-                        upperBound = maxPy + overscrollMargin
-                    )
+                if (allowFling && abs(velocityY) > 100f) {
+                    if (!latestIsInfiniteCanvas) {
+                        val overscrollMargin = canvasSize.height * 0.18f
+                        panYAnim.updateBounds(
+                            lowerBound = -maxPy - overscrollMargin,
+                            upperBound = maxPy + overscrollMargin
+                        )
+                    }
                     panYAnim.animateDecay(velocityY, decay)
                     panYAnim.updateBounds(lowerBound = null, upperBound = null)
                 }
-                val clampedY = panYAnim.value.coerceIn(-maxPy, maxPy)
-                if (abs(panYAnim.value - clampedY) > 0.5f) {
-                    panYAnim.animateTo(clampedY, rubberSpring)
+                if (!latestIsInfiniteCanvas) {
+                    val clampedY = panYAnim.value.coerceIn(-maxPy, maxPy)
+                    if (abs(panYAnim.value - clampedY) > 0.5f) {
+                        panYAnim.animateTo(clampedY, rubberSpring)
+                    }
                 }
             }
 
@@ -812,8 +990,8 @@ fun PdfAnnotationCanvas(
             }
         }
     } else if (activeTool == AnnotationToolType.NONE) {
-        // Unified zero-jank 120Hz Butter Rubber-Band Pinch + Pan + Fling + Focal Double-Tap Gesture Engine
-        Modifier.pointerInput(filePath, pageIndex, activeTool) {
+        // Unified zero-jank 120Hz Butter Rubber-Band Pinch + 4-Direction Infinite Pan + Fling + Focal Double-Tap Gesture Engine
+        Modifier.pointerInput(filePath, pageIndex, activeTool, isInfiniteCanvas) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 settleAnimJob?.cancel()
@@ -822,14 +1000,17 @@ fun PdfAnnotationCanvas(
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(down.uptimeMillis, down.position)
 
-                // Direct Drag-to-Move for any currently selected Text / Auto-Clean Line / Note / Stamp / Signature!
-                val currentSelId = latestSelectedAnnotationId
-                if (currentSelId != null && !isDoublePageSpread) {
+                // Direct Drag-to-Move or 8-Handle Resize when an annotation is selected in NONE mode!
+                val currentSelIds = if (multiSelectedIds.isNotEmpty()) multiSelectedIds else setOfNotNull(latestSelectedAnnotationId)
+                if (currentSelIds.isNotEmpty() && !isDoublePageSpread) {
                     val startNorm = screenToNormalizedPage(startPos)
-                    val hitSelected = findHitAnnotation(startNorm, 0.045f)?.takeIf { it.id == currentSelId }
-                    if (hitSelected != null) {
+                    val selectedAnns = latestAnnotations.filter { it.id in currentSelIds }
+                    val selBox = computeSelectionBoundsNorm(selectedAnns)
+                    if (selBox != null && startNorm.x in (selBox.left - 0.02f)..(selBox.right + 0.02f) &&
+                        startNorm.y in (selBox.top - 0.02f)..(selBox.bottom + 0.02f)
+                    ) {
                         var prevNorm = startNorm
-                        var movedAnn: AnnotationEntity = hitSelected
+                        var currentOverrides = selectedAnns.associateBy { it.id }
                         var didDragSelected = false
                         while (true) {
                             val event = awaitPointerEvent()
@@ -851,19 +1032,26 @@ fun PdfAnnotationCanvas(
                                 val dnx = currNorm.x - prevNorm.x
                                 val dny = currNorm.y - prevNorm.y
                                 prevNorm = currNorm
-                                val shiftedPts = movedAnn.getPoints().map { pt ->
-                                    pt.copy(
-                                        x = (pt.x + dnx).coerceIn(0.01f, 0.99f),
-                                        y = (pt.y + dny).coerceIn(0.01f, 0.99f)
-                                    )
+                                currentOverrides = currentOverrides.mapValues { (_, ann) ->
+                                    val shiftedPts = ann.getPoints().map { pt ->
+                                        if (latestIsInfiniteCanvas) {
+                                            pt.copy(x = pt.x + dnx, y = pt.y + dny)
+                                        } else {
+                                            pt.copy(
+                                                x = (pt.x + dnx).coerceIn(-2f, 3f),
+                                                y = (pt.y + dny).coerceIn(-2f, 3f)
+                                            )
+                                        }
+                                    }
+                                    ann.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
                                 }
-                                movedAnn = movedAnn.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
-                                draggingAnnotation = movedAnn
+                                liveTransformOverrides = currentOverrides
                             }
                         }
                         if (didDragSelected) {
-                            draggingAnnotation = null
-                            latestOnUpdateAnnotation(movedAnn)
+                            val committed = currentOverrides.values.toList()
+                            liveTransformOverrides = emptyMap()
+                            latestOnUpdateAnnotationsBatch(committed)
                             return@awaitEachGesture
                         }
                     }
@@ -887,7 +1075,7 @@ fun PdfAnnotationCanvas(
                     }
 
                     if (pressed.size >= 2) {
-                        // 2-Finger Focal-Point Butter Rubber-Band Pinch-In / Pinch-Out!
+                        // 2-Finger Focal-Point Butter Pinch-In / Pinch-Out (0.12x to 12.0x on Infinite Canvas!)
                         if (!isPinching) {
                             isPinching = true
                             isGestureActive = true
@@ -901,8 +1089,10 @@ fun PdfAnnotationCanvas(
                         val panDelta = event.calculatePan()
                         val centroid = event.calculateCentroid(useCurrent = true)
 
-                        val prevVisualScale = scaleAnim.value.coerceAtLeast(0.1f)
-                        unclampedScale = (unclampedScale * zoomDelta).coerceIn(0.35f, 8.5f)
+                        val prevVisualScale = scaleAnim.value.coerceAtLeast(0.05f)
+                        val minS = if (latestIsInfiniteCanvas) 0.10f else 0.35f
+                        val maxS = if (latestIsInfiniteCanvas) 13.5f else 8.5f
+                        unclampedScale = (unclampedScale * zoomDelta).coerceIn(minS, maxS)
                         val visualScale = applyScaleRubberBand(unclampedScale)
 
                         val cx = size.width * 0.5f
@@ -915,7 +1105,7 @@ fun PdfAnnotationCanvas(
                         unclampedPanX = relCx - (relCx - unclampedPanX) * ratio + panDelta.x
                         unclampedPanY = relCy - (relCy - unclampedPanY) * ratio + panDelta.y
 
-                        val (maxPx, maxPy) = computeMaxPan(visualScale.coerceAtLeast(1f))
+                        val (maxPx, maxPy) = computeMaxPan(visualScale)
                         val stretchX = (size.width * 0.24f).coerceAtLeast(48f)
                         val stretchY = (size.height * 0.24f).coerceAtLeast(48f)
                         val visualPanX = applyPanRubberBand(unclampedPanX, maxPx, stretchX)
@@ -933,8 +1123,8 @@ fun PdfAnnotationCanvas(
                         totalMovePx = max(totalMovePx, hypot(change.position.x - startPos.x, change.position.y - startPos.y))
 
                         if (isPinching) {
-                            // Finger lifted from 2 -> 1 during pinch; smoothly continue panning if zoomed
-                            if (scaleAnim.value > 1.03f) {
+                            // Finger lifted from 2 -> 1 during pinch; smoothly continue panning
+                            if (scaleAnim.value > 1.03f || latestIsInfiniteCanvas) {
                                 latestBoostRefreshRate()
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 unclampedPanX += delta.x
@@ -948,8 +1138,8 @@ fun PdfAnnotationCanvas(
                                 }
                             }
                             change.consume()
-                        } else if (scaleAnim.value > 1.03f) {
-                            // Single-finger inertial pan with silky rubber edge overscroll when zoomed
+                        } else if (scaleAnim.value > 1.03f || latestIsInfiniteCanvas) {
+                            // Single-finger inertial pan in all 4 directions (Left, Right, Top, Bottom!)
                             if (!isPanning && totalMovePx > 8f) {
                                 isPanning = true
                                 isGestureActive = true
@@ -971,7 +1161,7 @@ fun PdfAnnotationCanvas(
                                 change.consume()
                             }
                         }
-                        // When scaleAnim.value <= 1.03f and 1 finger swipes, do NOT consume so parent Pager swipes seamlessly!
+                        // When scaleAnim.value <= 1.03f on non-infinite PDF and 1 finger swipes, do NOT consume so parent Pager swipes seamlessly!
                     }
                 }
 
@@ -997,13 +1187,14 @@ fun PdfAnnotationCanvas(
                             soundEngine.triggerHaptic(11L, 65)
 
                             val nextScale = when {
+                                scaleAnim.value < 0.85f -> 1.0f
                                 scaleAnim.value < 1.55f -> 2.45f
-                                scaleAnim.value < 3.20f -> 4.0f
+                                scaleAnim.value < 3.20f -> 4.2f
                                 else -> 1.0f
                             }
                             val cx = size.width * 0.5f
                             val cy = size.height * 0.5f
-                            val (targetPx, targetPy) = if (nextScale <= 1.02f) {
+                            val (targetPx, targetPy) = if (!latestIsInfiniteCanvas && nextScale <= 1.02f) {
                                 0f to 0f
                             } else {
                                 val ratio = nextScale / scaleAnim.value.coerceAtLeast(0.1f)
@@ -1045,9 +1236,11 @@ fun PdfAnnotationCanvas(
                                         AnnotationToolType.SIGNATURE.name
                                     )
                                 ) {
+                                    multiSelectedIds = setOf(hit.id)
                                     latestOnSelectAnnotation(hit)
                                 } else {
-                                    if (latestSelectedAnnotationId != null) {
+                                    if (latestSelectedAnnotationId != null || multiSelectedIds.isNotEmpty()) {
+                                        multiSelectedIds = emptySet()
                                         latestOnSelectAnnotation(null)
                                     } else {
                                         latestOnCenterTap()
@@ -1060,7 +1253,7 @@ fun PdfAnnotationCanvas(
             }
         }
     } else {
-        // Annotation / Drawing / Text-Edit / Stamp / Signature Gesture Engine + Butter 2-Finger Pinch Passthrough
+        // Hardware-Accelerated 240Hz Drawing / Google Keep Marquee Selection & 8-Handle Resize / Redmi 360ms Hold-to-Shape Engine
         Modifier.pointerInput(
             filePath,
             pageIndex,
@@ -1069,7 +1262,8 @@ fun PdfAnnotationCanvas(
             activeStrokeWidth,
             activeOpacity,
             stylusOnlyPalmRejection,
-            selectedAnnotationId
+            selectedAnnotationId,
+            isInfiniteCanvas
         ) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1083,6 +1277,8 @@ fun PdfAnnotationCanvas(
                 }
 
                 latestBoostRefreshRate()
+                com.example.core.performance.SilentPerformanceBoosterEngine.pulseHardwareInkBoost()
+
                 val effectiveTool = if (pointerType == PointerType.Eraser) {
                     AnnotationToolType.ERASER
                 } else {
@@ -1131,15 +1327,184 @@ fun PdfAnnotationCanvas(
                     return@awaitEachGesture
                 }
 
-                // Handle SELECT / Move tool (120Hz local preview drag -> single DB write on lift = ZERO lag!)
+                // Handle GOOGLE KEEP / NOTES MARQUEE SELECTION & 8-HANDLE BLUE RESIZE BOX ("choto boro kora jay" + Sub-Stroke Part Split!)
                 if (effectiveTool == AnnotationToolType.SELECT) {
-                    val hit = findHitAnnotation(startNorm)
-                    latestOnSelectAnnotation(hit)
-                    if (hit == null) return@awaitEachGesture
                     down.consume()
-                    var prevNorm = startNorm
-                    var currentMovingAnn: AnnotationEntity = hit
-                    var movedAny = false
+                    val activeSelIds = if (multiSelectedIds.isNotEmpty()) {
+                        multiSelectedIds
+                    } else {
+                        setOfNotNull(latestSelectedAnnotationId)
+                    }
+                    val activeSelectedAnns = latestAnnotations.filter { it.id in activeSelIds }
+                    val existingBox = computeSelectionBoundsNorm(activeSelectedAnns)
+
+                    // 1. Check if user grabbed one of the 8 Blue Square Resize Handles (0..7)
+                    val handleTolX = (28f / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.018f, 0.09f)
+                    val handleTolY = (28f / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.018f, 0.09f)
+
+                    val hitHandleIndex: Int = if (existingBox != null) {
+                        val cx = (existingBox.left + existingBox.right) * 0.5f
+                        val cy = (existingBox.top + existingBox.bottom) * 0.5f
+                        val handlePoints = listOf(
+                            existingBox.left to existingBox.top,     // 0: Top-Left
+                            cx to existingBox.top,                   // 1: Top-Center
+                            existingBox.right to existingBox.top,    // 2: Top-Right
+                            existingBox.left to cy,                  // 3: Mid-Left
+                            existingBox.right to cy,                 // 4: Mid-Right
+                            existingBox.left to existingBox.bottom,  // 5: Bottom-Left
+                            cx to existingBox.bottom,                // 6: Bottom-Center
+                            existingBox.right to existingBox.bottom  // 7: Bottom-Right
+                        )
+                        handlePoints.indexOfFirst { (hx, hy) ->
+                            abs(startNorm.x - hx) <= handleTolX && abs(startNorm.y - hy) <= handleTolY
+                        }
+                    } else -1
+
+                    // 1A. LIVE 120Hz 8-HANDLE RESIZE ("choto boro kora jay")
+                    if (hitHandleIndex in 0..7 && existingBox != null && activeSelectedAnns.isNotEmpty()) {
+                        soundEngine.triggerHaptic(10L, 65)
+                        val origL = existingBox.left
+                        val origT = existingBox.top
+                        val origR = existingBox.right
+                        val origB = existingBox.bottom
+                        val origW = (origR - origL).coerceAtLeast(0.01f)
+                        val origH = (origB - origT).coerceAtLeast(0.01f)
+                        val origPointsMap = activeSelectedAnns.associate { it.id to it.getPoints() }
+                        var currentOverrides = activeSelectedAnns.associateBy { it.id }
+                        var didResize = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val ch = event.changes.firstOrNull() ?: break
+                            if (!ch.pressed) {
+                                ch.consume()
+                                break
+                            }
+                            ch.consume()
+                            latestBoostRefreshRate()
+                            val curr = screenToNormalizedPage(ch.position)
+
+                            var newL = origL
+                            var newR = origR
+                            var newT = origT
+                            var newB = origB
+                            val minSpan = 0.016f
+
+                            when (hitHandleIndex) {
+                                0 -> { // Top-Left
+                                    newL = min(curr.x, origR - minSpan)
+                                    newT = min(curr.y, origB - minSpan)
+                                }
+                                1 -> { // Top-Center
+                                    newT = min(curr.y, origB - minSpan)
+                                }
+                                2 -> { // Top-Right
+                                    newR = max(curr.x, origL + minSpan)
+                                    newT = min(curr.y, origB - minSpan)
+                                }
+                                3 -> { // Mid-Left
+                                    newL = min(curr.x, origR - minSpan)
+                                }
+                                4 -> { // Mid-Right
+                                    newR = max(curr.x, origL + minSpan)
+                                }
+                                5 -> { // Bottom-Left
+                                    newL = min(curr.x, origR - minSpan)
+                                    newB = max(curr.y, origT + minSpan)
+                                }
+                                6 -> { // Bottom-Center
+                                    newB = max(curr.y, origT + minSpan)
+                                }
+                                7 -> { // Bottom-Right
+                                    newR = max(curr.x, origL + minSpan)
+                                    newB = max(curr.y, origT + minSpan)
+                                }
+                            }
+
+                            val newW = (newR - newL).coerceAtLeast(minSpan)
+                            val newH = (newB - newT).coerceAtLeast(minSpan)
+                            val scaleRatioX = newW / origW
+                            val scaleRatioY = newH / origH
+                            val meanScale = kotlin.math.sqrt(scaleRatioX * scaleRatioY).coerceIn(0.25f, 6.0f)
+
+                            didResize = true
+                            currentOverrides = activeSelectedAnns.associate { ann ->
+                                val basePts = origPointsMap[ann.id] ?: emptyList()
+                                val scaledPts = basePts.map { pt ->
+                                    val nx = if (origW > 0.0001f) newL + ((pt.x - origL) / origW) * newW else pt.x
+                                    val ny = if (origH > 0.0001f) newT + ((pt.y - origT) / origH) * newH else pt.y
+                                    pt.copy(x = nx, y = ny)
+                                }
+                                ann.id to ann.copy(
+                                    strokeWidth = (ann.strokeWidth * meanScale).coerceIn(0.8f, 68f),
+                                    scaleFactor = (ann.scaleFactor * meanScale).coerceIn(0.30f, 5.0f),
+                                    pointsEncoded = NormalizedPoint.encodeList(scaledPts)
+                                )
+                            }
+                            liveTransformOverrides = currentOverrides
+                        }
+
+                        if (didResize) {
+                            val updatedList = currentOverrides.values.toList()
+                            liveTransformOverrides = emptyMap()
+                            latestOnUpdateAnnotationsBatch(updatedList)
+                        }
+                        return@awaitEachGesture
+                    }
+
+                    // 1B. Check if user touched INSIDE the existing Blue Selection Box -> Move all selected strokes together!
+                    val isInsideExistingBox = existingBox != null &&
+                        startNorm.x in (existingBox.left - 0.012f)..(existingBox.right + 0.012f) &&
+                        startNorm.y in (existingBox.top - 0.012f)..(existingBox.bottom + 0.012f)
+
+                    if (isInsideExistingBox && activeSelectedAnns.isNotEmpty()) {
+                        var prevNorm = startNorm
+                        var currentOverrides = activeSelectedAnns.associateBy { it.id }
+                        var movedAny = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            change.consume()
+                            latestBoostRefreshRate()
+                            val currNorm = screenToNormalizedPage(change.position)
+                            val dnx = currNorm.x - prevNorm.x
+                            val dny = currNorm.y - prevNorm.y
+                            if (abs(dnx) > 0.0004f || abs(dny) > 0.0004f) {
+                                movedAny = true
+                                prevNorm = currNorm
+                                currentOverrides = currentOverrides.mapValues { (_, ann) ->
+                                    val shiftedPts = ann.getPoints().map { pt ->
+                                        if (latestIsInfiniteCanvas) {
+                                            pt.copy(x = pt.x + dnx, y = pt.y + dny)
+                                        } else {
+                                            pt.copy(
+                                                x = (pt.x + dnx).coerceIn(-2f, 3f),
+                                                y = (pt.y + dny).coerceIn(-2f, 3f)
+                                            )
+                                        }
+                                    }
+                                    ann.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
+                                }
+                                liveTransformOverrides = currentOverrides
+                            }
+                        }
+                        val committed = currentOverrides.values.toList()
+                        liveTransformOverrides = emptyMap()
+                        if (movedAny) {
+                            latestOnUpdateAnnotationsBatch(committed)
+                        }
+                        return@awaitEachGesture
+                    }
+
+                    // 1C. Dragging a Marquee Rectangle to select multiple strokes OR a sub-part ("oi part tuku") of a stroke!
+                    marqueeStartNorm = startNorm
+                    marqueeCurrentNorm = startNorm
+                    var maxDragDist = 0f
+
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
@@ -1150,31 +1515,101 @@ fun PdfAnnotationCanvas(
                         change.consume()
                         latestBoostRefreshRate()
                         val currNorm = screenToNormalizedPage(change.position)
-                        val dnx = currNorm.x - prevNorm.x
-                        val dny = currNorm.y - prevNorm.y
-                        if (abs(dnx) > 0.0005f || abs(dny) > 0.0005f) {
-                            movedAny = true
-                            prevNorm = currNorm
-                            val shiftedPts = currentMovingAnn.getPoints().map { pt ->
-                                pt.copy(
-                                    x = (pt.x + dnx).coerceIn(0.01f, 0.99f),
-                                    y = (pt.y + dny).coerceIn(0.01f, 0.99f)
-                                )
-                            }
-                            currentMovingAnn = currentMovingAnn.copy(
-                                pointsEncoded = NormalizedPoint.encodeList(shiftedPts)
-                            )
-                            draggingAnnotation = currentMovingAnn
-                        }
+                        marqueeCurrentNorm = currNorm
+                        maxDragDist = max(maxDragDist, hypot(currNorm.x - startNorm.x, currNorm.y - startNorm.y))
                     }
-                    draggingAnnotation = null
-                    if (movedAny) {
-                        latestOnUpdateAnnotation(currentMovingAnn)
+
+                    val endNorm = marqueeCurrentNorm ?: startNorm
+                    marqueeStartNorm = null
+                    marqueeCurrentNorm = null
+
+                    if (maxDragDist < 0.014f) {
+                        // Single Tap Selection
+                        val hit = findHitAnnotation(startNorm, 0.042f)
+                        if (hit != null) {
+                            multiSelectedIds = setOf(hit.id)
+                            latestOnSelectAnnotation(hit)
+                            soundEngine.triggerHaptic(10L, 60)
+                        } else {
+                            multiSelectedIds = emptySet()
+                            latestOnSelectAnnotation(null)
+                        }
+                    } else {
+                        // Marquee Rectangle Selection (supports full strokes AND sub-stroke cutting "oi part tuku"!)
+                        val mLeft = min(startNorm.x, endNorm.x)
+                        val mRight = max(startNorm.x, endNorm.x)
+                        val mTop = min(startNorm.y, endNorm.y)
+                        val mBottom = max(startNorm.y, endNorm.y)
+
+                        val fullyInsideIds = mutableSetOf<Long>()
+                        val partialCutAnns = mutableListOf<AnnotationEntity>()
+
+                        for (ann in latestAnnotations) {
+                            val pts = ann.getPoints()
+                            if (pts.isEmpty()) continue
+                            val countInside = pts.count { it.x in mLeft..mRight && it.y in mTop..mBottom }
+                            if (countInside == pts.size) {
+                                fullyInsideIds.add(ann.id)
+                            } else if (countInside > 0) {
+                                val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }.getOrNull()
+                                val isSplittable = tool in setOf(
+                                    AnnotationToolType.PEN,
+                                    AnnotationToolType.FOUNTAIN_PEN,
+                                    AnnotationToolType.PENCIL,
+                                    AnnotationToolType.HIGHLIGHTER,
+                                    AnnotationToolType.MARKER
+                                )
+                                if (isSplittable && pts.size >= 3) {
+                                    partialCutAnns.add(ann)
+                                } else {
+                                    fullyInsideIds.add(ann.id)
+                                }
+                            }
+                        }
+
+                        if (partialCutAnns.isNotEmpty() && fullyInsideIds.isEmpty()) {
+                            // User selected a specific PART ("oi part tuku") of one or more strokes -> Split at marquee border & select the inside part!
+                            val removedIds = mutableListOf<Long>()
+                            val insideFrags = mutableListOf<AnnotationEntity>()
+                            val outsideFrags = mutableListOf<AnnotationEntity>()
+
+                            for (ann in partialCutAnns) {
+                                val (wasCut, inList, outList) = splitStrokeByMarqueeBox(ann, mLeft, mTop, mRight, mBottom)
+                                if (wasCut && inList.isNotEmpty()) {
+                                    removedIds.add(ann.id)
+                                    insideFrags.addAll(inList)
+                                    outsideFrags.addAll(outList)
+                                } else {
+                                    fullyInsideIds.add(ann.id)
+                                }
+                            }
+
+                            if (removedIds.isNotEmpty() && insideFrags.isNotEmpty()) {
+                                knownIdsBeforeSplit = latestAnnotations.map { it.id }.toSet()
+                                pendingSelectLatestNewSplitCount = insideFrags.size
+                                // Insert insideFrags FIRST so they receive the first N new Room IDs!
+                                latestOnPartialEraseBatch(removedIds, insideFrags + outsideFrags)
+                                soundEngine.triggerHaptic(14L, 80)
+                            } else if (fullyInsideIds.isNotEmpty()) {
+                                multiSelectedIds = fullyInsideIds
+                                val firstAnn = latestAnnotations.firstOrNull { it.id in fullyInsideIds }
+                                latestOnSelectAnnotation(firstAnn)
+                                soundEngine.triggerHaptic(12L, 70)
+                            }
+                        } else {
+                            val allSelected = fullyInsideIds + partialCutAnns.map { it.id }
+                            multiSelectedIds = allSelected
+                            val firstAnn = latestAnnotations.firstOrNull { it.id in allSelected }
+                            latestOnSelectAnnotation(firstAnn)
+                            if (allSelected.isNotEmpty()) {
+                                soundEngine.triggerHaptic(12L, 70)
+                            }
+                        }
                     }
                     return@awaitEachGesture
                 }
 
-                // Handle REAL PHYSICAL RUBBER ERASER (Part-by-part stroke splitting + Physics Crumbs + Paper Friction Sound!)
+                // Handle REAL PHYSICAL RUBBER ERASER (Part-by-part stroke splitting + Physics Crumbs + Transparent 3D Glass Globe Cursor!)
                 if (effectiveTool == AnnotationToolType.ERASER) {
                     down.consume()
                     val workingList = latestAnnotations.toMutableList()
@@ -1196,28 +1631,27 @@ fun PdfAnnotationCanvas(
                             val baseSpeed = 0.055f + Random.nextFloat() * 0.14f
                             val tx = -vxDir * 0.65f + cos(spreadAngle) * baseSpeed
                             val ty = -vyDir * 0.65f + sin(spreadAngle) * baseSpeed + 0.02f
-                            // Blend dusty rubber pink/off-white with erased ink/graphite tint
                             val crumbColor = if (inkColor != null && k % 2 == 0) {
                                 val r = ((android.graphics.Color.red(inkColor) * 0.35f) + 235f * 0.65f).toInt().coerceIn(0, 255)
                                 val g = ((android.graphics.Color.green(inkColor) * 0.35f) + 210f * 0.65f).toInt().coerceIn(0, 255)
                                 val b = ((android.graphics.Color.blue(inkColor) * 0.35f) + 216f * 0.65f).toInt().coerceIn(0, 255)
                                 android.graphics.Color.rgb(r, g, b)
                             } else {
-                                if (k % 3 == 0) android.graphics.Color.rgb(245, 198, 210)
-                                else android.graphics.Color.rgb(236, 232, 228)
+                                if (k % 3 == 0) android.graphics.Color.rgb(225, 238, 250)
+                                else android.graphics.Color.rgb(240, 244, 248)
                             }
                             eraserCrumbs.add(
                                 EraserCrumb(
-                                    xNorm = (pos.x + (Random.nextFloat() - 0.5f) * rubberRadiusNormY * 0.9f).coerceIn(0.005f, 0.995f),
-                                    yNorm = (pos.y + (Random.nextFloat() - 0.5f) * rubberRadiusNormY * 0.9f).coerceIn(0.005f, 0.995f),
+                                    xNorm = pos.x + (Random.nextFloat() - 0.5f) * rubberRadiusNormY * 0.9f,
+                                    yNorm = pos.y + (Random.nextFloat() - 0.5f) * rubberRadiusNormY * 0.9f,
                                     vx = tx,
                                     vy = ty,
-                                    sizePx = 2.4f + Random.nextFloat() * 3.8f,
+                                    sizePx = 2.2f + Random.nextFloat() * 3.4f,
                                     angleDeg = Random.nextFloat() * 360f,
                                     spinVel = (Random.nextFloat() - 0.5f) * 420f,
                                     colorArgb = crumbColor,
                                     bornAtMs = now,
-                                    lifeMs = 580L + Random.nextLong(340L)
+                                    lifeMs = 520L + Random.nextLong(300L)
                                 )
                             )
                         }
@@ -1246,7 +1680,6 @@ fun PdfAnnotationCanvas(
                                     updatedList.add(frag.copy(id = nextTempId--))
                                 }
                             } else {
-                                // Check non-stroke objects (Text / Sticky / Stamp / Sign) — require rubbing slightly across them
                                 val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }.getOrNull()
                                 val isObject = tool in setOf(
                                     AnnotationToolType.TEXT,
@@ -1301,9 +1734,6 @@ fun PdfAnnotationCanvas(
                             val vxDir = ((pB.x - pA.x) * 8f).coerceIn(-0.18f, 0.18f)
                             val vyDir = ((pB.y - pA.y) * 8f).coerceIn(-0.18f, 0.18f)
                             spawnRubberCrumbs(pB, vxDir, vyDir, lastHitInkColor, count = if (speedNorm > 0.55f) 4 else 2)
-                        } else if (sweepDist > 0.012f && Random.nextFloat() < 0.28f) {
-                            // Subtle dry paper-rubber dust crumb even on clean paper
-                            spawnRubberCrumbs(pB, (pB.x - pA.x) * 4f, (pB.y - pA.y) * 4f, null, count = 1)
                         }
                         if (sweepDist > 0.003f || hitAnyInk) {
                             soundEngine.playPhysicalRubberEraseTick(speedNorm, rubbingInk = hitAnyInk)
@@ -1328,17 +1758,28 @@ fun PdfAnnotationCanvas(
                         }
                         change.consume()
                         latestBoostRefreshRate()
+
+                        // Process all historical hardware touch points during erasing too!
+                        for (h in change.historical) {
+                            val hNorm = screenToNormalizedPage(h.position)
+                            val hDist = hypot(hNorm.x - prevNorm.x, hNorm.y - prevNorm.y)
+                            if (hDist > 0.0010f) {
+                                applyRubberSweep(prevNorm, hNorm, 0.65f)
+                                prevNorm = hNorm
+                            }
+                        }
+
                         val currNorm = screenToNormalizedPage(change.position)
                         val dtMs = (change.uptimeMillis - prevTimeMs).coerceAtLeast(4L)
                         val dx = currNorm.x - prevNorm.x
                         val dy = currNorm.y - prevNorm.y
                         val dist = hypot(dx, dy)
-                        if (dist > 0.0012f) {
+                        eraserCursorNorm = currNorm
+                        if (dist > 0.0010f) {
                             val speedNorm = ((dist / (dtMs / 1000f)) / 1.4f).coerceIn(0.18f, 1.0f)
                             val targetTilt = (-22f + (dx / dist) * 24f).coerceIn(-46f, 14f)
                             eraserTiltDeg = eraserTiltDeg * 0.72f + targetTilt * 0.28f
                             eraserRubVelocity = eraserRubVelocity * 0.65f + speedNorm * 0.35f
-                            eraserCursorNorm = currNorm
                             applyRubberSweep(prevNorm, currNorm, speedNorm)
                             prevNorm = currNorm
                             prevTimeMs = change.uptimeMillis
@@ -1353,7 +1794,6 @@ fun PdfAnnotationCanvas(
                         val newFragments = workingList.filter { it.id < 0L }.map { it.copy(id = 0L) }
                         latestOnPartialEraseBatch(removedOriginalIds.toList(), newFragments)
                     }
-                    // Keep preview intact briefly until Room Flow updates, then release
                     scope.launch {
                         delay(80L)
                         if (!isPhysicalErasing) {
@@ -1392,6 +1832,7 @@ fun PdfAnnotationCanvas(
                 val snapToRulerEdge = latestRulerVisible &&
                     effectiveTool in listOf(
                         AnnotationToolType.PEN,
+                        AnnotationToolType.FOUNTAIN_PEN,
                         AnnotationToolType.PENCIL,
                         AnnotationToolType.HIGHLIGHTER,
                         AnnotationToolType.MARKER,
@@ -1402,22 +1843,68 @@ fun PdfAnnotationCanvas(
                     perpPx in -(rulerHalfThicknessPx + 42f)..-(rulerHalfThicknessPx * 0.75f)
                 }
 
-                // Handle Ultra-Smooth Butter Physics Freehand & Geometric Drawing (with 2-Finger Pinch Passthrough!)
+                // Handle Ultra-Smooth 240Hz Hardware-Batched Freehand & Geometric Drawing + Redmi 360ms Hold-to-Shape Snap!
                 down.consume()
                 val initialPt = if (snapToRulerEdge) projectOntoRulerTopEdge(startNorm) else startNorm
                 val timedInkPoints = mutableListOf(TimedInkPoint(initialPt.x, initialPt.y, down.uptimeMillis))
                 livePoints.clear()
                 livePoints.add(initialPt)
+                predictedLiveTipNorm = null
                 liveCursorNorm = initialPt
                 isDrawingLive = true
 
                 var lastPt = initialPt
                 var lastTimeMs = down.uptimeMillis
-                var smoothedPressure = 0.86f
+                var smoothedPressure = 0.88f
                 var cancelledForPinch = false
+                var shapeSnappedDuringHold = false
+                var holdSnapJob: Job? = null
+                var holdAnchorPt = initialPt
                 var unclampedScale = scaleAnim.value
                 var unclampedPanX = panXAnim.value
                 var unclampedPanY = panYAnim.value
+
+                val isShapeTool = effectiveTool in listOf(
+                    AnnotationToolType.LINE,
+                    AnnotationToolType.ARROW,
+                    AnnotationToolType.RECTANGLE,
+                    AnnotationToolType.CIRCLE,
+                    AnnotationToolType.UNDERLINE
+                )
+                val canHoldToSnapShape = !isShapeTool && !snapToRulerEdge && !latestAutoCleanEnabled &&
+                    effectiveTool in listOf(
+                        AnnotationToolType.PEN,
+                        AnnotationToolType.FOUNTAIN_PEN,
+                        AnnotationToolType.PENCIL,
+                        AnnotationToolType.MARKER,
+                        AnnotationToolType.HIGHLIGHTER
+                    )
+
+                fun scheduleDrawAndHoldShapeCheck(latestPoint: NormalizedPoint) {
+                    if (!canHoldToSnapShape || shapeSnappedDuringHold) return
+                    val driftFromAnchor = hypot(latestPoint.x - holdAnchorPt.x, latestPoint.y - holdAnchorPt.y)
+                    if (driftFromAnchor > 0.0055f || holdSnapJob == null) {
+                        holdAnchorPt = latestPoint
+                        holdSnapJob?.cancel()
+                        holdSnapJob = scope.launch {
+                            // Redmi Notes / Xiaomi Notes 360ms hold-still geometric shape perfection trigger!
+                            delay(360L)
+                            if (isDrawingLive && !shapeSnappedDuringHold && livePoints.size >= 7) {
+                                val recognized = SmartShapeRecognizer.recognize(
+                                    points = livePoints.toList(),
+                                    preserveBrushTool = effectiveTool
+                                )
+                                if (recognized != null) {
+                                    shapeSnappedDuringHold = true
+                                    predictedLiveTipNorm = null
+                                    livePoints.clear()
+                                    livePoints.addAll(recognized.points)
+                                    soundEngine.triggerHaptic(20L, 115)
+                                }
+                            }
+                        }
+                    }
+                }
 
                 while (true) {
                     val event = awaitPointerEvent()
@@ -1427,12 +1914,14 @@ fun PdfAnnotationCanvas(
                         break
                     }
 
-                    // If user places 2 fingers down while annotating, seamlessly switch to butter rubber-band pinch-zoom & pan!
+                    // If user places 2 fingers down while annotating, seamlessly switch to butter pinch-zoom & 4-direction infinite pan!
                     if (activePointers.size >= 2) {
                         if (!cancelledForPinch) {
                             cancelledForPinch = true
+                            holdSnapJob?.cancel()
                             isDrawingLive = false
                             livePoints.clear()
+                            predictedLiveTipNorm = null
                             liveCursorNorm = null
                             isGestureActive = true
                             settleAnimJob?.cancel()
@@ -1445,8 +1934,10 @@ fun PdfAnnotationCanvas(
                         val panDelta = event.calculatePan()
                         val centroid = event.calculateCentroid(useCurrent = true)
 
-                        val prevVisualScale = scaleAnim.value.coerceAtLeast(0.1f)
-                        unclampedScale = (unclampedScale * zoomDelta).coerceIn(0.35f, 8.5f)
+                        val prevVisualScale = scaleAnim.value.coerceAtLeast(0.05f)
+                        val minS = if (latestIsInfiniteCanvas) 0.10f else 0.35f
+                        val maxS = if (latestIsInfiniteCanvas) 13.5f else 8.5f
+                        unclampedScale = (unclampedScale * zoomDelta).coerceIn(minS, maxS)
                         val visualScale = applyScaleRubberBand(unclampedScale)
 
                         val cx = size.width * 0.5f
@@ -1458,7 +1949,7 @@ fun PdfAnnotationCanvas(
                         unclampedPanX = relCx - (relCx - unclampedPanX) * ratio + panDelta.x
                         unclampedPanY = relCy - (relCy - unclampedPanY) * ratio + panDelta.y
 
-                        val (maxPx, maxPy) = computeMaxPan(visualScale.coerceAtLeast(1f))
+                        val (maxPx, maxPy) = computeMaxPan(visualScale)
                         val visualPanX = applyPanRubberBand(unclampedPanX, maxPx, size.width * 0.22f)
                         val visualPanY = applyPanRubberBand(unclampedPanY, maxPy, size.height * 0.22f)
 
@@ -1480,80 +1971,135 @@ fun PdfAnnotationCanvas(
                     change.consume()
                     latestBoostRefreshRate()
 
-                    val rawScreenNorm = screenToNormalizedPage(change.position)
-                    val rawNorm = if (snapToRulerEdge) projectOntoRulerTopEdge(rawScreenNorm) else rawScreenNorm
-                    val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
-                    val dist = hypot(rawNorm.x - lastPt.x, rawNorm.y - lastPt.y)
-
-                    // Butter-smooth velocity-adaptive calligraphy nib physics + hardware pressure fusion
-                    val velocityNormPerMs = dist / dtMs.toFloat()
-                    val velocityWidthFactor = (1.20f - velocityNormPerMs * 135f).coerceIn(0.54f, 1.24f)
-                    val hwPressure = if (pointerType == PointerType.Stylus) {
-                        change.pressure.coerceIn(0.30f, 1.45f)
-                    } else {
-                        velocityWidthFactor
+                    // If shape already snapped during hold, allow user to lift finger cleanly without distorting the snapped shape
+                    if (shapeSnappedDuringHold) {
+                        val rawHoldNorm = screenToNormalizedPage(change.position)
+                        liveCursorNorm = rawHoldNorm
+                        continue
                     }
-                    smoothedPressure = smoothedPressure * 0.72f + hwPressure * 0.28f
 
-                    // Adaptive 1€ low-pass spatial smoothing: ultra-silky slow curves, zero lag on fast flicks!
-                    val adaptiveAlpha = (0.42f + (velocityNormPerMs * 180f)).coerceIn(0.42f, 0.82f)
-                    val smoothX = if (livePoints.size > 1 && !snapToRulerEdge) {
-                        lastPt.x * (1f - adaptiveAlpha) + rawNorm.x * adaptiveAlpha
-                    } else rawNorm.x
-                    val smoothY = if (livePoints.size > 1 && !snapToRulerEdge) {
-                        lastPt.y * (1f - adaptiveAlpha) + rawNorm.y * adaptiveAlpha
-                    } else rawNorm.y
-                    val currNorm = NormalizedPoint(smoothX, smoothY, smoothedPressure)
-                    liveCursorNorm = currNorm
+                    // Helper to ingest each hardware digitizer sample (both change.historical 240Hz samples and change.position)
+                    fun ingestDigitizerSample(samplePos: Offset, sampleTimeMs: Long, isFinalFrameSample: Boolean) {
+                        val rawScreenNorm = screenToNormalizedPage(samplePos)
+                        val rawNorm = if (snapToRulerEdge) projectOntoRulerTopEdge(rawScreenNorm) else rawScreenNorm
+                        val dtMs = (sampleTimeMs - lastTimeMs).coerceAtLeast(1L)
+                        val dist = hypot(rawNorm.x - lastPt.x, rawNorm.y - lastPt.y)
 
-                    val isShape = effectiveTool in listOf(
-                        AnnotationToolType.LINE,
-                        AnnotationToolType.ARROW,
-                        AnnotationToolType.RECTANGLE,
-                        AnnotationToolType.CIRCLE,
-                        AnnotationToolType.UNDERLINE
-                    )
-
-                    if (isShape) {
-                        if (livePoints.size < 2) livePoints.add(currNorm) else livePoints[1] = currNorm
-                    } else if (dist > 0.0012f) {
-                        livePoints.add(currNorm)
-                        timedInkPoints.add(TimedInkPoint(currNorm.x, currNorm.y, change.uptimeMillis))
-                        lastPt = currNorm
-                        lastTimeMs = change.uptimeMillis
-                        val soundType = when (effectiveTool) {
-                            AnnotationToolType.PENCIL -> WritingSoundType.PENCIL
-                            AnnotationToolType.HIGHLIGHTER, AnnotationToolType.MARKER -> WritingSoundType.HIGHLIGHTER
-                            else -> WritingSoundType.PEN
+                        // Google Notes / Redmi Notes dynamic velocity-sensitive thick-to-thin ("cikon-mota") pressure model
+                        val velocityNormPerMs = dist / dtMs.toFloat()
+                        val velocitySensitivity = when (effectiveTool) {
+                            AnnotationToolType.FOUNTAIN_PEN -> 210f
+                            AnnotationToolType.PEN -> 165f
+                            else -> 115f
                         }
-                        soundEngine.playWritingStrokeTick(soundType, (dist * 50f).coerceIn(0.2f, 1f))
+                        val minPressureClamp = when (effectiveTool) {
+                            AnnotationToolType.FOUNTAIN_PEN -> 0.28f
+                            AnnotationToolType.PEN -> 0.36f
+                            else -> 0.56f
+                        }
+                        val maxPressureClamp = when (effectiveTool) {
+                            AnnotationToolType.FOUNTAIN_PEN -> 1.48f
+                            AnnotationToolType.PEN -> 1.35f
+                            else -> 1.22f
+                        }
+                        val velocityWidthFactor = (1.32f - velocityNormPerMs * velocitySensitivity)
+                            .coerceIn(minPressureClamp, maxPressureClamp)
+
+                        val hwPressure = if (pointerType == PointerType.Stylus && change.pressure > 0.05f && change.pressure != 1.0f) {
+                            (change.pressure * 0.65f + velocityWidthFactor * 0.35f).coerceIn(minPressureClamp, maxPressureClamp)
+                        } else {
+                            velocityWidthFactor
+                        }
+                        val pressureAlpha = if (effectiveTool == AnnotationToolType.FOUNTAIN_PEN) 0.36f else 0.30f
+                        smoothedPressure = smoothedPressure * (1f - pressureAlpha) + hwPressure * pressureAlpha
+
+                        // Adaptive 1€ spatial filter: zero lag on fast strokes, silky curves on slow strokes
+                        val adaptiveAlpha = (0.52f + (velocityNormPerMs * 210f)).coerceIn(0.52f, 0.92f)
+                        val smoothX = if (livePoints.size > 1 && !snapToRulerEdge) {
+                            lastPt.x * (1f - adaptiveAlpha) + rawNorm.x * adaptiveAlpha
+                        } else rawNorm.x
+                        val smoothY = if (livePoints.size > 1 && !snapToRulerEdge) {
+                            lastPt.y * (1f - adaptiveAlpha) + rawNorm.y * adaptiveAlpha
+                        } else rawNorm.y
+                        val currNorm = NormalizedPoint(smoothX, smoothY, smoothedPressure)
+                        liveCursorNorm = currNorm
+
+                        if (isShapeTool) {
+                            if (livePoints.size < 2) livePoints.add(currNorm) else livePoints[1] = currNorm
+                        } else if (dist > 0.00075f) {
+                            val vx = currNorm.x - lastPt.x
+                            val vy = currNorm.y - lastPt.y
+                            livePoints.add(currNorm)
+                            timedInkPoints.add(TimedInkPoint(currNorm.x, currNorm.y, sampleTimeMs))
+                            lastPt = currNorm
+                            lastTimeMs = sampleTimeMs
+
+                            // 1-Frame Hardware Lookahead Tip Prediction so ink touches the physical stylus/finger tip with 0ms perceived latency
+                            if (isFinalFrameSample && dist > 0.0015f) {
+                                predictedLiveTipNorm = NormalizedPoint(
+                                    x = currNorm.x + vx * 0.38f,
+                                    y = currNorm.y + vy * 0.38f,
+                                    pressure = (smoothedPressure * 0.88f).coerceAtLeast(0.28f)
+                                )
+                            }
+                            scheduleDrawAndHoldShapeCheck(currNorm)
+
+                            if (isFinalFrameSample) {
+                                val soundType = when (effectiveTool) {
+                                    AnnotationToolType.PENCIL -> WritingSoundType.PENCIL
+                                    AnnotationToolType.HIGHLIGHTER, AnnotationToolType.MARKER -> WritingSoundType.HIGHLIGHTER
+                                    else -> WritingSoundType.PEN
+                                }
+                                soundEngine.playWritingStrokeTick(soundType, (dist * 52f).coerceIn(0.2f, 1f))
+                            }
+                        } else if (isFinalFrameSample) {
+                            scheduleDrawAndHoldShapeCheck(currNorm)
+                        }
                     }
+
+                    // 1. Ingest all raw 240Hz/480Hz hardware digitizer historical samples
+                    val hist = change.historical
+                    for (i in 0 until hist.size) {
+                        val h = hist[i]
+                        ingestDigitizerSample(h.position, h.uptimeMillis, isFinalFrameSample = false)
+                    }
+                    // 2. Ingest current frame sample
+                    ingestDigitizerSample(change.position, change.uptimeMillis, isFinalFrameSample = true)
                 }
 
+                holdSnapJob?.cancel()
                 isDrawingLive = false
+                predictedLiveTipNorm = null
                 liveCursorNorm = null
 
                 if (cancelledForPinch) {
                     launchButterSettle(allowFling = false)
                 } else if (livePoints.isNotEmpty()) {
-                    // Ultra-soft multi-point entry & exit calligraphy taper for Pen, Pencil & Marker
                     var finalTool = effectiveTool
                     var finalStrokeWidth = activeStrokeWidth
-                    var finalPoints: List<NormalizedPoint> = if (livePoints.size >= 5 &&
-                        (effectiveTool == AnnotationToolType.PEN || effectiveTool == AnnotationToolType.PENCIL || effectiveTool == AnnotationToolType.MARKER)
+                    var finalPoints: List<NormalizedPoint> = if (shapeSnappedDuringHold) {
+                        // Already snapped via 360ms Draw-and-Hold while preserving active brush texture!
+                        livePoints.toList()
+                    } else if (livePoints.size >= 5 &&
+                        (effectiveTool == AnnotationToolType.PEN ||
+                            effectiveTool == AnnotationToolType.FOUNTAIN_PEN ||
+                            effectiveTool == AnnotationToolType.PENCIL ||
+                            effectiveTool == AnnotationToolType.MARKER)
                     ) {
+                        // Crisp Google Notes / Redmi Notes entry & exit calligraphy taper ("cikon-mota")
                         val lastIdx = livePoints.lastIndex
+                        val isFountain = effectiveTool == AnnotationToolType.FOUNTAIN_PEN
                         livePoints.mapIndexed { idx, pt ->
                             val taperFactor = when {
-                                idx == 0 -> 0.62f
-                                idx == 1 -> 0.80f
-                                idx == 2 -> 0.92f
-                                idx == lastIdx -> 0.48f
-                                idx == lastIdx - 1 -> 0.68f
-                                idx == lastIdx - 2 -> 0.85f
+                                idx == 0 -> if (isFountain) 0.36f else 0.54f
+                                idx == 1 -> if (isFountain) 0.62f else 0.76f
+                                idx == 2 -> if (isFountain) 0.84f else 0.90f
+                                idx == lastIdx -> if (isFountain) 0.24f else 0.38f
+                                idx == lastIdx - 1 -> if (isFountain) 0.48f else 0.62f
+                                idx == lastIdx - 2 -> if (isFountain) 0.74f else 0.82f
                                 else -> 1.0f
                             }
-                            pt.copy(pressure = (pt.pressure * taperFactor).coerceAtLeast(0.38f))
+                            pt.copy(pressure = (pt.pressure * taperFactor).coerceAtLeast(if (isFountain) 0.20f else 0.30f))
                         }
                     } else if (effectiveTool == AnnotationToolType.UNDERLINE && livePoints.size >= 2) {
                         val first = livePoints.first()
@@ -1564,7 +2110,7 @@ fun PdfAnnotationCanvas(
                     }
 
                     // 1. Auto-Straighten Highlighter & Underline + Magnetic PDF Text-Line Snap!
-                    if (latestAutoStraightHighlight &&
+                    if (!shapeSnappedDuringHold && latestAutoStraightHighlight &&
                         (effectiveTool == AnnotationToolType.HIGHLIGHTER || effectiveTool == AnnotationToolType.UNDERLINE) &&
                         finalPoints.size >= 2
                     ) {
@@ -1582,11 +2128,13 @@ fun PdfAnnotationCanvas(
                         }
                     }
 
-                    // 2. Apple iPad Notes Auto-Shape Snap (Lines, Rectangles, Circles) when ON and not in Auto-Clean typing
-                    if (latestAutoShapeSnap && !latestAutoCleanEnabled &&
-                        (effectiveTool == AnnotationToolType.PEN || effectiveTool == AnnotationToolType.PENCIL)
+                    // 2. Optional immediate Auto-Shape Snap toggle (only if user turned on autoShapeSnap in Pro settings)
+                    if (!shapeSnappedDuringHold && latestAutoShapeSnap && !latestAutoCleanEnabled &&
+                        (effectiveTool == AnnotationToolType.PEN ||
+                            effectiveTool == AnnotationToolType.FOUNTAIN_PEN ||
+                            effectiveTool == AnnotationToolType.PENCIL)
                     ) {
-                        val shape = SmartShapeRecognizer.recognize(finalPoints)
+                        val shape = SmartShapeRecognizer.recognize(finalPoints, preserveBrushTool = effectiveTool)
                         if (shape != null) {
                             finalTool = shape.toolType
                             finalPoints = shape.points
@@ -1606,9 +2154,11 @@ fun PdfAnnotationCanvas(
 
                     // 3. Auto-Clean Bangla+English Handwriting -> Typed Computer Font Pipeline!
                     val autoCleanHandler = latestOnCommitAutoCleanStroke
-                    if (latestAutoCleanEnabled &&
+                    if (!shapeSnappedDuringHold && latestAutoCleanEnabled &&
                         autoCleanHandler != null &&
-                        (finalTool == AnnotationToolType.PEN || finalTool == AnnotationToolType.PENCIL) &&
+                        (finalTool == AnnotationToolType.PEN ||
+                            finalTool == AnnotationToolType.FOUNTAIN_PEN ||
+                            finalTool == AnnotationToolType.PENCIL) &&
                         timedInkPoints.size >= 2
                     ) {
                         autoCleanHandler(newAnnotation, timedInkPoints.toList())
@@ -1643,13 +2193,13 @@ fun PdfAnnotationCanvas(
             val activeSpread = isDoublePageSpread && rightPageBitmap != null && !rightPageBitmap.isRecycled
             val draggingId = draggingAnnotation?.id
 
-            // LAYER 1 (STATIC GPU LAYER): Page Bitmap(s) + HD Zoom Tile(s) + Committed Annotations
+            // LAYER 1 (STATIC GPU LAYER): Page Bitmap(s) / Infinite 4-Direction Dot-Grid Paper + Committed Annotations
             // Does NOT read livePoints/liveCursor/laserTrail => NEVER redraws while writing a stroke!
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val canvas = drawContext.canvas.nativeCanvas
                 val availW = size.width
                 val availH = size.height
-                val currentLiveScale = scaleAnim.value.coerceAtLeast(0.5f)
+                val currentLiveScale = scaleAnim.value.coerceAtLeast(0.08f)
 
                 val bmpW = pageBitmap?.width?.toFloat() ?: 1440f
                 val bmpH = pageBitmap?.height?.toFloat() ?: 2036f
@@ -1672,19 +2222,16 @@ fun PdfAnnotationCanvas(
                     pageRectWidth = drawW
                     pageRectHeight = drawH
 
-                    // Crisp sheet backdrop
                     val sheetBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = android.graphics.Color.WHITE
                     }
                     canvas.drawRect(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH, sheetBgPaint)
 
-                    // Left Page
                     pageBitmap?.let { bmp ->
                         if (!bmp.isRecycled) {
                             canvas.drawBitmap(bmp, null, RectF(drawLeft, drawTop, drawLeft + singleW, drawTop + drawH), bmpPaint)
                         }
                     }
-                    // Left Page HD Zoom Vector Tile
                     val tileL = zoomTileBitmap
                     val rectL = zoomTileNormRect
                     if (currentLiveScale > 1.15f && tileL != null && !tileL.isRecycled && rectL != null) {
@@ -1701,10 +2248,8 @@ fun PdfAnnotationCanvas(
                         )
                     }
 
-                    // Right Page
                     val rightLeft = drawLeft + singleW
                     canvas.drawBitmap(rightPageBitmap, null, RectF(rightLeft, drawTop, rightLeft + singleW, drawTop + drawH), bmpPaint)
-                    // Right Page HD Zoom Vector Tile
                     val tileR = rightZoomTileBitmap
                     val rectR = rightZoomTileNormRect
                     if (currentLiveScale > 1.15f && tileR != null && !tileR.isRecycled && rectR != null) {
@@ -1721,7 +2266,6 @@ fun PdfAnnotationCanvas(
                         )
                     }
 
-                    // Realistic Book Center Spine Shadow
                     val spineHalf = (singleW * 0.045f).coerceIn(8f, 34f)
                     val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = android.graphics.LinearGradient(
@@ -1740,14 +2284,12 @@ fun PdfAnnotationCanvas(
                     }
                     canvas.drawRect(rightLeft - spineHalf, drawTop, rightLeft + spineHalf, drawTop + drawH, spinePaint)
 
-                    // Left Page Annotations
                     if (annotations.isNotEmpty()) {
                         canvas.save()
                         canvas.translate(drawLeft, drawTop)
                         pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, annotations)
                         canvas.restore()
                     }
-                    // Right Page Annotations
                     if (rightAnnotations.isNotEmpty()) {
                         canvas.save()
                         canvas.translate(rightLeft, drawTop)
@@ -1755,8 +2297,12 @@ fun PdfAnnotationCanvas(
                         canvas.restore()
                     }
                 } else {
-                    // SINGLE PAGE MODE (Portrait, Landscape 1-Page, or Editor Mode)
-                    val scale = min(availW / bmpW, availH / bmpH) * 0.96f
+                    // SINGLE PAGE OR INFINITE 4-DIRECTION FULL-BLEED CANVAS MODE
+                    val scale = if (isInfiniteCanvas) {
+                        max(availW / bmpW, availH / bmpH)
+                    } else {
+                        min(availW / bmpW, availH / bmpH) * 0.96f
+                    }
                     val drawW = bmpW * scale
                     val drawH = bmpH * scale
                     val drawLeft = (availW - drawW) * 0.5f
@@ -1767,43 +2313,149 @@ fun PdfAnnotationCanvas(
                     pageRectWidth = drawW
                     pageRectHeight = drawH
 
-                    // Fast GPU-friendly subtle paper border & backdrop (avoids slow software shadowLayer!)
-                    val borderShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.argb(34, 0, 0, 0)
-                    }
-                    canvas.drawRect(drawLeft - 2f, drawTop + 3f, drawLeft + drawW + 2f, drawTop + drawH + 5f, borderShadowPaint)
-                    val sheetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.WHITE
-                    }
-                    canvas.drawRect(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH, sheetPaint)
+                    if (isInfiniteCanvas) {
+                        // INFINITE 4-DIRECTION CANVAS (Left, Right, Top, Bottom — extends infinitely across entire viewport!)
+                        val cx = availW * 0.5f
+                        val cy = availH * 0.5f
+                        val px = panXAnim.value
+                        val py = panYAnim.value
+                        val visLeft = (0f - px - cx) / currentLiveScale + cx - 120f
+                        val visRight = (availW - px - cx) / currentLiveScale + cx + 120f
+                        val visTop = (0f - py - cy) / currentLiveScale + cy - 120f
+                        val visBottom = (availH - py - cy) / currentLiveScale + cy + 120f
 
-                    // 1. Base HD PDF Page Bitmap
-                    pageBitmap?.let { bmp ->
-                        if (!bmp.isRecycled) {
-                            canvas.drawBitmap(bmp, null, RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH), bmpPaint)
+                        val isWarmCream = notebookPaperStyle == com.example.core.database.NotebookPaperStyle.CREAM_PAPER
+                        val bgColor = when {
+                            isWarmCream -> android.graphics.Color.rgb(253, 248, 238)
+                            else -> android.graphics.Color.rgb(250, 250, 248)
+                        }
+                        val infiniteBgPaint = Paint().apply {
+                            color = bgColor
+                            style = Paint.Style.FILL
+                        }
+                        canvas.drawRect(visLeft, visTop, visRight, visBottom, infiniteBgPaint)
+
+                        // If an imported PDF page bitmap exists on this page, render it cleanly at the origin sheet
+                        if (notebookPaperStyle == null && pageBitmap != null && !pageBitmap.isRecycled) {
+                            canvas.drawBitmap(pageBitmap, null, RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH), bmpPaint)
+                        }
+
+                        // Procedural Infinite Paper Pattern (Redmi Notes Micro-Dot Matrix, Ruled Lines, or Graph Grid in all 4 directions!)
+                        val effectivePaperStyle = notebookPaperStyle ?: com.example.core.database.NotebookPaperStyle.DOTTED_MATRIX
+                        val baseStep = (drawW / 32f).coerceIn(22f, 46f)
+                        val visualStep = if (baseStep * currentLiveScale < 11f) baseStep * 2f else baseStep
+
+                        when (effectivePaperStyle) {
+                            com.example.core.database.NotebookPaperStyle.DOTTED_MATRIX,
+                            com.example.core.database.NotebookPaperStyle.BLANK_WHITE,
+                            com.example.core.database.NotebookPaperStyle.CREAM_PAPER -> {
+                                // Redmi Notes / Xiaomi Notes subtle micro-dot grid across the entire infinite canvas
+                                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(62, 140, 146, 156)
+                                    style = Paint.Style.FILL
+                                }
+                                val dotRadius = (1.35f / currentLiveScale.coerceIn(0.45f, 2.2f)).coerceIn(0.75f, 2.4f)
+                                val startCol = kotlin.math.floor((visLeft - drawLeft) / visualStep).toInt()
+                                val endCol = kotlin.math.ceil((visRight - drawLeft) / visualStep).toInt()
+                                val startRow = kotlin.math.floor((visTop - drawTop) / visualStep).toInt()
+                                val endRow = kotlin.math.ceil((visBottom - drawTop) / visualStep).toInt()
+                                // Cap iteration count for extreme zoom-out safety
+                                val colStride = max(1, (endCol - startCol) / 65)
+                                val rowStride = max(1, (endRow - startRow) / 85)
+                                var r = startRow
+                                while (r <= endRow) {
+                                    val y = drawTop + r * visualStep
+                                    var c = startCol
+                                    while (c <= endCol) {
+                                        val x = drawLeft + c * visualStep
+                                        canvas.drawCircle(x, y, dotRadius, dotPaint)
+                                        c += colStride
+                                    }
+                                    r += rowStride
+                                }
+                            }
+                            com.example.core.database.NotebookPaperStyle.LINED_RULED -> {
+                                val lineStep = (drawH / 26f).coerceIn(32f, 58f)
+                                val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = if (isWarmCream) {
+                                        android.graphics.Color.argb(80, 180, 142, 92)
+                                    } else {
+                                        android.graphics.Color.argb(72, 148, 163, 184)
+                                    }
+                                    strokeWidth = (1.1f / currentLiveScale).coerceIn(0.6f, 2.0f)
+                                }
+                                val startRow = kotlin.math.floor((visTop - drawTop) / lineStep).toInt()
+                                val endRow = kotlin.math.ceil((visBottom - drawTop) / lineStep).toInt()
+                                val rowStride = max(1, (endRow - startRow) / 90)
+                                var r = startRow
+                                while (r <= endRow) {
+                                    val y = drawTop + r * lineStep
+                                    canvas.drawLine(visLeft, y, visRight, y, rulePaint)
+                                    r += rowStride
+                                }
+                            }
+                            com.example.core.database.NotebookPaperStyle.GRID_GRAPH -> {
+                                val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(55, 148, 163, 184)
+                                    strokeWidth = (1.0f / currentLiveScale).coerceIn(0.55f, 1.8f)
+                                }
+                                val startCol = kotlin.math.floor((visLeft - drawLeft) / visualStep).toInt()
+                                val endCol = kotlin.math.ceil((visRight - drawLeft) / visualStep).toInt()
+                                val startRow = kotlin.math.floor((visTop - drawTop) / visualStep).toInt()
+                                val endRow = kotlin.math.ceil((visBottom - drawTop) / visualStep).toInt()
+                                val colStride = max(1, (endCol - startCol) / 70)
+                                val rowStride = max(1, (endRow - startRow) / 90)
+                                var c = startCol
+                                while (c <= endCol) {
+                                    val x = drawLeft + c * visualStep
+                                    canvas.drawLine(x, visTop, x, visBottom, gridPaint)
+                                    c += colStride
+                                }
+                                var r = startRow
+                                while (r <= endRow) {
+                                    val y = drawTop + r * visualStep
+                                    canvas.drawLine(visLeft, y, visRight, y, gridPaint)
+                                    r += rowStride
+                                }
+                            }
+                        }
+                    } else {
+                        // Standard Framed PDF Page Backdrop
+                        val borderShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.argb(34, 0, 0, 0)
+                        }
+                        canvas.drawRect(drawLeft - 2f, drawTop + 3f, drawLeft + drawW + 2f, drawTop + drawH + 5f, borderShadowPaint)
+                        val sheetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.WHITE
+                        }
+                        canvas.drawRect(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH, sheetPaint)
+
+                        // 1. Base HD PDF Page Bitmap
+                        pageBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) {
+                                canvas.drawBitmap(bmp, null, RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH), bmpPaint)
+                            }
+                        }
+
+                        // 2. Google Drive-Style Zero-Quality-Drop Zoom Vector Tile Overlay
+                        val tileBmp = zoomTileBitmap
+                        val tileNorm = zoomTileNormRect
+                        if (currentLiveScale > 1.15f && tileBmp != null && !tileBmp.isRecycled && tileNorm != null) {
+                            val tileDst = RectF(
+                                drawLeft + tileNorm.left * drawW,
+                                drawTop + tileNorm.top * drawH,
+                                drawLeft + tileNorm.right * drawW,
+                                drawTop + tileNorm.bottom * drawH
+                            )
+                            canvas.drawBitmap(tileBmp, null, tileDst, bmpPaint)
                         }
                     }
 
-                    // 2. Google Drive-Style Zero-Quality-Drop Zoom Vector Tile Overlay
-                    val tileBmp = zoomTileBitmap
-                    val tileNorm = zoomTileNormRect
-                    if (currentLiveScale > 1.15f && tileBmp != null && !tileBmp.isRecycled && tileNorm != null) {
-                        val tileDst = RectF(
-                            drawLeft + tileNorm.left * drawW,
-                            drawTop + tileNorm.top * drawH,
-                            drawLeft + tileNorm.right * drawW,
-                            drawTop + tileNorm.bottom * drawH
-                        )
-                        canvas.drawBitmap(tileBmp, null, tileDst, bmpPaint)
-                    }
-
-                    // 3. Committed Vector Annotations (uses 120Hz local eraser preview during active rubbing!)
+                    // 3. Committed Vector Annotations (uses 120Hz local eraser preview & 8-handle resize liveTransformOverrides!)
                     val baseAnnotations = erasingLiveAnnotations ?: annotations
-                    val staticAnns = if (draggingId != null) {
-                        baseAnnotations.filter { it.id != draggingId }
-                    } else {
-                        baseAnnotations
-                    }
+                    val staticAnns = baseAnnotations
+                        .filter { it.id != draggingId }
+                        .map { liveTransformOverrides[it.id] ?: it }
                     if (staticAnns.isNotEmpty()) {
                         canvas.save()
                         canvas.translate(drawLeft, drawTop)
@@ -1818,12 +2470,11 @@ fun PdfAnnotationCanvas(
                 }
             }
 
-            // LAYER 2 (120Hz ULTRA-FAST LIVE OVERLAY LAYER): Active Stroke, Drag Preview, Selection Box, Ruler & Laser
-            // Redraws ONLY the 1 active element during pen/pencil/highlight/drag — ZERO background redraw stall!
+            // LAYER 2 (120Hz/240Hz ULTRA-FAST LIVE OVERLAY LAYER): Zero-Alloc Active Stroke, Glass Ball Eraser, Google Keep 8-Handle Selection Box
             if (!activeSpread) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val canvas = drawContext.canvas.nativeCanvas
-                    val currentLiveScale = scaleAnim.value.coerceAtLeast(0.5f)
+                    val currentLiveScale = scaleAnim.value.coerceAtLeast(0.15f)
                     val drawLeft = pageRectLeft
                     val drawTop = pageRectTop
                     val drawW = pageRectWidth
@@ -1833,7 +2484,7 @@ fun PdfAnnotationCanvas(
                     canvas.save()
                     canvas.translate(drawLeft, drawTop)
 
-                    // 1. Currently dragged annotation (120Hz local preview)
+                    // 1. Currently dragged single annotation (120Hz local preview)
                     draggingAnnotation?.let { dragged ->
                         pdfEngine.drawAnnotationsOnAndroidCanvas(
                             canvas = canvas,
@@ -1843,24 +2494,19 @@ fun PdfAnnotationCanvas(
                         )
                     }
 
-                    // 2. Single Live Active Stroke while drawing (Pen, Pencil, Highlighter, Marker, Shape)
+                    // 2. Single Live Active Stroke while drawing — ZERO String encoding/decoding, + 1-Frame Hardware Predicted Tip!
                     if (isDrawingLive && livePoints.isNotEmpty()) {
                         val effTool = liveToolOverride ?: activeTool
-                        val previewAnn = AnnotationEntity(
-                            id = -1L,
-                            documentId = documentId,
-                            pageIndex = pageIndex,
-                            toolType = effTool.name,
-                            colorArgb = activeColorArgb,
-                            strokeWidth = activeStrokeWidth,
-                            opacity = activeOpacity.coerceIn(0.01f, 1.0f),
-                            pointsEncoded = NormalizedPoint.encodeList(livePoints)
-                        )
-                        pdfEngine.drawAnnotationsOnAndroidCanvas(
+                        pdfEngine.drawLiveStrokeDirectOnCanvas(
                             canvas = canvas,
                             width = drawW,
                             height = drawH,
-                            annotations = listOf(previewAnn)
+                            tool = effTool,
+                            colorArgb = activeColorArgb,
+                            strokeWidth = activeStrokeWidth,
+                            opacity = activeOpacity.coerceIn(0.01f, 1.0f),
+                            points = livePoints,
+                            predictedTip = predictedLiveTipNorm
                         )
                     }
 
@@ -1893,125 +2539,141 @@ fun PdfAnnotationCanvas(
                         if (isDrawingLive) {
                             val cx = cur.x * drawW
                             val cy = cur.y * drawH
-                            val radius = ((activeStrokeWidth * (drawW / 600f) * cur.pressure) * 0.65f + 7f).coerceIn(7f, 34f)
+                            val radius = ((activeStrokeWidth * (drawW / 600f) * cur.pressure) * 0.55f + 5f).coerceIn(5f, 28f)
                             val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                 color = activeColorArgb
-                                alpha = 180
+                                alpha = 155
                                 style = Paint.Style.STROKE
-                                strokeWidth = 2.2f / currentLiveScale
+                                strokeWidth = 1.8f / currentLiveScale
                             }
-                            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = activeColorArgb
-                                alpha = 42
-                                style = Paint.Style.FILL
-                            }
-                            canvas.drawCircle(cx, cy, radius, glowPaint)
                             canvas.drawCircle(cx, cy, radius, ringPaint)
                         }
                     }
 
-                    // 4B. REAL PHYSICAL RUBBER ERASER CRUMBS ("rubber er guro") + 3D TILTED RUBBER BLOCK ANIMATION!
+                    // 4B. TRANSPARENT 3D CRYSTAL GLASS BALL / GLOBE ERASER CURSOR ("like a glass ball") + Subtle Dust Crumbs!
                     if (eraserCrumbs.isNotEmpty() || (isPhysicalErasing && eraserCursorNorm != null)) {
                         val nowTick = eraserPhysicsTick.coerceAtLeast(System.currentTimeMillis())
                         if (eraserCrumbs.isNotEmpty()) {
-                            val crumbShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
                             val crumbFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
                             for (c in eraserCrumbs) {
                                 val lifeRatio = (1f - (nowTick - c.bornAtMs).toFloat() / c.lifeMs).coerceIn(0f, 1f)
                                 if (lifeRatio <= 0.02f) continue
                                 val px = c.xNorm * drawW
                                 val py = c.yNorm * drawH
-                                val sz = (c.sizePx / currentLiveScale).coerceIn(1.5f, 7f)
+                                val sz = (c.sizePx / currentLiveScale).coerceIn(1.4f, 5.5f)
                                 canvas.save()
                                 canvas.translate(px, py)
                                 canvas.rotate(c.angleDeg)
-                                crumbShadow.color = android.graphics.Color.argb((lifeRatio * 55).toInt(), 30, 24, 28)
-                                canvas.drawOval(RectF(-sz * 0.9f + 1f, -sz * 0.55f + 1.5f, sz * 0.9f + 1f, sz * 0.55f + 1.5f), crumbShadow)
                                 crumbFill.color = c.colorArgb
-                                crumbFill.alpha = (lifeRatio * 235).toInt().coerceIn(8, 235)
+                                crumbFill.alpha = (lifeRatio * 185).toInt().coerceIn(8, 185)
                                 canvas.drawRoundRect(RectF(-sz, -sz * 0.58f, sz, sz * 0.58f), sz * 0.5f, sz * 0.5f, crumbFill)
                                 canvas.restore()
                             }
                         }
 
-                        // 3D Physical Pink & Blue School Rubber Block + Precision Rub Footprint Ring
+                        // Transparent 3D Crystal Glass Ball / Globe Circle at Touch Position ("like a glass ball")
                         if (isPhysicalErasing) {
                             eraserCursorNorm?.let { cur ->
                                 val ex = cur.x * drawW
                                 val ey = cur.y * drawH
-                                val rubRadiusPx = (0.010f + (activeStrokeWidth.coerceIn(1.5f, 36f) / 36f) * 0.034f) * drawH
+                                val globeRadius = ((0.012f + (activeStrokeWidth.coerceIn(1.5f, 36f) / 36f) * 0.034f) * drawH)
+                                    .coerceAtLeast(16f / currentLiveScale)
 
-                                // Precision Circular Rub Footprint Ring on Paper
-                                val footFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.argb(32, 244, 114, 182)
+                                // 1. Soft refractive outer glass aura shadow on paper
+                                val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     style = Paint.Style.FILL
+                                    shader = android.graphics.RadialGradient(
+                                        ex + globeRadius * 0.14f,
+                                        ey + globeRadius * 0.18f,
+                                        globeRadius * 1.15f,
+                                        intArrayOf(
+                                            android.graphics.Color.argb(34, 15, 23, 42),
+                                            android.graphics.Color.argb(14, 56, 189, 248),
+                                            android.graphics.Color.TRANSPARENT
+                                        ),
+                                        floatArrayOf(0.55f, 0.85f, 1.0f),
+                                        android.graphics.Shader.TileMode.CLAMP
+                                    )
                                 }
-                                val footRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.argb(185, 219, 39, 119)
+                                canvas.drawCircle(ex + globeRadius * 0.08f, ey + globeRadius * 0.10f, globeRadius * 1.15f, auraPaint)
+
+                                // 2. Transparent 3D Glass Sphere Body (crystal clear center so ink underneath is 100% visible, refractive glass edge)
+                                val sphereBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    style = Paint.Style.FILL
+                                    shader = android.graphics.RadialGradient(
+                                        ex - globeRadius * 0.30f,
+                                        ey - globeRadius * 0.32f,
+                                        globeRadius * 1.32f,
+                                        intArrayOf(
+                                            android.graphics.Color.argb(72, 255, 255, 255),
+                                            android.graphics.Color.argb(18, 224, 242, 254),
+                                            android.graphics.Color.argb(26, 125, 211, 252),
+                                            android.graphics.Color.argb(92, 56, 189, 248)
+                                        ),
+                                        floatArrayOf(0.0f, 0.45f, 0.82f, 1.0f),
+                                        android.graphics.Shader.TileMode.CLAMP
+                                    )
+                                }
+                                canvas.drawCircle(ex, ey, globeRadius, sphereBodyPaint)
+
+                                // 3. Bottom-Right Internal Glass Caustic Reflection Glow
+                                val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    style = Paint.Style.FILL
+                                    shader = android.graphics.RadialGradient(
+                                        ex + globeRadius * 0.36f,
+                                        ey + globeRadius * 0.38f,
+                                        globeRadius * 0.58f,
+                                        intArrayOf(
+                                            android.graphics.Color.argb(86, 186, 230, 253),
+                                            android.graphics.Color.argb(24, 125, 211, 252),
+                                            android.graphics.Color.TRANSPARENT
+                                        ),
+                                        floatArrayOf(0.0f, 0.6f, 1.0f),
+                                        android.graphics.Shader.TileMode.CLAMP
+                                    )
+                                }
+                                canvas.drawCircle(ex, ey, globeRadius * 0.96f, causticPaint)
+
+                                // 4. Crisp Dual-Layer Refractive Crystal Rim (Outer Cyan-White Glass Edge + Inner Fresnel Ring)
+                                val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(215, 255, 255, 255)
                                     style = Paint.Style.STROKE
-                                    strokeWidth = (1.8f / currentLiveScale).coerceAtLeast(0.8f)
-                                    pathEffect = DashPathEffect(floatArrayOf(6f / currentLiveScale, 4f / currentLiveScale), 0f)
+                                    strokeWidth = (2.0f / currentLiveScale).coerceAtLeast(1.0f)
                                 }
-                                canvas.drawCircle(ex, ey, rubRadiusPx, footFill)
-                                canvas.drawCircle(ex, ey, rubRadiusPx, footRing)
-
-                                // Tilted 3D Rubber Block perched directly above the rubbing contact edge
-                                val blockScale = (1f / currentLiveScale).coerceIn(0.45f, 1.15f)
-                                val bw = (30f * blockScale).coerceAtLeast(16f)
-                                val bh = (46f * blockScale).coerceAtLeast(24f)
-                                val squashY = 1f - (eraserRubVelocity * 0.08f)
-
-                                canvas.save()
-                                canvas.translate(ex, ey)
-                                canvas.rotate(eraserTiltDeg)
-                                canvas.scale(1f / squashY, squashY)
-
-                                // Contact shadow on paper
-                                val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.argb(56, 15, 23, 42)
-                                    style = Paint.Style.FILL
-                                }
-                                canvas.drawOval(RectF(-bw * 0.55f, -5f * blockScale, bw * 0.72f, 8f * blockScale), shadowPaint)
-
-                                // Classic Soft Pink Rubber Tip (bottom rubbing half)
-                                val pinkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.rgb(244, 134, 165)
-                                    style = Paint.Style.FILL
-                                }
-                                val pinkRect = RectF(-bw * 0.5f, -bh * 0.52f, bw * 0.5f, 2f * blockScale)
-                                canvas.drawRoundRect(pinkRect, 6f * blockScale, 6f * blockScale, pinkPaint)
-
-                                // Classic Blue Abrasive Back Half
-                                val bluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.rgb(59, 130, 246)
-                                    style = Paint.Style.FILL
-                                }
-                                val blueRect = RectF(-bw * 0.5f, -bh, bw * 0.5f, -bh * 0.50f)
-                                canvas.drawRoundRect(blueRect, 6f * blockScale, 6f * blockScale, bluePaint)
-
-                                // Clean White Paper Grip Sleeve in Center
-                                val sleevePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.rgb(248, 250, 252)
-                                    style = Paint.Style.FILL
-                                }
-                                val sleeveRect = RectF(-bw * 0.52f, -bh * 0.68f, bw * 0.52f, -bh * 0.34f)
-                                canvas.drawRect(sleeveRect, sleevePaint)
-
-                                // Subtle 3D Outline & Edge Specular Highlight
-                                val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.argb(120, 30, 41, 59)
+                                val innerFresnelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(135, 56, 189, 248)
                                     style = Paint.Style.STROKE
-                                    strokeWidth = 1.4f * blockScale
+                                    strokeWidth = (1.3f / currentLiveScale).coerceAtLeast(0.7f)
                                 }
-                                canvas.drawRoundRect(RectF(-bw * 0.5f, -bh, bw * 0.5f, 2f * blockScale), 6f * blockScale, 6f * blockScale, outlinePaint)
+                                canvas.drawCircle(ex, ey, globeRadius, outerRimPaint)
+                                canvas.drawCircle(ex, ey, globeRadius * 0.94f, innerFresnelPaint)
 
-                                val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.argb(95, 255, 255, 255)
+                                // 5. Top-Left 3D Curved Glass Specular Highlight Arc & Pinpoint Glint Dot
+                                val specArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(210, 255, 255, 255)
+                                    style = Paint.Style.STROKE
+                                    strokeCap = Paint.Cap.ROUND
+                                    strokeWidth = (globeRadius * 0.13f).coerceIn(2.0f / currentLiveScale, 6.5f / currentLiveScale)
+                                }
+                                val arcInset = globeRadius * 0.24f
+                                val arcRect = RectF(
+                                    ex - globeRadius + arcInset,
+                                    ey - globeRadius + arcInset,
+                                    ex + globeRadius - arcInset,
+                                    ey + globeRadius - arcInset
+                                )
+                                canvas.drawArc(arcRect, 196f, 52f, false, specArcPaint)
+
+                                val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(235, 255, 255, 255)
                                     style = Paint.Style.FILL
                                 }
-                                canvas.drawRoundRect(RectF(-bw * 0.36f, -bh + 4f * blockScale, -bw * 0.14f, -4f * blockScale), 3f, 3f, sheenPaint)
-
-                                canvas.restore()
+                                canvas.drawCircle(
+                                    ex - globeRadius * 0.22f,
+                                    ey - globeRadius * 0.56f,
+                                    (globeRadius * 0.065f).coerceAtLeast(1.6f / currentLiveScale),
+                                    glintPaint
+                                )
                             }
                         }
                     }
@@ -2106,38 +2768,86 @@ fun PdfAnnotationCanvas(
                         }
                     }
 
-                    // 7. Selected Annotation Bounding Box (follows dragged position smoothly at 120Hz!)
-                    if (selectedAnnotationId != null) {
-                        val sel = draggingAnnotation?.takeIf { it.id == selectedAnnotationId }
-                            ?: annotations.firstOrNull { it.id == selectedAnnotationId }
-                        if (sel != null) {
-                            val pts = sel.getPoints()
-                            if (pts.isNotEmpty()) {
-                                val pad = 14f
-                                val isCenteredOverlay = sel.toolType == AnnotationToolType.STAMP.name || sel.toolType == AnnotationToolType.SIGNATURE.name
-                                val halfW = if (isCenteredOverlay) drawW * 0.16f * sel.scaleFactor else 0f
-                                val halfH = if (isCenteredOverlay) drawW * 0.08f * sel.scaleFactor else 0f
-                                val extraTextW = when (sel.toolType) {
-                                    AnnotationToolType.TEXT.name -> drawW * 0.56f * sel.scaleFactor
-                                    AnnotationToolType.STICKY_NOTE.name -> drawW * 0.24f
-                                    else -> 0f
-                                }
-                                val extraTextH = when (sel.toolType) {
-                                    AnnotationToolType.TEXT.name -> drawH * 0.048f * sel.scaleFactor
-                                    AnnotationToolType.STICKY_NOTE.name -> drawH * 0.09f
-                                    else -> 0f
-                                }
-                                val minX = pts.minOf { it.x } * drawW - pad - halfW
-                                val maxX = (pts.maxOf { it.x } * drawW + pad + halfW + extraTextW).coerceAtMost(drawW - 6f)
-                                val minY = pts.minOf { it.y } * drawH - pad - halfH
-                                val maxY = (pts.maxOf { it.y } * drawH + pad + halfH + extraTextH).coerceAtMost(drawH - 6f)
-                                val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.parseColor("#EA580C")
-                                    style = Paint.Style.STROKE
-                                    strokeWidth = 2.6f / currentLiveScale
-                                    pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f)
-                                }
-                                canvas.drawRoundRect(minX, minY, maxX, maxY, 8f, 8f, selPaint)
+                    // 7A. Live Marquee Selection Drag Rectangle (Google Keep Dashed Blue Selection Box)
+                    val mStart = marqueeStartNorm
+                    val mCurr = marqueeCurrentNorm
+                    if (mStart != null && mCurr != null) {
+                        val leftPx = min(mStart.x, mCurr.x) * drawW
+                        val rightPx = max(mStart.x, mCurr.x) * drawW
+                        val topPx = min(mStart.y, mCurr.y) * drawH
+                        val bottomPx = max(mStart.y, mCurr.y) * drawH
+                        val marqueeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.argb(26, 37, 99, 235)
+                            style = Paint.Style.FILL
+                        }
+                        val marqueeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.parseColor("#2563EB")
+                            style = Paint.Style.STROKE
+                            strokeWidth = 2.0f / currentLiveScale
+                            pathEffect = DashPathEffect(floatArrayOf(10f / currentLiveScale, 6f / currentLiveScale), 0f)
+                        }
+                        canvas.drawRect(leftPx, topPx, rightPx, bottomPx, marqueeFill)
+                        canvas.drawRect(leftPx, topPx, rightPx, bottomPx, marqueeStroke)
+                    }
+
+                    // 7B. GOOGLE KEEP BLUE SELECTION BOUNDING BOX WITH 8 SOLID BLUE SQUARE RESIZE HANDLES + TOP STEM
+                    val activeSelIds = if (multiSelectedIds.isNotEmpty()) {
+                        multiSelectedIds
+                    } else {
+                        setOfNotNull(selectedAnnotationId)
+                    }
+                    if (activeSelIds.isNotEmpty()) {
+                        val selectedAnns = annotations
+                            .filter { it.id in activeSelIds }
+                            .map { liveTransformOverrides[it.id] ?: (draggingAnnotation?.takeIf { d -> d.id == it.id } ?: it) }
+                        val normBox = computeSelectionBoundsNorm(selectedAnns)
+                        if (normBox != null) {
+                            val minX = normBox.left * drawW
+                            val maxX = normBox.right * drawW
+                            val minY = normBox.top * drawH
+                            val maxY = normBox.bottom * drawH
+                            val midX = (minX + maxX) * 0.5f
+                            val midY = (minY + maxY) * 0.5f
+
+                            val googleBlue = android.graphics.Color.parseColor("#2B6CB0").let {
+                                android.graphics.Color.rgb(43, 118, 235)
+                            }
+                            val frameStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = googleBlue
+                                style = Paint.Style.STROKE
+                                strokeWidth = (2.2f / currentLiveScale).coerceAtLeast(1.1f)
+                            }
+                            val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = googleBlue
+                                style = Paint.Style.FILL
+                            }
+                            val handleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.WHITE
+                                style = Paint.Style.STROKE
+                                strokeWidth = (1.3f / currentLiveScale).coerceAtLeast(0.6f)
+                            }
+
+                            // Crisp solid blue bounding rectangle + top anchor stem (exactly like Google Keep Screenshot 3!)
+                            canvas.drawRect(minX, minY, maxX, maxY, frameStrokePaint)
+                            val stemLen = (24f / currentLiveScale).coerceAtLeast(10f)
+                            canvas.drawLine(midX, minY - stemLen, midX, minY, frameStrokePaint)
+
+                            // 8 Solid Blue Square Resize Handles (4 Corners + 4 Midpoints)
+                            val halfHandle = (7.5f / currentLiveScale).coerceIn(3.5f, 16f)
+                            val handleCenters = arrayOf(
+                                minX to minY, // Top-Left
+                                midX to minY, // Top-Center
+                                maxX to minY, // Top-Right
+                                minX to midY, // Mid-Left
+                                maxX to midY, // Mid-Right
+                                minX to maxY, // Bottom-Left
+                                midX to maxY, // Bottom-Center
+                                maxX to maxY  // Bottom-Right
+                            )
+                            for ((hx, hy) in handleCenters) {
+                                val hr = RectF(hx - halfHandle, hy - halfHandle, hx + halfHandle, hy + halfHandle)
+                                canvas.drawRect(hr, handleFillPaint)
+                                canvas.drawRect(hr, handleBorderPaint)
                             }
                         }
                     }
@@ -2148,3 +2858,4 @@ fun PdfAnnotationCanvas(
         }
     }
 }
+

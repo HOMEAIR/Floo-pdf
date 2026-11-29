@@ -24,6 +24,7 @@ enum class AnnotationToolType(val displayName: String) {
     NONE("Read"),
     TEXT_EDIT("Edit Text"),
     PEN("Pen"),
+    FOUNTAIN_PEN("Fountain"),
     PENCIL("Pencil"),
     HIGHLIGHTER("Highlight"),
     MARKER("Marker"),

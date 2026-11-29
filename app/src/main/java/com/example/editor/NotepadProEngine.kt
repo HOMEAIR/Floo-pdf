@@ -315,16 +315,22 @@ object HighlighterStraightener {
 }
 
 /**
- * Apple iPad Notes-style Instant Auto-Shape Recognizer:
- * Detects clean Lines, Circles/Ovals, and Rectangles/Squares from freehand strokes.
+ * Redmi Notes / Apple iPad Notes Draw-and-Hold Geometric Shape Perfection Engine:
+ * Detects clean Triangles (3 corners), Rotated Diamonds / Rectangles / Squares (4 corners),
+ * Circles / Ovals, and Straight Lines when the user holds their finger still at the end of a stroke,
+ * and generates a smooth perfected polyline that preserves the active Pencil / Fountain Pen / Pen texture!
  */
 object SmartShapeRecognizer {
     data class RecognizedShape(
         val toolType: AnnotationToolType,
-        val points: List<NormalizedPoint>
+        val points: List<NormalizedPoint>,
+        val shapeLabel: String = ""
     )
 
-    fun recognize(points: List<NormalizedPoint>): RecognizedShape? {
+    fun recognize(
+        points: List<NormalizedPoint>,
+        preserveBrushTool: AnnotationToolType? = null
+    ): RecognizedShape? {
         if (points.size < 6) return null
         val first = points.first()
         val last = points.last()
@@ -333,7 +339,7 @@ object SmartShapeRecognizer {
         for (i in 1 until points.size) {
             pathLen += hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
         }
-        if (pathLen < 0.06f) return null
+        if (pathLen < 0.045f) return null
 
         val minX = points.minOf { it.x }
         val maxX = points.maxOf { it.x }
@@ -345,70 +351,342 @@ object SmartShapeRecognizer {
         val startEndDist = hypot(last.x - first.x, last.y - first.y)
 
         // 1. Straight Line: path length almost equals direct endpoint distance
-        if (startEndDist > 0.055f && (pathLen / startEndDist) < 1.11f) {
-            // Gently snap near-horizontal or near-vertical lines to exact 0° / 90°
+        if (startEndDist > 0.045f && (pathLen / startEndDist) < 1.13f) {
             val dx = abs(last.x - first.x)
             val dy = abs(last.y - first.y)
             val snappedEnd = when {
-                dy < dx * 0.12f -> last.copy(y = first.y)
-                dx < dy * 0.12f -> last.copy(x = first.x)
+                dy < dx * 0.11f -> last.copy(y = first.y)
+                dx < dy * 0.11f -> last.copy(x = first.x)
                 else -> last
             }
+            val outTool = preserveBrushTool ?: AnnotationToolType.LINE
+            val linePts = if (preserveBrushTool != null) {
+                interpolateSegment(first, snappedEnd, steps = 28)
+            } else {
+                listOf(first.copy(pressure = 1f), snappedEnd.copy(pressure = 1f))
+            }
             return RecognizedShape(
-                toolType = AnnotationToolType.LINE,
-                points = listOf(first.copy(pressure = 1f), snappedEnd.copy(pressure = 1f))
+                toolType = outTool,
+                points = linePts,
+                shapeLabel = "Line"
             )
         }
 
-        // 2. Closed Shapes (Circle/Oval vs Rectangle/Square)
-        val isClosed = startEndDist < diag * 0.28f && bw > 0.045f && bh > 0.045f
-        if (isClosed) {
-            val cx = (minX + maxX) * 0.5f
-            val cy = (minY + maxY) * 0.5f
-            val rx = bw * 0.5f
-            val ry = bh * 0.5f
-
-            // Measure normalized distance to ellipse boundary vs rectangle boundary
-            var ellipseErr = 0f
-            var rectErr = 0f
-            for (p in points) {
-                val nx = (p.x - cx) / rx
-                val ny = (p.y - cy) / ry
-                ellipseErr += abs(hypot(nx, ny) - 1f)
-
-                val dxEdge = min(abs(p.x - minX), abs(p.x - maxX)) / rx
-                val dyEdge = min(abs(p.y - minY), abs(p.y - maxY)) / ry
-                rectErr += min(dxEdge, dyEdge)
+        // Check if stroke forms a closed loop (either end is near start, or end crosses near early portion of stroke)
+        var loopStartIdx = 0
+        var minCloseDist = startEndDist
+        val earlySearchLimit = (points.size * 0.30f).toInt().coerceAtLeast(1)
+        for (i in 0 until earlySearchLimit) {
+            val d = hypot(last.x - points[i].x, last.y - points[i].y)
+            if (d < minCloseDist) {
+                minCloseDist = d
+                loopStartIdx = i
             }
-            ellipseErr /= points.size
-            rectErr /= points.size
+        }
 
-            if (ellipseErr < 0.20f && ellipseErr <= rectErr * 1.15f) {
-                return RecognizedShape(
-                    toolType = AnnotationToolType.CIRCLE,
-                    points = listOf(NormalizedPoint(minX, minY, 1f), NormalizedPoint(maxX, maxY, 1f))
+        val isClosed = minCloseDist < diag * 0.36f && bw > 0.032f && bh > 0.032f && pathLen > diag * 1.55f
+        if (!isClosed) return null
+
+        val loopPoints = if (loopStartIdx > 0 && points.size - loopStartIdx >= 8) {
+            points.subList(loopStartIdx, points.size)
+        } else {
+            points
+        }
+
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val rx = bw * 0.5f
+        val ry = bh * 0.5f
+
+        // Measure ellipse fit error
+        var ellipseErr = 0f
+        for (p in loopPoints) {
+            val nx = (p.x - cx) / rx
+            val ny = (p.y - cy) / ry
+            ellipseErr += abs(hypot(nx, ny) - 1f)
+        }
+        ellipseErr /= loopPoints.size
+
+        // Extract dominant corner vertices of the closed loop using Ramer-Douglas-Peucker simplification
+        val corners = extractClosedPolygonCorners(loopPoints, diag)
+
+        // 2. TRIANGLE Detection (3 distinct corners — just like Redmi Notes!)
+        if (corners.size == 3 && ellipseErr > 0.075f) {
+            val regularizedTri = regularizeTriangleEdges(corners)
+            val triPoly = buildClosedPolygonPolyline(regularizedTri, stepsPerEdge = 26)
+            return RecognizedShape(
+                toolType = preserveBrushTool ?: AnnotationToolType.PEN,
+                points = triPoly,
+                shapeLabel = "Triangle"
+            )
+        }
+
+        // 3. QUADRILATERAL / ROTATED DIAMOND / SQUARE / RECTANGLE Detection (4 distinct corners)
+        if (corners.size == 4 && ellipseErr > 0.082f) {
+            val regularizedQuad = regularizeOrientedRectangle(corners)
+            val outTool = preserveBrushTool ?: AnnotationToolType.PEN
+            val quadPoly = buildClosedPolygonPolyline(regularizedQuad, stepsPerEdge = 24)
+            return RecognizedShape(
+                toolType = outTool,
+                points = quadPoly,
+                shapeLabel = "Rectangle"
+            )
+        }
+
+        // 4. CIRCLE / OVAL Detection
+        if (ellipseErr < 0.23f || (corners.size >= 5 && ellipseErr < 0.27f)) {
+            val isNearCircle = abs(bw - bh) / max(bw, bh) < 0.16f
+            val finalRx = if (isNearCircle) (rx + ry) * 0.5f else rx
+            val finalRy = if (isNearCircle) (rx + ry) * 0.5f else ry
+            return if (preserveBrushTool != null) {
+                val steps = 72
+                val circlePoly = (0..steps).map { idx ->
+                    val ang = (2.0 * PI * idx) / steps
+                    NormalizedPoint(
+                        x = cx + finalRx * cos(ang).toFloat(),
+                        y = cy + finalRy * sin(ang).toFloat(),
+                        pressure = 0.92f
+                    )
+                }
+                RecognizedShape(
+                    toolType = preserveBrushTool,
+                    points = circlePoly,
+                    shapeLabel = if (isNearCircle) "Circle" else "Oval"
                 )
-            }
-            if (rectErr < 0.19f) {
-                return RecognizedShape(
-                    toolType = AnnotationToolType.RECTANGLE,
-                    points = listOf(NormalizedPoint(minX, minY, 1f), NormalizedPoint(maxX, maxY, 1f))
+            } else {
+                RecognizedShape(
+                    toolType = AnnotationToolType.CIRCLE,
+                    points = listOf(
+                        NormalizedPoint(cx - finalRx, cy - finalRy, 1f),
+                        NormalizedPoint(cx + finalRx, cy + finalRy, 1f)
+                    ),
+                    shapeLabel = if (isNearCircle) "Circle" else "Oval"
                 )
             }
         }
+
+        // Fallback: if 3 corners were found even with slightly lower ellipseErr, snap to Triangle
+        if (corners.size == 3) {
+            val regularizedTri = regularizeTriangleEdges(corners)
+            return RecognizedShape(
+                toolType = preserveBrushTool ?: AnnotationToolType.PEN,
+                points = buildClosedPolygonPolyline(regularizedTri, stepsPerEdge = 26),
+                shapeLabel = "Triangle"
+            )
+        }
+
         return null
+    }
+
+    private fun extractClosedPolygonCorners(loopPoints: List<NormalizedPoint>, diag: Float): List<NormalizedPoint> {
+        if (loopPoints.size < 6) return emptyList()
+        // Simplify open chain from first to last with RDP
+        val eps = (diag * 0.072f).coerceAtLeast(0.012f)
+        val simplified = rdpSimplify(loopPoints, eps).toMutableList()
+        // If last vertex is close to first vertex (closure), drop last
+        if (simplified.size > 2 && hypot(simplified.last().x - simplified.first().x, simplified.last().y - simplified.first().y) < diag * 0.25f) {
+            simplified.removeAt(simplified.lastIndex)
+        }
+        if (simplified.size < 3) return simplified
+
+        // Iteratively remove vertices with very flat turn angles (> 148° interior collinearity) or too close together
+        var changed = true
+        while (changed && simplified.size > 3) {
+            changed = false
+            val n = simplified.size
+            for (i in 0 until n) {
+                val prev = simplified[(i - 1 + n) % n]
+                val curr = simplified[i]
+                val next = simplified[(i + 1) % n]
+                val dPrev = hypot(curr.x - prev.x, curr.y - prev.y)
+                if (dPrev < diag * 0.14f) {
+                    simplified.removeAt(i)
+                    changed = true
+                    break
+                }
+                val v1x = curr.x - prev.x
+                val v1y = curr.y - prev.y
+                val v2x = next.x - curr.x
+                val v2y = next.y - curr.y
+                val len1 = hypot(v1x, v1y).coerceAtLeast(1e-5f)
+                val len2 = hypot(v2x, v2y).coerceAtLeast(1e-5f)
+                val cosTurn = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1f, 1f)
+                // If deflection angle is less than ~28 degrees (cosTurn > 0.88f), it's along a straight side, not a corner
+                if (cosTurn > 0.87f) {
+                    simplified.removeAt(i)
+                    changed = true
+                    break
+                }
+            }
+        }
+        return simplified
+    }
+
+    private fun rdpSimplify(pts: List<NormalizedPoint>, epsilon: Float): List<NormalizedPoint> {
+        if (pts.size < 3) return pts
+        val first = pts.first()
+        val last = pts.last()
+        var maxDist = -1f
+        var index = 0
+        for (i in 1 until pts.lastIndex) {
+            val d = perpendicularDistance(pts[i], first, last)
+            if (d > maxDist) {
+                maxDist = d
+                index = i
+            }
+        }
+        return if (maxDist > epsilon) {
+            val left = rdpSimplify(pts.subList(0, index + 1), epsilon)
+            val right = rdpSimplify(pts.subList(index, pts.size), epsilon)
+            left.dropLast(1) + right
+        } else {
+            listOf(first, last)
+        }
+    }
+
+    private fun perpendicularDistance(pt: NormalizedPoint, lineStart: NormalizedPoint, lineEnd: NormalizedPoint): Float {
+        val dx = lineEnd.x - lineStart.x
+        val dy = lineEnd.y - lineStart.y
+        val mag = hypot(dx, dy)
+        if (mag < 1e-6f) return hypot(pt.x - lineStart.x, pt.y - lineStart.y)
+        val u = (((pt.x - lineStart.x) * dx + (pt.y - lineStart.y) * dy) / (mag * mag)).coerceIn(0f, 1f)
+        val projX = lineStart.x + u * dx
+        val projY = lineStart.y + u * dy
+        return hypot(pt.x - projX, pt.y - projY)
+    }
+
+    /**
+     * Regularizes a 3-vertex triangle: if any edge is within ~7.5° of horizontal or vertical,
+     * snaps that edge to clean horizontal or vertical (matching Redmi Notes right/isosceles triangles).
+     */
+    private fun regularizeTriangleEdges(corners: List<NormalizedPoint>): List<NormalizedPoint> {
+        if (corners.size != 3) return corners
+        val out = corners.toMutableList()
+        for (i in 0 until 3) {
+            val a = out[i]
+            val b = out[(i + 1) % 3]
+            val dx = abs(b.x - a.x)
+            val dy = abs(b.y - a.y)
+            if (dx > 0.02f && dy < dx * 0.13f) {
+                val avgY = (a.y + b.y) * 0.5f
+                out[i] = a.copy(y = avgY)
+                out[(i + 1) % 3] = b.copy(y = avgY)
+            } else if (dy > 0.02f && dx < dy * 0.13f) {
+                val avgX = (a.x + b.x) * 0.5f
+                out[i] = a.copy(x = avgX)
+                out[(i + 1) % 3] = b.copy(x = avgX)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Regularizes a 4-vertex quadrilateral into a crisp 90°-cornered rectangle or square
+     * while preserving its natural rotation angle (so tilted diamonds stay tilted diamonds!).
+     */
+    private fun regularizeOrientedRectangle(corners: List<NormalizedPoint>): List<NormalizedPoint> {
+        if (corners.size != 4) return corners
+        val cx = corners.map { it.x }.average().toFloat()
+        val cy = corners.map { it.y }.average().toFloat()
+
+        // Determine dominant edge orientation angle from the first edge
+        val e0x = corners[1].x - corners[0].x
+        val e0y = corners[1].y - corners[0].y
+        var angle = atan2(e0y.toDouble(), e0x.toDouble()).toFloat()
+
+        // Snap near-axis-aligned angles (within 8 degrees of 0, 90, 180, -90) to exact axis alignment
+        val deg = Math.toDegrees(angle.toDouble()).toFloat()
+        val nearest90 = kotlin.math.round(deg / 90f) * 90f
+        if (abs(deg - nearest90) <= 8.5f) {
+            angle = Math.toRadians(nearest90.toDouble()).toFloat()
+        }
+
+        val cosA = cos(angle)
+        val sinA = sin(angle)
+
+        var minU = Float.MAX_VALUE
+        var maxU = -Float.MAX_VALUE
+        var minV = Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+        for (p in corners) {
+            val dx = p.x - cx
+            val dy = p.y - cy
+            val u = dx * cosA + dy * sinA
+            val v = -dx * sinA + dy * cosA
+            if (u < minU) minU = u
+            if (u > maxU) maxU = u
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+
+        var halfU = (maxU - minU) * 0.5f
+        var halfV = (maxV - minV) * 0.5f
+        // If nearly square (within 14%), snap to equal sides
+        if (abs(halfU - halfV) / max(halfU, halfV).coerceAtLeast(1e-4f) < 0.14f) {
+            val avgHalf = (halfU + halfV) * 0.5f
+            halfU = avgHalf
+            halfV = avgHalf
+        }
+
+        fun toWorld(u: Float, v: Float): NormalizedPoint {
+            val wx = cx + u * cosA - v * sinA
+            val wy = cy + u * sinA + v * cosA
+            return NormalizedPoint(wx, wy, 0.92f)
+        }
+
+        return listOf(
+            toWorld(-halfU, -halfV),
+            toWorld(halfU, -halfV),
+            toWorld(halfU, halfV),
+            toWorld(-halfU, halfV)
+        )
+    }
+
+    private fun interpolateSegment(a: NormalizedPoint, b: NormalizedPoint, steps: Int): List<NormalizedPoint> {
+        return (0..steps).map { idx ->
+            val t = idx.toFloat() / steps
+            NormalizedPoint(
+                x = a.x + (b.x - a.x) * t,
+                y = a.y + (b.y - a.y) * t,
+                pressure = 0.90f
+            )
+        }
+    }
+
+    private fun buildClosedPolygonPolyline(vertices: List<NormalizedPoint>, stepsPerEdge: Int): List<NormalizedPoint> {
+        if (vertices.isEmpty()) return emptyList()
+        val result = ArrayList<NormalizedPoint>(vertices.size * stepsPerEdge + 2)
+        val n = vertices.size
+        for (i in 0 until n) {
+            val a = vertices[i]
+            val b = vertices[(i + 1) % n]
+            val limit = if (i == n - 1) stepsPerEdge else stepsPerEdge - 1
+            for (s in 0..limit) {
+                val t = s.toFloat() / stepsPerEdge
+                result.add(
+                    NormalizedPoint(
+                        x = a.x + (b.x - a.x) * t,
+                        y = a.y + (b.y - a.y) * t,
+                        pressure = 0.92f
+                    )
+                )
+            }
+        }
+        return result
     }
 }
 
 /**
  * Samsung Notes-style "Straighten & Align Handwriting" Engine:
- * Clusters freehand Pen/Pencil strokes into horizontal text rows, deskews tilted rows to 0°,
+ * Clusters freehand Pen/Pencil/Fountain strokes into horizontal text rows, deskews tilted rows to 0°,
  * and aligns every row cleanly onto evenly spaced horizontal baselines.
  */
 object SamsungHandwritingAligner {
     fun alignPageHandwriting(pageAnnotations: List<AnnotationEntity>): List<AnnotationEntity> {
         val strokeAnns = pageAnnotations.filter {
-            it.toolType == AnnotationToolType.PEN.name || it.toolType == AnnotationToolType.PENCIL.name
+            it.toolType == AnnotationToolType.PEN.name ||
+                it.toolType == AnnotationToolType.FOUNTAIN_PEN.name ||
+                it.toolType == AnnotationToolType.PENCIL.name
         }
         if (strokeAnns.isEmpty()) return emptyList()
 
