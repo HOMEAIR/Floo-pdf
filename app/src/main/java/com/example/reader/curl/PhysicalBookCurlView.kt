@@ -12,10 +12,12 @@ import android.graphics.RectF
 import android.graphics.Shader
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
@@ -27,14 +29,18 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.testTag
 import com.example.core.database.ReaderColorFilterMode
+import com.example.core.display.LocalRefreshRateBooster
+import com.example.editor.rubberBandResistance
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -68,12 +74,18 @@ fun PhysicalBookCurlView(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val boostRefreshRate by rememberUpdatedState(LocalRefreshRateBooster.current)
 
     var isCurling by remember { mutableStateOf(false) }
     var isTurningForward by remember { mutableStateOf(true) }
     var anchorCornerY by remember { mutableFloatStateOf(1f) }
     val curlXAnim = remember { Animatable(1f) }
     val curlYAnim = remember { Animatable(1f) }
+
+    // Butter rubber-band live pinch-in/out animatables (120Hz draw-phase graphicsLayer)
+    val rubberScaleAnim = remember { Animatable(1f) }
+    val rubberPanXAnim = remember { Animatable(0f) }
+    val rubberPanYAnim = remember { Animatable(0f) }
 
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
@@ -110,7 +122,10 @@ fun PhysicalBookCurlView(
                     var totalDragDy = 0f
                     var dragStarted = false
                     var pinchDetected = false
-                    var accumulatedZoom = 1f
+                    var handedOffZoom = false
+                    var rawPinchScale = 1f
+                    var rawPanX = 0f
+                    var rawPanY = 0f
                     var forwardDirection = normStartX >= 0.45f
 
                     while (true) {
@@ -121,19 +136,45 @@ fun PhysicalBookCurlView(
                             break
                         }
 
-                        // Detect 2-finger pinch-to-zoom immediately!
+                        // Butter Rubber-Band 2-finger pinch-in & pinch-out right in 3D Book Mode!
                         if (pressedChanges.size >= 2) {
                             pinchDetected = true
+                            boostRefreshRate()
                             if (isCurling) {
                                 isCurling = false
                             }
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            if (abs(zoomChange - 1f) > 0.005f) {
-                                accumulatedZoom = (accumulatedZoom * zoomChange).coerceIn(1f, 5.0f)
-                                if (accumulatedZoom > 1.06f) {
-                                    onRequestZoom(accumulatedZoom, panChange)
-                                }
+                            val centroid = event.calculateCentroid(useCurrent = true)
+
+                            val prevVisual = rubberScaleAnim.value.coerceAtLeast(0.5f)
+                            rawPinchScale = (rawPinchScale * zoomChange).coerceIn(0.45f, 3.0f)
+                            val visualScale = if (rawPinchScale < 1f) {
+                                1f - rubberBandResistance(1f - rawPinchScale, 0.22f)
+                            } else {
+                                rawPinchScale
+                            }
+
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 0.5f
+                            val relCx = centroid.x - cx
+                            val relCy = centroid.y - cy
+                            val ratio = visualScale / prevVisual
+                            rawPanX = relCx - (relCx - rawPanX) * ratio + panChange.x
+                            rawPanY = relCy - (relCy - rawPanY) * ratio + panChange.y
+
+                            val visualPanX = rubberBandResistance(rawPanX, size.width * 0.18f)
+                            val visualPanY = rubberBandResistance(rawPanY, size.height * 0.18f)
+
+                            scope.launch {
+                                rubberScaleAnim.snapTo(visualScale)
+                                rubberPanXAnim.snapTo(visualPanX)
+                                rubberPanYAnim.snapTo(visualPanY)
+                            }
+
+                            if (!handedOffZoom && rawPinchScale > 1.12f) {
+                                handedOffZoom = true
+                                onRequestZoom(rawPinchScale.coerceIn(1.15f, 5.0f), Offset(rawPanX, rawPanY))
                             }
                             event.changes.forEach { it.consume() }
                             continue
@@ -160,6 +201,7 @@ fun PhysicalBookCurlView(
 
                         if (dragStarted) {
                             change.consume()
+                            boostRefreshRate()
                             val curNormX = ((change.position.x - bookLeftPx) / bw).coerceIn(-0.88f, 0.99f)
                             val curNormY = ((change.position.y - bookTopPx) / bh).coerceIn(0.03f, 0.97f)
                             scope.launch {
@@ -175,7 +217,16 @@ fun PhysicalBookCurlView(
                         }
                     }
 
-                    if (pinchDetected) return@awaitEachGesture
+                    if (pinchDetected) {
+                        // Silky rubber spring bounce-back when released after pinch-in or subtle pinch-out
+                        val bounceSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 360f)
+                        scope.launch {
+                            launch { rubberScaleAnim.animateTo(1f, bounceSpring) }
+                            launch { rubberPanXAnim.animateTo(0f, bounceSpring) }
+                            launch { rubberPanYAnim.animateTo(0f, bounceSpring) }
+                        }
+                        return@awaitEachGesture
+                    }
 
                     val velocityX = velocityTracker.calculateVelocity().x
                     val isTap = !dragStarted && hypot(totalDragDx, totalDragDy) < 22f
@@ -188,7 +239,15 @@ fun PhysicalBookCurlView(
                         if (isDoubleTap) {
                             pendingSingleTapJob?.cancel()
                             lastTapTimeMs = 0L
-                            onRequestZoom(2.25f, Offset.Zero)
+                            boostRefreshRate()
+                            val targetZoom = 2.45f
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 0.5f
+                            val focalPan = Offset(
+                                x = (cx - down.position.x) * (targetZoom - 1f),
+                                y = (cy - down.position.y) * (targetZoom - 1f)
+                            )
+                            onRequestZoom(targetZoom, focalPan)
                         } else {
                             lastTapTimeMs = now
                             lastTapPos = down.position
@@ -197,6 +256,7 @@ fun PhysicalBookCurlView(
                                 delay(230L)
                                 when {
                                     normStartX > 0.80f && canTurnNext -> {
+                                        boostRefreshRate()
                                         isTurningForward = true
                                         anchorCornerY = if (normStartY > 0.5f) 1f else 0f
                                         isCurling = true
@@ -301,7 +361,16 @@ fun PhysicalBookCurlView(
                 }
             }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = rubberScaleAnim.value
+                    scaleY = rubberScaleAnim.value
+                    translationX = rubberPanXAnim.value
+                    translationY = rubberPanYAnim.value
+                }
+        ) {
             val canvas = drawContext.canvas.nativeCanvas
             val totalW = size.width
             val totalH = size.height

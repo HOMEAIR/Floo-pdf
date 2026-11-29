@@ -8,6 +8,8 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,7 +19,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,8 +123,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,13 +159,16 @@ import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
 import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.ReadingLayoutMode
+import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampPayload
 import com.example.core.database.StampStyle
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
+import com.example.core.display.LocalRefreshRateBooster
 import com.example.editor.PdfAnnotationCanvas
+import com.example.editor.rubberBandResistance
 import com.example.pdf.engine.PdfEngine
 import com.example.pdf.engine.PdfMetadataInfo
 import com.example.pdf.engine.PdfSearchResult
@@ -176,9 +188,12 @@ import com.example.ui.theme.rememberSilkyFlingBehavior
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -515,7 +530,7 @@ fun ReaderEditorScreen(
                 useInteractiveCanvas -> {
                     when {
                         settings.defaultReadingLayout == ReadingLayoutMode.SINGLE_HORIZONTAL &&
-                            activeTool == AnnotationToolType.NONE && zoomScale <= 1.03f -> {
+                            activeTool == AnnotationToolType.NONE -> {
                             val pagerState = rememberPagerState(initialPage = currentPageIndex) { totalPages }
                             LaunchedEffect(currentPageIndex) {
                                 if (pagerState.currentPage != currentPageIndex) {
@@ -529,6 +544,7 @@ fun ReaderEditorScreen(
                             }
                             HorizontalPager(
                                 state = pagerState,
+                                userScrollEnabled = zoomScale <= 1.03f,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
@@ -590,7 +606,7 @@ fun ReaderEditorScreen(
                         }
 
                         settings.defaultReadingLayout == ReadingLayoutMode.SINGLE_VERTICAL &&
-                            activeTool == AnnotationToolType.NONE && zoomScale <= 1.03f -> {
+                            activeTool == AnnotationToolType.NONE -> {
                             val pagerState = rememberPagerState(initialPage = currentPageIndex) { totalPages }
                             LaunchedEffect(currentPageIndex) {
                                 if (pagerState.currentPage != currentPageIndex) {
@@ -604,6 +620,7 @@ fun ReaderEditorScreen(
                             }
                             VerticalPager(
                                 state = pagerState,
+                                userScrollEnabled = zoomScale <= 1.03f,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
@@ -732,7 +749,7 @@ fun ReaderEditorScreen(
                             )
                         },
                         onRequestZoom = { requestedScale, requestedOffset ->
-                            zoomScale = requestedScale.coerceIn(1.25f, 5.0f)
+                            zoomScale = requestedScale.coerceIn(1.15f, 5.0f)
                             panOffset = requestedOffset
                         },
                         onCenterTap = { showChromeBars = !showChromeBars }
@@ -1269,6 +1286,7 @@ fun ReaderEditorScreen(
             },
             onToggleLandscapeSpread = { viewModel.updateLandscapeTwoPageSpread(it) },
             onSelectRenderQuality = { viewModel.updatePdfRenderQuality(it) },
+            onSelectRefreshRate = { viewModel.updateRefreshRateMode(it) },
             onToggleMasterSound = { viewModel.updateMasterSound(it) },
             onExportPagePng = { viewModel.exportCurrentPageAsPng() },
             onOpenReflowView = { showReflowReaderSheet = true },
@@ -1382,6 +1400,7 @@ fun ReaderEditorScreen(
             onSelectLayout = { viewModel.updateReadingLayout(it) },
             onToggleLandscapeSpread = { viewModel.updateLandscapeTwoPageSpread(it) },
             onSelectRenderQuality = { viewModel.updatePdfRenderQuality(it) },
+            onSelectRefreshRate = { viewModel.updateRefreshRateMode(it) },
             onSelectFilter = { viewModel.updateReaderFilter(it) },
             onBrightnessChange = { viewModel.updateBrightness(it) },
             onToggleMasterSound = { viewModel.updateMasterSound(it) },
@@ -1507,16 +1526,50 @@ private fun ContinuousVerticalReader(
     onVisiblePageChanged: (Int) -> Unit,
     onTapStage: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    val boostRefreshRate by rememberUpdatedState(LocalRefreshRateBooster.current)
+    val latestOnZoomChange by rememberUpdatedState(onZoomChange)
+    val latestOnTapStage by rememberUpdatedState(onTapStage)
+
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPageIndex)
-    var panX by remember { mutableFloatStateOf(0f) }
+    val scaleAnim = remember { Animatable(zoomScale.coerceIn(1f, 4.5f)) }
+    val panXAnim = remember { Animatable(0f) }
+    var lastInternalSyncScale by remember { mutableFloatStateOf(zoomScale.coerceIn(1f, 4.5f)) }
+    var isPinchingNow by remember { mutableStateOf(false) }
+
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+    var pendingSingleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(listState.firstVisibleItemIndex) {
         onVisiblePageChanged(listState.firstVisibleItemIndex)
     }
 
+    // Pulse adaptive 120Hz/90Hz refresh rate smoothly whenever the user scrolls!
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            boostRefreshRate()
+        }
+    }
+
+    // Smoothly spring-animate when user taps Zoom +, -, or % Reset pill
+    LaunchedEffect(zoomScale) {
+        if (!isPinchingNow && abs(zoomScale - lastInternalSyncScale) > 0.015f) {
+            boostRefreshRate()
+            val target = zoomScale.coerceIn(1f, 4.5f)
+            val butterSpring = spring<Float>(dampingRatio = 0.80f, stiffness = 320f)
+            launch { scaleAnim.animateTo(target, butterSpring) }
+            if (target <= 1.02f) {
+                launch { panXAnim.animateTo(0f, butterSpring) }
+            }
+            lastInternalSyncScale = target
+        }
+    }
+
     // Ultra-smooth 60/120fps Auto-Scroll loop when activated
     LaunchedEffect(autoScrollActive) {
         while (autoScrollActive) {
+            boostRefreshRate()
             listState.scrollBy(2.2f)
             delay(16L)
         }
@@ -1526,14 +1579,136 @@ private fun ContinuousVerticalReader(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    if (zoom != 1f) {
-                        val nextZ = (zoomScale * zoom).coerceIn(1f, 4.5f)
-                        onZoomChange(nextZ)
-                        if (nextZ <= 1.02f) panX = 0f
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    var pinching = false
+                    var rawScale = scaleAnim.value
+                    var rawPanX = panXAnim.value
+                    var maxMove = 0f
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            if (pinching) event.changes.forEach { it.consume() }
+                            break
+                        }
+
+                        if (pressed.size >= 2) {
+                            if (!pinching) {
+                                pinching = true
+                                isPinchingNow = true
+                                rawScale = scaleAnim.value
+                                rawPanX = panXAnim.value
+                            }
+                            boostRefreshRate()
+                            val zoomDelta = event.calculateZoom()
+                            val panDelta = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+
+                            val prevVisual = scaleAnim.value.coerceAtLeast(0.5f)
+                            rawScale = (rawScale * zoomDelta).coerceIn(0.45f, 7.0f)
+                            val visualScale = when {
+                                rawScale < 1.0f -> 1.0f - rubberBandResistance(1.0f - rawScale, 0.24f)
+                                rawScale > 4.5f -> 4.5f + rubberBandResistance(rawScale - 4.5f, 0.78f)
+                                else -> rawScale
+                            }
+
+                            val cx = size.width * 0.5f
+                            val relCx = centroid.x - cx
+                            val ratio = visualScale / prevVisual
+                            rawPanX = relCx - (relCx - rawPanX) * ratio + panDelta.x
+
+                            val maxPanX = (size.width * (visualScale - 1f) * 0.52f).coerceAtLeast(0f)
+                            val visualPanX = when {
+                                rawPanX > maxPanX -> maxPanX + rubberBandResistance(rawPanX - maxPanX, size.width * 0.20f)
+                                rawPanX < -maxPanX -> -maxPanX - rubberBandResistance(-maxPanX - rawPanX, size.width * 0.20f)
+                                else -> rawPanX
+                            }
+
+                            scope.launch {
+                                scaleAnim.snapTo(visualScale)
+                                panXAnim.snapTo(visualPanX)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else {
+                            val ch = pressed.first()
+                            maxMove = kotlin.math.max(maxMove, hypot(ch.position.x - startPos.x, ch.position.y - startPos.y))
+                            if (pinching) {
+                                ch.consume()
+                            } else if (scaleAnim.value > 1.03f) {
+                                val dx = ch.position.x - ch.previousPosition.x
+                                val dy = ch.position.y - ch.previousPosition.y
+                                if (abs(dx) > abs(dy) * 1.15f && abs(dx) > 1.5f) {
+                                    boostRefreshRate()
+                                    rawPanX += dx
+                                    val maxPanX = (size.width * (scaleAnim.value - 1f) * 0.52f).coerceAtLeast(0f)
+                                    val visualPanX = when {
+                                        rawPanX > maxPanX -> maxPanX + rubberBandResistance(rawPanX - maxPanX, size.width * 0.18f)
+                                        rawPanX < -maxPanX -> -maxPanX - rubberBandResistance(-maxPanX - rawPanX, size.width * 0.18f)
+                                        else -> rawPanX
+                                    }
+                                    scope.launch { panXAnim.snapTo(visualPanX) }
+                                }
+                            }
+                        }
                     }
-                    if (zoomScale > 1.02f) {
-                        panX = (panX + pan.x).coerceIn(-600f * (zoomScale - 1f), 600f * (zoomScale - 1f))
+
+                    if (pinching) {
+                        val clampedS = if (scaleAnim.value < 1.045f) 1.0f else scaleAnim.value.coerceIn(1f, 4.5f)
+                        val maxPanX = (size.width * (clampedS - 1f) * 0.52f).coerceAtLeast(0f)
+                        val clampedPanX = if (clampedS <= 1.02f) 0f else panXAnim.value.coerceIn(-maxPanX, maxPanX)
+                        val rubberSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 340f)
+                        scope.launch {
+                            val j1 = launch { scaleAnim.animateTo(clampedS, rubberSpring) }
+                            val j2 = launch { panXAnim.animateTo(clampedPanX, rubberSpring) }
+                            j1.join()
+                            j2.join()
+                            isPinchingNow = false
+                            lastInternalSyncScale = clampedS
+                            latestOnZoomChange(clampedS)
+                        }
+                    } else if (scaleAnim.value > 1.03f) {
+                        val maxPanX = (size.width * (scaleAnim.value - 1f) * 0.52f).coerceAtLeast(0f)
+                        if (panXAnim.value !in -maxPanX..maxPanX) {
+                            scope.launch {
+                                panXAnim.animateTo(
+                                    panXAnim.value.coerceIn(-maxPanX, maxPanX),
+                                    spring(dampingRatio = 0.78f, stiffness = 340f)
+                                )
+                            }
+                        }
+                    } else if (maxMove < 20f) {
+                        val now = System.currentTimeMillis()
+                        val isDoubleTap = (now - lastTapTimeMs) < 265L &&
+                            hypot(startPos.x - lastTapPos.x, startPos.y - lastTapPos.y) < 96f
+                        if (isDoubleTap) {
+                            pendingSingleTapJob?.cancel()
+                            lastTapTimeMs = 0L
+                            boostRefreshRate()
+                            val nextS = if (scaleAnim.value < 1.6f) 2.35f else 1.0f
+                            val cx = size.width * 0.5f
+                            val maxPanX = (size.width * (nextS - 1f) * 0.52f).coerceAtLeast(0f)
+                            val targetPanX = if (nextS <= 1.02f) 0f else ((cx - startPos.x) * (nextS - 1f)).coerceIn(-maxPanX, maxPanX)
+                            val butterSpring = spring<Float>(dampingRatio = 0.80f, stiffness = 310f)
+                            scope.launch {
+                                val j1 = launch { scaleAnim.animateTo(nextS, butterSpring) }
+                                val j2 = launch { panXAnim.animateTo(targetPanX, butterSpring) }
+                                j1.join()
+                                j2.join()
+                                lastInternalSyncScale = nextS
+                                latestOnZoomChange(nextS)
+                            }
+                        } else {
+                            lastTapTimeMs = now
+                            lastTapPos = startPos
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = scope.launch {
+                                delay(240L)
+                                latestOnTapStage()
+                            }
+                        }
                     }
                 }
             }
@@ -1546,11 +1721,10 @@ private fun ContinuousVerticalReader(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
-                    translationX = panX
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
+                    translationX = panXAnim.value
                 }
-                .clickable(onClick = onTapStage)
         ) {
             items(totalPages) { pageIdx ->
                 var bmp by remember(filePath, pageIdx, annotations.size, renderWidthPx) {
@@ -2129,6 +2303,7 @@ private fun ReadingDisplaySettingsSheet(
     onSelectLayout: (ReadingLayoutMode) -> Unit,
     onToggleLandscapeSpread: (Boolean) -> Unit,
     onSelectRenderQuality: (PdfRenderQuality) -> Unit,
+    onSelectRefreshRate: (RefreshRateMode) -> Unit,
     onSelectFilter: (ReaderColorFilterMode) -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onToggleMasterSound: (Boolean) -> Unit,
@@ -2191,6 +2366,18 @@ private fun ReadingDisplaySettingsSheet(
                         selected = settings.pdfRenderQuality == q,
                         onClick = { onSelectRenderQuality(q) },
                         label = { Text(q.displayName, maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+
+            Text("Display Refresh Rate (Adaptive)", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(RefreshRateMode.entries) { hzMode ->
+                    FilterChip(
+                        selected = settings.refreshRateMode == hzMode,
+                        onClick = { onSelectRefreshRate(hzMode) },
+                        label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("reader_refresh_rate_${hzMode.name.lowercase()}")
                     )
                 }
             }

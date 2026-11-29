@@ -46,6 +46,13 @@ enum class DocumentSortOrder(val displayName: String) {
     PROGRESS_DESC("Progress")
 }
 
+enum class RefreshRateMode(val displayName: String, val shortLabel: String) {
+    AUTO_ADAPTIVE("Auto Adaptive", "Auto"),
+    HZ_120("120Hz Ultra", "120Hz"),
+    HZ_90("90Hz Smooth", "90Hz"),
+    HZ_60("60Hz Battery", "60Hz")
+}
+
 data class UserSettingsState(
     val themeMode: FolioThemeMode = FolioThemeMode.PREMIUM_ORANGE_LIGHT,
     val followSystemDark: Boolean = false,
@@ -54,6 +61,7 @@ data class UserSettingsState(
     val defaultReadingLayout: ReadingLayoutMode = ReadingLayoutMode.BOOK_CURL,
     val landscapeTwoPageSpread: Boolean = true,
     val pdfRenderQuality: PdfRenderQuality = PdfRenderQuality.HIGH_HD,
+    val refreshRateMode: RefreshRateMode = RefreshRateMode.AUTO_ADAPTIVE,
     val readerFilterMode: ReaderColorFilterMode = ReaderColorFilterMode.NORMAL,
     val pageFitMode: PageFitMode = PageFitMode.FIT_PAGE,
     val customBrightness: Float = 1.0f,
@@ -78,6 +86,7 @@ class FolioPreferences(private val context: Context) {
         val READING_LAYOUT = stringPreferencesKey("reading_layout")
         val LANDSCAPE_TWO_PAGE = booleanPreferencesKey("landscape_two_page")
         val RENDER_QUALITY = stringPreferencesKey("render_quality")
+        val REFRESH_RATE_MODE = stringPreferencesKey("refresh_rate_mode")
         val READER_FILTER = stringPreferencesKey("reader_filter")
         val PAGE_FIT = stringPreferencesKey("page_fit")
         val BRIGHTNESS = floatPreferencesKey("brightness")
@@ -114,6 +123,10 @@ class FolioPreferences(private val context: Context) {
             runCatching { PdfRenderQuality.valueOf(it) }.getOrNull()
         } ?: PdfRenderQuality.HIGH_HD
 
+        val refreshRate = prefs[Keys.REFRESH_RATE_MODE]?.let {
+            runCatching { RefreshRateMode.valueOf(it) }.getOrNull()
+        } ?: RefreshRateMode.AUTO_ADAPTIVE
+
         val sort = prefs[Keys.SORT_ORDER]?.let {
             runCatching { DocumentSortOrder.valueOf(it) }.getOrNull()
         } ?: DocumentSortOrder.RECENT
@@ -126,6 +139,7 @@ class FolioPreferences(private val context: Context) {
             defaultReadingLayout = layout,
             landscapeTwoPageSpread = prefs[Keys.LANDSCAPE_TWO_PAGE] ?: true,
             pdfRenderQuality = quality,
+            refreshRateMode = refreshRate,
             readerFilterMode = filter,
             pageFitMode = fit,
             customBrightness = prefs[Keys.BRIGHTNESS] ?: 1.0f,
@@ -168,6 +182,10 @@ class FolioPreferences(private val context: Context) {
 
     suspend fun setPdfRenderQuality(quality: PdfRenderQuality) {
         context.dataStore.edit { it[Keys.RENDER_QUALITY] = quality.name }
+    }
+
+    suspend fun setRefreshRateMode(mode: RefreshRateMode) {
+        context.dataStore.edit { it[Keys.REFRESH_RATE_MODE] = mode.name }
     }
 
     suspend fun setReaderFilter(mode: ReaderColorFilterMode) {

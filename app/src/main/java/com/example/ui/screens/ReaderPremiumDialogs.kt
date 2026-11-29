@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
+import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
 import com.example.core.database.TextEditFontFamily
@@ -817,6 +818,7 @@ fun WpsDriveToolsSheet(
     onToggleAutoScroll: () -> Unit,
     onToggleLandscapeSpread: (Boolean) -> Unit,
     onSelectRenderQuality: (PdfRenderQuality) -> Unit,
+    onSelectRefreshRate: (RefreshRateMode) -> Unit,
     onToggleMasterSound: (Boolean) -> Unit,
     onExportPagePng: () -> Unit,
     onOpenReflowView: () -> Unit,
@@ -945,6 +947,19 @@ fun WpsDriveToolsSheet(
                         selected = settings.pdfRenderQuality == q,
                         onClick = { onSelectRenderQuality(q) },
                         label = { Text(q.displayName, maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+
+            // Adaptive Refresh Rate Selector (120Hz / 90Hz / 60Hz / Auto)
+            Text("Display Refresh Rate", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(RefreshRateMode.entries) { hzMode ->
+                    FilterChip(
+                        selected = settings.refreshRateMode == hzMode,
+                        onClick = { onSelectRefreshRate(hzMode) },
+                        label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("wps_refresh_rate_${hzMode.name.lowercase()}")
                     )
                 }
             }

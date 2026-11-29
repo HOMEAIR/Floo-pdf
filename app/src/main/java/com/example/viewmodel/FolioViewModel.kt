@@ -30,6 +30,7 @@ import com.example.core.database.PageFitMode
 import com.example.core.database.PdfRenderQuality
 import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.ReadingLayoutMode
+import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
 import com.example.core.database.UserSettingsState
@@ -1485,6 +1486,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         soundEngine.triggerHaptic(8L, 50)
         viewModelScope.launch { preferences.setPdfRenderQuality(quality) }
         showBanner("Render Quality: ${quality.displayName}")
+    }
+
+    fun updateRefreshRateMode(mode: RefreshRateMode) {
+        soundEngine.triggerHaptic(8L, 50)
+        viewModelScope.launch { preferences.setRefreshRateMode(mode) }
+        showBanner("Display Refresh Rate: ${mode.displayName}")
     }
 
     fun updateReaderFilter(mode: ReaderColorFilterMode) {

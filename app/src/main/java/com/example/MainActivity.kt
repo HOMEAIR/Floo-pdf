@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -59,6 +60,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.example.core.display.AdaptiveRefreshRateController
+import com.example.core.display.LocalRefreshRateBooster
 import com.example.ui.screens.CreateNotebookScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DocToPdfScreen
@@ -75,10 +79,12 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: FolioViewModel by viewModels()
+    private lateinit var refreshRateController: AdaptiveRefreshRateController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        refreshRateController = AdaptiveRefreshRateController(this, lifecycleScope)
 
         if (savedInstanceState == null) {
             viewModel.handleIncomingIntent(intent)
@@ -87,28 +93,50 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by viewModel.userSettings.collectAsStateWithLifecycle()
 
-            FolioTheme(
-                themeMode = settings.themeMode,
-                followSystemDark = settings.followSystemDark
+            LaunchedEffect(settings.refreshRateMode) {
+                refreshRateController.setUserMode(settings.refreshRateMode)
+            }
+
+            CompositionLocalProvider(
+                LocalRefreshRateBooster provides { refreshRateController.notifyHighMotionInteraction() }
             ) {
-                FolioAppRoot(
-                    viewModel = viewModel,
-                    onSmoothExitApp = {
-                        finish()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                            overrideActivityTransition(
-                                Activity.OVERRIDE_TRANSITION_CLOSE,
-                                android.R.anim.fade_in,
-                                android.R.anim.fade_out
-                            )
-                        } else {
-                            @Suppress("DEPRECATION")
-                            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+                FolioTheme(
+                    themeMode = settings.themeMode,
+                    followSystemDark = settings.followSystemDark
+                ) {
+                    FolioAppRoot(
+                        viewModel = viewModel,
+                        onSmoothExitApp = {
+                            finish()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                overrideActivityTransition(
+                                    Activity.OVERRIDE_TRANSITION_CLOSE,
+                                    android.R.anim.fade_in,
+                                    android.R.anim.fade_out
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::refreshRateController.isInitialized) {
+            refreshRateController.onForegroundResumed()
+        }
+    }
+
+    override fun onPause() {
+        if (::refreshRateController.isInitialized) {
+            refreshRateController.onBackgroundPaused()
+        }
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {

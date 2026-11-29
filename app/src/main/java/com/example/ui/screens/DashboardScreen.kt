@@ -31,7 +31,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,7 +117,9 @@ import com.example.core.database.DocumentEntity
 import com.example.core.database.DocumentSortOrder
 import com.example.core.database.HistoryEntity
 import com.example.core.database.PdfRenderQuality
+import com.example.core.database.RefreshRateMode
 import com.example.core.database.UserSettingsState
+import com.example.core.display.LocalRefreshRateBooster
 import com.example.pdf.engine.PdfEngine
 import com.example.ui.theme.FolioThemeMode
 import com.example.ui.theme.rememberSilkyFlingBehavior
@@ -364,6 +368,7 @@ fun DashboardScreen(
             onToggleMasterSound = { viewModel.updateMasterSound(it) },
             onToggleLandscapeSpread = { viewModel.updateLandscapeTwoPageSpread(it) },
             onSelectRenderQuality = { viewModel.updatePdfRenderQuality(it) },
+            onSelectRefreshRate = { viewModel.updateRefreshRateMode(it) },
             onUpdatePageTurnSound = { enabled, vol -> viewModel.updatePageTurnSound(enabled, vol) },
             onUpdateWritingSounds = { pencil, pen, hi, er, vol ->
                 viewModel.updateWritingSounds(pencil, pen, hi, er, vol)
@@ -694,9 +699,16 @@ private fun DocumentCollectionView(
         return
     }
 
+    val boostRefreshRate = LocalRefreshRateBooster.current
+
     if (isGridView) {
+        val gridState = rememberLazyGridState()
+        LaunchedEffect(gridState.isScrollInProgress) {
+            if (gridState.isScrollInProgress) boostRefreshRate()
+        }
         val minCellSize = if (isExpandedScreen) 195.dp else 156.dp
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = minCellSize),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -721,7 +733,12 @@ private fun DocumentCollectionView(
             }
         }
     } else {
+        val listState = rememberLazyListState()
+        LaunchedEffect(listState.isScrollInProgress) {
+            if (listState.isScrollInProgress) boostRefreshRate()
+        }
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             flingBehavior = rememberSilkyFlingBehavior(),
@@ -1319,6 +1336,7 @@ fun ThemeAndSoundSettingsSheet(
     onToggleMasterSound: (Boolean) -> Unit,
     onToggleLandscapeSpread: (Boolean) -> Unit,
     onSelectRenderQuality: (PdfRenderQuality) -> Unit,
+    onSelectRefreshRate: (RefreshRateMode) -> Unit,
     onUpdatePageTurnSound: (Boolean, Float) -> Unit,
     onUpdateWritingSounds: (Boolean, Boolean, Boolean, Boolean, Float) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
@@ -1434,6 +1452,27 @@ fun ThemeAndSoundSettingsSheet(
                         selected = settings.pdfRenderQuality == q,
                         onClick = { onSelectRenderQuality(q) },
                         label = { Text(q.displayName, maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+            Text("Display Refresh Rate (120Hz / 90Hz / 60Hz)", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
+            Text(
+                text = "Auto boosts to 120Hz on motion & steps down in background",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(RefreshRateMode.entries) { hzMode ->
+                    FilterChip(
+                        selected = settings.refreshRateMode == hzMode,
+                        onClick = { onSelectRefreshRate(hzMode) },
+                        label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("settings_refresh_rate_${hzMode.name.lowercase()}")
                     )
                 }
             }
