@@ -16,25 +16,110 @@ enum class NotebookPaperStyle(val displayName: String, val bgColorHex: Long, val
     BLANK_WHITE("Blank White", 0xFFFFFFFF, 0x00000000),
     CREAM_PAPER("Soft Cream", 0xFFFDF8EE, 0x00000000),
     LINED_RULED("Ruled Lines", 0xFFFDFBF7, 0xFFD6CFC2),
-    GRID_GRAPH("Architectural Grid", 0xFFFFFFFF, 0xFFE2E8F0),
+    GRID_GRAPH("Grid Graph", 0xFFFFFFFF, 0xFFE2E8F0),
     DOTTED_MATRIX("Dot Matrix", 0xFFFDFBF7, 0xFFC7B299)
 }
 
 enum class AnnotationToolType(val displayName: String) {
-    NONE("Read / Pan"),
+    NONE("Read"),
+    TEXT_EDIT("Edit Text"),
+    PEN("Pen"),
     PENCIL("Pencil"),
-    PEN("Fountain Pen"),
-    HIGHLIGHTER("Highlighter"),
+    HIGHLIGHTER("Highlight"),
     MARKER("Marker"),
     ERASER("Eraser"),
+    STAMP("Stamp"),
+    SIGNATURE("Sign"),
     LINE("Line"),
     ARROW("Arrow"),
-    RECTANGLE("Rectangle"),
+    RECTANGLE("Rect"),
     CIRCLE("Circle"),
     UNDERLINE("Underline"),
-    TEXT("Text Box"),
-    STICKY_NOTE("Sticky Note"),
-    SELECT("Move / Resize")
+    TEXT("Add Text"),
+    STICKY_NOTE("Note"),
+    SELECT("Move")
+}
+
+enum class TextEditFontFamily(val displayName: String) {
+    MATCH_AUTO("Match PDF"),
+    BENGALI_SANS("Bangla Sans"),
+    BENGALI_SERIF("Bangla Serif"),
+    ENGLISH_SERIF("Serif"),
+    ENGLISH_SANS("Sans"),
+    MONO("Mono")
+}
+
+data class TextEditPayload(
+    val editedText: String,
+    val fontFamily: TextEditFontFamily = TextEditFontFamily.MATCH_AUTO,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val bgColorArgb: Int = 0xFFFFFFFF.toInt(),
+    val originalFontHint: String = ""
+) {
+    fun encode(): String {
+        val safeText = editedText.replace("\u001F", " ")
+        val safeHint = originalFontHint.replace("\u001F", " ")
+        return listOf(
+            fontFamily.name,
+            if (isBold) "1" else "0",
+            if (isItalic) "1" else "0",
+            bgColorArgb.toString(),
+            safeHint,
+            safeText
+        ).joinToString("\u001F")
+    }
+
+    companion object {
+        fun decode(raw: String): TextEditPayload {
+            val parts = raw.split("\u001F")
+            if (parts.size < 6) {
+                return TextEditPayload(editedText = raw)
+            }
+            val family = runCatching { TextEditFontFamily.valueOf(parts[0]) }
+                .getOrDefault(TextEditFontFamily.MATCH_AUTO)
+            return TextEditPayload(
+                editedText = parts.subList(5, parts.size).joinToString("\u001F"),
+                fontFamily = family,
+                isBold = parts[1] == "1",
+                isItalic = parts[2] == "1",
+                bgColorArgb = parts[3].toIntOrNull() ?: 0xFFFFFFFF.toInt(),
+                originalFontHint = parts[4]
+            )
+        }
+    }
+}
+
+enum class StampStyle(val displayName: String, val defaultText: String, val defaultColorArgb: Int) {
+    APPROVED("Approved", "APPROVED", 0xFF15803D.toInt()),
+    CONFIDENTIAL("Confidential", "CONFIDENTIAL", 0xFFDC2626.toInt()),
+    DRAFT("Draft", "DRAFT", 0xFFEA580C.toInt()),
+    PAID("Paid", "PAID", 0xFF2563EB.toInt()),
+    REVIEWED("Reviewed", "REVIEWED", 0xFF7C3AED.toInt()),
+    URGENT("Urgent", "URGENT", 0xFFB91C1C.toInt()),
+    SIGNED("Signed", "SIGNED", 0xFF0F766E.toInt()),
+    CUSTOM("Custom", "VERIFIED", 0xFF1C1917.toInt())
+}
+
+data class StampPayload(
+    val label: String,
+    val subLabel: String = "",
+    val style: StampStyle = StampStyle.APPROVED
+) {
+    fun encode(): String = "${style.name}\u001F${label.replace("\u001F", " ")}\u001F${subLabel.replace("\u001F", " ")}"
+
+    companion object {
+        fun decode(raw: String): StampPayload {
+            val parts = raw.split("\u001F")
+            if (parts.size < 2) return StampPayload(label = raw.ifBlank { "APPROVED" })
+            val st = runCatching { StampStyle.valueOf(parts[0]) }.getOrDefault(StampStyle.APPROVED)
+            return StampPayload(
+                label = parts[1],
+                subLabel = parts.getOrNull(2) ?: "",
+                style = st
+            )
+        }
+    }
 }
 
 data class NormalizedPoint(
@@ -60,6 +145,17 @@ data class NormalizedPoint(
         fun decodeList(encoded: String): List<NormalizedPoint> {
             if (encoded.isBlank()) return emptyList()
             return encoded.split(";").mapNotNull { decode(it) }
+        }
+
+        fun encodeMultiStrokes(strokes: List<List<NormalizedPoint>>): String =
+            strokes.filter { it.isNotEmpty() }.joinToString("|") { encodeList(it) }
+
+        fun decodeMultiStrokes(encoded: String): List<List<NormalizedPoint>> {
+            if (encoded.isBlank()) return emptyList()
+            return encoded.split("|").mapNotNull { seg ->
+                val list = decodeList(seg)
+                list.takeIf { it.isNotEmpty() }
+            }
         }
     }
 }
@@ -132,4 +228,14 @@ data class HistoryEntity(
     val totalPages: Int,
     val actionLabel: String = "Read",
     val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "saved_signatures")
+data class SavedSignatureEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String,
+    val strokesEncoded: String,
+    val colorArgb: Int,
+    val strokeWidth: Float = 4.5f,
+    val createdAt: Long = System.currentTimeMillis()
 )

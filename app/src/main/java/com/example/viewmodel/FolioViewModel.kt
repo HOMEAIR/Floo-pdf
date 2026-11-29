@@ -14,27 +14,34 @@ import com.example.converter.EditableImagePage
 import com.example.converter.PdfMarginOption
 import com.example.converter.PdfPageSizeOption
 import com.example.converter.PdfQualityOption
+import com.example.converter.ScannerFilterMode
 import com.example.core.database.AnnotationEntity
 import com.example.core.database.AnnotationToolType
 import com.example.core.database.AppDatabase
 import com.example.core.database.BookmarkEntity
 import com.example.core.database.DocumentCategory
 import com.example.core.database.DocumentEntity
+import com.example.core.database.DocumentSortOrder
 import com.example.core.database.FolioPreferences
 import com.example.core.database.HistoryEntity
+import com.example.core.database.NormalizedPoint
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.PageFitMode
+import com.example.core.database.PdfRenderQuality
 import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.ReadingLayoutMode
+import com.example.core.database.SavedSignatureEntity
+import com.example.core.database.StampStyle
 import com.example.core.database.UserSettingsState
 import com.example.core.sound.PhysicalSoundEngine
 import com.example.pdf.engine.PdfEngine
 import com.example.pdf.engine.PdfMetadataInfo
+import com.example.pdf.engine.PdfReorgColorMode
 import com.example.pdf.engine.PdfSearchResult
+import com.example.pdf.engine.PositionedTextLine
 import com.example.pdf.engine.SampleLibraryGenerator
 import com.example.pdf.engine.TocItem
 import com.example.ui.theme.FolioThemeMode
-import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +61,7 @@ enum class AppScreen {
     READER_EDITOR,
     CREATE_NOTEBOOK,
     IMAGE_TO_PDF,
+    DOCUMENT_SCANNER,
     DOC_TO_PDF,
     PDF_MANAGEMENT_STUDIO
 }
@@ -107,6 +115,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val readingHistory: StateFlow<List<HistoryEntity>> = dao.observeHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val savedSignatures: StateFlow<List<SavedSignatureEntity>> = dao.observeSavedSignatures()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     // Active Document & Reader State
     private val _activeDocumentId = MutableStateFlow<Long?>(null)
     val activeDocumentId: StateFlow<Long?> = _activeDocumentId.asStateFlow()
@@ -133,7 +144,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _unlockedSessionFilePath = MutableStateFlow<String?>(null)
     val unlockedSessionFilePath: StateFlow<String?> = _unlockedSessionFilePath.asStateFlow()
 
-    // Reader Features State (TOC, Search in PDF, Extracted Page Text, Metadata, TTS, Orientation Lock)
+    // Reader Features State (TOC, Search in PDF, Extracted Page Text, Positioned Lines, Metadata, TTS, Orientation Lock)
     private val _tocItems = MutableStateFlow<List<TocItem>>(emptyList())
     val tocItems: StateFlow<List<TocItem>> = _tocItems.asStateFlow()
 
@@ -143,13 +154,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentPageSelectableText = MutableStateFlow("")
     val currentPageSelectableText: StateFlow<String> = _currentPageSelectableText.asStateFlow()
 
+    private val _positionedTextLines = MutableStateFlow<List<PositionedTextLine>>(emptyList())
+    val positionedTextLines: StateFlow<List<PositionedTextLine>> = _positionedTextLines.asStateFlow()
+
     private val _activeMetadata = MutableStateFlow<PdfMetadataInfo?>(null)
     val activeMetadata: StateFlow<PdfMetadataInfo?> = _activeMetadata.asStateFlow()
 
     private val _orientationLockMode = MutableStateFlow(0) // 0 = Auto, 1 = Portrait Lock, 2 = Landscape Lock
     val orientationLockMode: StateFlow<Int> = _orientationLockMode.asStateFlow()
 
-    // Editor & Undo/Redo Stack
+    // Editor, Stamps, Signatures & Unsaved Session Edits Tracking
     private val _activeTool = MutableStateFlow(AnnotationToolType.NONE)
     val activeTool: StateFlow<AnnotationToolType> = _activeTool.asStateFlow()
 
@@ -165,6 +179,21 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedAnnotationId = MutableStateFlow<Long?>(null)
     val selectedAnnotationId: StateFlow<Long?> = _selectedAnnotationId.asStateFlow()
 
+    private val _hasUnsavedSessionEdits = MutableStateFlow(false)
+    val hasUnsavedSessionEdits: StateFlow<Boolean> = _hasUnsavedSessionEdits.asStateFlow()
+
+    private val _activeStampStyle = MutableStateFlow(StampStyle.APPROVED)
+    val activeStampStyle: StateFlow<StampStyle> = _activeStampStyle.asStateFlow()
+
+    private val _activeStampLabel = MutableStateFlow(StampStyle.APPROVED.defaultText)
+    val activeStampLabel: StateFlow<String> = _activeStampLabel.asStateFlow()
+
+    private val _activeStampIncludeDate = MutableStateFlow(true)
+    val activeStampIncludeDate: StateFlow<Boolean> = _activeStampIncludeDate.asStateFlow()
+
+    private val _activeSignatureId = MutableStateFlow<Long?>(null)
+    val activeSignatureId: StateFlow<Long?> = _activeSignatureId.asStateFlow()
+
     private val undoStack = ArrayDeque<AnnotationEntity>()
     private val redoStack = ArrayDeque<AnnotationEntity>()
     private val _canUndo = MutableStateFlow(false)
@@ -178,7 +207,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSpeakingTts = MutableStateFlow(false)
     val isSpeakingTts: StateFlow<Boolean> = _isSpeakingTts.asStateFlow()
 
-    // Image-to-PDF Workspace State
+    // Image-to-PDF & Scanner Workspace State
     private val _imageToPdfPages = MutableStateFlow<List<EditableImagePage>>(emptyList())
     val imageToPdfPages: StateFlow<List<EditableImagePage>> = _imageToPdfPages.asStateFlow()
 
@@ -203,6 +232,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         // Sync sound & haptic settings with PhysicalSoundEngine
         viewModelScope.launch {
             userSettings.collect { s ->
+                soundEngine.masterSoundEnabled = s.masterSoundEnabled
                 soundEngine.pageTurnSoundEnabled = s.pageTurnSoundEnabled
                 soundEngine.pageTurnVolume = s.pageTurnVolume
                 soundEngine.pencilSoundEnabled = s.pencilSoundEnabled
@@ -373,6 +403,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _currentPageIndex.value = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
             _activeTool.value = AnnotationToolType.NONE
             _selectedAnnotationId.value = null
+            _hasUnsavedSessionEdits.value = false
+            _positionedTextLines.value = emptyList()
             _inPdfSearchResults.value = emptyList()
             undoStack.clear()
             redoStack.clear()
@@ -446,6 +478,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _tocItems.value = pdfEngine.extractTableOfContents(filePath)
             _activeMetadata.value = pdfEngine.getDocumentMetadata(filePath)
             _currentPageSelectableText.value = pdfEngine.extractPageText(filePath, pageIndex)
+            _positionedTextLines.value = pdfEngine.extractPositionedTextLines(filePath, pageIndex)
         }
     }
 
@@ -467,6 +500,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             )
             val path = getEffectiveActiveFilePath() ?: doc.filePath
             _currentPageSelectableText.value = pdfEngine.extractPageText(path, clamped)
+            _positionedTextLines.value = pdfEngine.extractPositionedTextLines(path, clamped)
         }
     }
 
@@ -645,6 +679,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             redoStack.clear()
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
+            _hasUnsavedSessionEdits.value = true
             activeDocument.value?.let { doc ->
                 pdfEngine.clearCacheForFile(doc.filePath)
             }
@@ -654,6 +689,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAnnotation(annotation: AnnotationEntity) {
         viewModelScope.launch {
             dao.updateAnnotation(annotation)
+            _hasUnsavedSessionEdits.value = true
             activeDocument.value?.let { doc ->
                 pdfEngine.clearCacheForFile(doc.filePath)
             }
@@ -677,6 +713,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             if (existing != null) {
                 redoStack.addLast(existing)
                 _canRedo.value = true
+                _hasUnsavedSessionEdits.value = true
             }
             activeDocument.value?.let { doc ->
                 pdfEngine.clearCacheForFile(doc.filePath)
@@ -708,17 +745,68 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             undoStack.addLast(restored.copy(id = newId))
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = redoStack.isNotEmpty()
+            _hasUnsavedSessionEdits.value = true
             activeDocument.value?.let { doc ->
                 pdfEngine.clearCacheForFile(doc.filePath)
             }
         }
     }
 
-    fun flattenCurrentDocumentAnnotations(overwriteOriginal: Boolean) {
+    // ==================== WPS STAMPS & HANDWRITTEN SIGNATURE LIBRARY ====================
+
+    fun updateActiveStampConfig(style: StampStyle, label: String, includeDate: Boolean) {
+        _activeStampStyle.value = style
+        _activeStampLabel.value = label.ifBlank { style.defaultText }
+        _activeStampIncludeDate.value = includeDate
+        _activeColorArgb.value = style.defaultColorArgb
+    }
+
+    fun saveNewHandwrittenSignature(
+        label: String,
+        strokes: List<List<NormalizedPoint>>,
+        colorArgb: Int,
+        strokeWidth: Float = 4.5f
+    ) {
+        val nonEmpty = strokes.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return
+        viewModelScope.launch {
+            val encoded = NormalizedPoint.encodeMultiStrokes(nonEmpty)
+            val id = dao.insertSavedSignature(
+                SavedSignatureEntity(
+                    label = label.trim().ifBlank { "My Signature" },
+                    strokesEncoded = encoded,
+                    colorArgb = colorArgb,
+                    strokeWidth = strokeWidth
+                )
+            )
+            _activeSignatureId.value = id
+            _activeTool.value = AnnotationToolType.SIGNATURE
+            showBanner("Saved signature '${label.trim().ifBlank { "My Signature" }}'. Tap page to place.")
+        }
+    }
+
+    fun selectActiveSignature(signatureId: Long) {
+        _activeSignatureId.value = signatureId
+        _activeTool.value = AnnotationToolType.SIGNATURE
+        soundEngine.triggerHaptic(8L, 50)
+    }
+
+    fun deleteSavedSignature(signatureId: Long) {
+        viewModelScope.launch {
+            dao.deleteSavedSignature(signatureId)
+            if (_activeSignatureId.value == signatureId) {
+                _activeSignatureId.value = null
+            }
+        }
+    }
+
+    // ==================== EXIT SAVE ANNOTATED COPY & FLATTENING ====================
+
+    fun flattenCurrentDocumentAnnotations(overwriteOriginal: Boolean, customCopyTitle: String? = null) {
         val doc = activeDocument.value ?: return
         val anns = activeAnnotations.value
         if (anns.isEmpty()) {
-            showBanner("No annotations to flatten.")
+            showBanner("No annotations to save.")
             return
         }
         viewModelScope.launch {
@@ -729,16 +817,19 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 overwriteOriginal = overwriteOriginal
             )
             if (outFile != null) {
+                _hasUnsavedSessionEdits.value = false
                 if (overwriteOriginal) {
                     dao.deleteAllAnnotationsForDocument(doc.id)
                     dao.updateDocument(doc.copy(fileSizeBytes = outFile.length()))
                     _isBusyProcessing.value = false
-                    showBanner("Flattened annotations directly into '${doc.title}'.")
+                    showBanner("Saved annotations directly into '${doc.title}'.")
                 } else {
+                    val copyTitle = customCopyTitle?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "${doc.title} (Annotated)"
                     val newId = dao.insertDocument(
                         doc.copy(
                             id = 0,
-                            title = "${doc.title} (Flattened)",
+                            title = copyTitle,
                             filePath = outFile.absolutePath,
                             fileSizeBytes = outFile.length(),
                             createdAt = System.currentTimeMillis(),
@@ -747,12 +838,82 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     _isBusyProcessing.value = false
                     openDocument(newId)
-                    showBanner("Saved flattened copy '${doc.title} (Flattened)'.")
+                    showBanner("Saved annotated copy '$copyTitle'.")
                 }
             } else {
                 _isBusyProcessing.value = false
-                showBanner("Could not flatten annotations.")
+                showBanner("Could not save annotated PDF.")
             }
+        }
+    }
+
+    fun saveAnnotatedCopyAndExit(overwriteOriginal: Boolean, customCopyTitle: String? = null) {
+        val doc = activeDocument.value ?: run {
+            navigateToScreen(AppScreen.DASHBOARD)
+            return
+        }
+        val anns = activeAnnotations.value
+        if (anns.isEmpty()) {
+            _hasUnsavedSessionEdits.value = false
+            navigateToScreen(AppScreen.DASHBOARD)
+            return
+        }
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val outFile = pdfEngine.flattenAnnotationsToPdf(
+                sourceFile = File(doc.filePath),
+                allAnnotations = anns,
+                overwriteOriginal = overwriteOriginal
+            )
+            _isBusyProcessing.value = false
+            _hasUnsavedSessionEdits.value = false
+            if (outFile != null) {
+                if (overwriteOriginal) {
+                    dao.deleteAllAnnotationsForDocument(doc.id)
+                    dao.updateDocument(doc.copy(fileSizeBytes = outFile.length()))
+                    showBanner("Saved changes into '${doc.title}'")
+                } else {
+                    val copyTitle = customCopyTitle?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "${doc.title} (Annotated)"
+                    dao.insertDocument(
+                        doc.copy(
+                            id = 0,
+                            title = copyTitle,
+                            filePath = outFile.absolutePath,
+                            fileSizeBytes = outFile.length(),
+                            createdAt = System.currentTimeMillis(),
+                            lastOpenedAt = System.currentTimeMillis()
+                        )
+                    )
+                    showBanner("Saved new PDF copy '$copyTitle'")
+                }
+            } else {
+                showBanner("Could not create annotated PDF copy.")
+            }
+            navigateToScreen(AppScreen.DASHBOARD)
+        }
+    }
+
+    fun keepDraftAndExitReader() {
+        _hasUnsavedSessionEdits.value = false
+        navigateToScreen(AppScreen.DASHBOARD)
+    }
+
+    fun exportCurrentPageAsPng() {
+        val doc = activeDocument.value ?: return
+        val path = getEffectiveActiveFilePath() ?: doc.filePath
+        val page = _currentPageIndex.value
+        val pageAnns = activeAnnotations.value.filter { it.pageIndex == page }
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val ok = pdfEngine.exportAndSharePageAsPng(
+                filePath = path,
+                pageIndex = page,
+                annotations = pageAnns,
+                title = doc.title
+            )
+            _isBusyProcessing.value = false
+            if (!ok) showBanner("Unable to export page image.")
         }
     }
 
@@ -851,8 +1012,21 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addCapturedCameraBitmap(bitmap: Bitmap) {
-        _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(rawBitmap = bitmap)
+    fun addCapturedCameraBitmap(
+        bitmap: Bitmap,
+        filterMode: ScannerFilterMode = ScannerFilterMode.ORIGINAL,
+        autoEdgeCrop: Boolean = false
+    ) {
+        _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
+            rawBitmap = bitmap,
+            filterMode = filterMode,
+            autoEdgeCrop = autoEdgeCrop
+        )
+    }
+
+    fun applyFilterToAllImagePages(filterMode: ScannerFilterMode) {
+        _imageToPdfPages.value = _imageToPdfPages.value.map { it.copy(filterMode = filterMode) }
+        showBanner("Applied ${filterMode.displayName} to all ${_imageToPdfPages.value.size} pages")
     }
 
     fun addSampleScannedImagePage() {
@@ -1175,13 +1349,21 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun compressDocument(doc: DocumentEntity, qualityFactor: Float, overwriteOriginal: Boolean) {
+    fun reorganizeDocumentQuality(
+        doc: DocumentEntity,
+        targetDpi: Int,
+        colorMode: PdfReorgColorMode,
+        jpegQuality: Float,
+        overwriteOriginal: Boolean
+    ) {
         viewModelScope.launch {
             _isBusyProcessing.value = true
             val originalSize = File(doc.filePath).length()
-            val outFile = pdfEngine.compressPdf(
+            val outFile = pdfEngine.reorganizePdfQuality(
                 sourceFile = File(doc.filePath),
-                qualityFactor = qualityFactor,
+                targetDpi = targetDpi,
+                colorMode = colorMode,
+                jpegQuality = jpegQuality,
                 overwriteOriginal = overwriteOriginal
             )
             _isBusyProcessing.value = false
@@ -1190,12 +1372,17 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 if (overwriteOriginal) {
                     dao.updateDocument(doc.copy(fileSizeBytes = newSize))
                     openDocument(doc.id)
-                    showBanner("Compressed '${doc.title}' (${formatBytes(originalSize)} → ${formatBytes(newSize)})")
+                    showBanner("Reorganized '${doc.title}' (${targetDpi} DPI • ${formatBytes(originalSize)} → ${formatBytes(newSize)})")
                 } else {
+                    val suffix = when (colorMode) {
+                        PdfReorgColorMode.BLACK_AND_WHITE -> "B&W ${targetDpi}DPI"
+                        PdfReorgColorMode.GRAYSCALE -> "Gray ${targetDpi}DPI"
+                        PdfReorgColorMode.ORIGINAL -> "${targetDpi}DPI"
+                    }
                     val newId = dao.insertDocument(
                         doc.copy(
                             id = 0,
-                            title = "${doc.title} (Compressed)",
+                            title = "${doc.title} ($suffix)",
                             filePath = outFile.absolutePath,
                             fileSizeBytes = newSize,
                             createdAt = System.currentTimeMillis(),
@@ -1203,10 +1390,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     openDocument(newId)
-                    showBanner("Saved compressed copy (${formatBytes(newSize)})")
+                    showBanner("Saved $suffix copy (${formatBytes(newSize)})")
                 }
             } else {
-                showBanner("Compression failed.")
+                showBanner("Quality reorganization failed.")
             }
         }
     }
@@ -1278,9 +1465,26 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { preferences.setGridView(!userSettings.value.isGridView) }
     }
 
+    fun updateDocumentSortOrder(order: DocumentSortOrder) {
+        soundEngine.triggerHaptic(8L, 45)
+        viewModelScope.launch { preferences.setDocumentSortOrder(order) }
+    }
+
     fun updateReadingLayout(mode: ReadingLayoutMode) {
         soundEngine.triggerHaptic(8L, 50)
         viewModelScope.launch { preferences.setReadingLayout(mode) }
+    }
+
+    fun updateLandscapeTwoPageSpread(enabled: Boolean) {
+        soundEngine.triggerHaptic(8L, 50)
+        viewModelScope.launch { preferences.setLandscapeTwoPageSpread(enabled) }
+        showBanner(if (enabled) "Landscape: 2-Page Spread" else "Landscape: 1-Page Full Width")
+    }
+
+    fun updatePdfRenderQuality(quality: PdfRenderQuality) {
+        soundEngine.triggerHaptic(8L, 50)
+        viewModelScope.launch { preferences.setPdfRenderQuality(quality) }
+        showBanner("Render Quality: ${quality.displayName}")
     }
 
     fun updateReaderFilter(mode: ReaderColorFilterMode) {
@@ -1294,6 +1498,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateBrightness(brightness: Float) {
         viewModelScope.launch { preferences.setBrightness(brightness) }
+    }
+
+    fun updateMasterSound(enabled: Boolean) {
+        soundEngine.masterSoundEnabled = enabled
+        soundEngine.triggerHaptic(10L, 55)
+        viewModelScope.launch { preferences.setMasterSoundEnabled(enabled) }
+        showBanner(if (enabled) "App Sounds: ON" else "App Sounds: MUTED")
     }
 
     fun updatePageTurnSound(enabled: Boolean, volume: Float) {

@@ -10,9 +10,10 @@ import androidx.room.RoomDatabase
         DocumentEntity::class,
         AnnotationEntity::class,
         BookmarkEntity::class,
-        HistoryEntity::class
+        HistoryEntity::class,
+        SavedSignatureEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

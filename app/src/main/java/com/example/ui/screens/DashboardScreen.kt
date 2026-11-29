@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,8 +32,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.outlined.ViewList
@@ -40,8 +43,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
@@ -56,6 +59,8 @@ import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -103,15 +108,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.database.DocumentEntity
+import com.example.core.database.DocumentSortOrder
 import com.example.core.database.HistoryEntity
+import com.example.core.database.PdfRenderQuality
 import com.example.core.database.UserSettingsState
 import com.example.pdf.engine.PdfEngine
 import com.example.ui.theme.FolioThemeMode
+import com.example.ui.theme.rememberSilkyFlingBehavior
+import com.example.ui.theme.smoothPressScale
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.DashboardSection
 import com.example.viewmodel.FolioViewModel
@@ -142,10 +150,11 @@ fun DashboardScreen(
         starredDocuments,
         currentSection,
         selectedFolder,
-        searchQuery
+        searchQuery,
+        settings.documentSortOrder
     ) {
         val base = when (currentSection) {
-            DashboardSection.RECENT -> documents.take(12)
+            DashboardSection.RECENT -> documents.take(16)
             DashboardSection.ALL_PDFS -> documents
             DashboardSection.STARRED -> starredDocuments
             DashboardSection.FOLDERS -> {
@@ -154,13 +163,19 @@ fun DashboardScreen(
             }
             DashboardSection.HISTORY -> documents
         }
-        if (searchQuery.isBlank()) {
+        val searched = if (searchQuery.isBlank()) {
             base
         } else {
             base.filter {
                 it.title.contains(searchQuery, ignoreCase = true) ||
                     it.folderName.contains(searchQuery, ignoreCase = true)
             }
+        }
+        when (settings.documentSortOrder) {
+            DocumentSortOrder.RECENT -> searched.sortedByDescending { it.lastOpenedAt }
+            DocumentSortOrder.NAME_ASC -> searched.sortedBy { it.title.lowercase(Locale.getDefault()) }
+            DocumentSortOrder.SIZE_DESC -> searched.sortedByDescending { it.fileSizeBytes }
+            DocumentSortOrder.PROGRESS_DESC -> searched.sortedByDescending { it.readingProgress }
         }
     }
 
@@ -208,6 +223,7 @@ fun DashboardScreen(
                             "Folio"
                         },
                         isGridView = settings.isGridView,
+                        masterSoundEnabled = settings.masterSoundEnabled,
                         isSearchExpanded = isSearchExpanded,
                         searchQuery = searchQuery,
                         onToggleSearch = {
@@ -216,12 +232,14 @@ fun DashboardScreen(
                         },
                         onSearchQueryChange = { viewModel.setSearchQuery(it) },
                         onToggleGridView = { viewModel.toggleGridListView() },
+                        onToggleMasterSound = { viewModel.updateMasterSound(!settings.masterSoundEnabled) },
                         onOpenThemeSheet = { showThemeSettingsSheet = true }
                     )
 
-                    // Essential Studio Action Strip
+                    // Essential Studio Action Strip (incl. Pro Document Scanner)
                     StudioQuickActionsRow(
                         onOpenPdf = onRequestOpenPdfPicker,
+                        onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
                         onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
                         onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
                         onDocToPdf = { viewModel.navigateToScreen(AppScreen.DOC_TO_PDF) },
@@ -231,6 +249,14 @@ fun DashboardScreen(
                             }
                         }
                     )
+
+                    // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
+                    if (currentSection != DashboardSection.HISTORY) {
+                        DocumentSortBar(
+                            currentSort = settings.documentSortOrder,
+                            onSelectSort = { viewModel.updateDocumentSortOrder(it) }
+                        )
+                    }
 
                     // Section Content
                     when (currentSection) {
@@ -329,12 +355,15 @@ fun DashboardScreen(
         )
     }
 
-    // Theme & Acoustic Physics Sheet
+    // Theme, Reading, Quality & Acoustic Physics Sheet
     if (showThemeSettingsSheet) {
         ThemeAndSoundSettingsSheet(
             settings = settings,
             onSelectTheme = { viewModel.updateThemeMode(it) },
             onToggleSystemDark = { viewModel.updateFollowSystemDark(it) },
+            onToggleMasterSound = { viewModel.updateMasterSound(it) },
+            onToggleLandscapeSpread = { viewModel.updateLandscapeTwoPageSpread(it) },
+            onSelectRenderQuality = { viewModel.updatePdfRenderQuality(it) },
             onUpdatePageTurnSound = { enabled, vol -> viewModel.updatePageTurnSound(enabled, vol) },
             onUpdateWritingSounds = { pencil, pen, hi, er, vol ->
                 viewModel.updateWritingSounds(pencil, pen, hi, er, vol)
@@ -350,17 +379,19 @@ fun DashboardScreen(
 private fun DashboardTopBar(
     currentSectionTitle: String,
     isGridView: Boolean,
+    masterSoundEnabled: Boolean,
     isSearchExpanded: Boolean,
     searchQuery: String,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleGridView: () -> Unit,
+    onToggleMasterSound: () -> Unit,
     onOpenThemeSheet: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = 20.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -369,7 +400,8 @@ private fun DashboardTopBar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
@@ -380,7 +412,10 @@ private fun DashboardTopBar(
                 Text(
                     text = currentSectionTitle,
                     style = MaterialTheme.typography.displayMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -393,6 +428,16 @@ private fun DashboardTopBar(
                         imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
                         contentDescription = "Search documents",
                         tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                IconButton(
+                    onClick = onToggleMasterSound,
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("dashboard_sound_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                        contentDescription = if (masterSoundEnabled) "Mute sounds" else "Enable sounds",
+                        tint = if (masterSoundEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(
@@ -411,7 +456,7 @@ private fun DashboardTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Palette,
-                        contentDescription = "Themes & Sound Settings",
+                        contentDescription = "Settings",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -422,7 +467,7 @@ private fun DashboardTopBar(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search titles or folders…") },
+                placeholder = { Text("Search titles or folders…", maxLines = 1, softWrap = false) },
                 singleLine = true,
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null)
@@ -447,6 +492,7 @@ private fun DashboardTopBar(
 @Composable
 private fun StudioQuickActionsRow(
     onOpenPdf: () -> Unit,
+    onOpenScanner: () -> Unit,
     onCreateNotebook: () -> Unit,
     onImageToPdf: () -> Unit,
     onDocToPdf: () -> Unit,
@@ -455,6 +501,7 @@ private fun StudioQuickActionsRow(
     LazyRow(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
+        flingBehavior = rememberSilkyFlingBehavior(),
         modifier = Modifier.fillMaxWidth()
     ) {
         item {
@@ -464,6 +511,15 @@ private fun StudioQuickActionsRow(
                 isPrimary = true,
                 onClick = onOpenPdf,
                 testTag = "action_open_pdf"
+            )
+        }
+        item {
+            QuickActionChip(
+                label = "Scan PDF",
+                icon = Icons.Default.DocumentScanner,
+                isPrimary = false,
+                onClick = onOpenScanner,
+                testTag = "action_scan_pdf"
             )
         }
         item {
@@ -506,6 +562,31 @@ private fun StudioQuickActionsRow(
 }
 
 @Composable
+private fun DocumentSortBar(
+    currentSort: DocumentSortOrder,
+    onSelectSort: (DocumentSortOrder) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        flingBehavior = rememberSilkyFlingBehavior(),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        items(DocumentSortOrder.entries) { order ->
+            FilterChip(
+                selected = currentSort == order,
+                onClick = { onSelectSort(order) },
+                label = { Text(order.displayName, maxLines = 1, softWrap = false) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickActionChip(
     label: String,
     icon: ImageVector,
@@ -516,13 +597,16 @@ private fun QuickActionChip(
     val bg = if (isPrimary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
     val fg = if (isPrimary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     val borderColor = if (isPrimary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(12.dp),
         color = bg,
         tonalElevation = if (isPrimary) 4.dp else 1.dp,
         modifier = Modifier
+            .smoothPressScale(interactionSource)
             .minimumInteractiveComponentSize()
             .border(1.dp, borderColor, RoundedCornerShape(12.dp))
             .testTag(testTag)
@@ -541,7 +625,9 @@ private fun QuickActionChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = fg
+                color = fg,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -615,40 +701,46 @@ private fun DocumentCollectionView(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
+            flingBehavior = rememberSilkyFlingBehavior(),
             modifier = Modifier.fillMaxSize().testTag("documents_grid")
         ) {
             items(documents, key = { it.id }) { doc ->
-                DocumentBookCoverGridItem(
-                    doc = doc,
-                    pdfEngine = pdfEngine,
-                    onOpen = { onOpenDoc(doc) },
-                    onOpenStudioTools = { onOpenStudioTools(doc) },
-                    onToggleStar = { onToggleStar(doc) },
-                    onRename = { onRename(doc) },
-                    onShare = { onShare(doc) },
-                    onPrint = { onPrint(doc) },
-                    onDelete = { onDelete(doc) }
-                )
+                Box(modifier = Modifier.animateItem()) {
+                    DocumentBookCoverGridItem(
+                        doc = doc,
+                        pdfEngine = pdfEngine,
+                        onOpen = { onOpenDoc(doc) },
+                        onOpenStudioTools = { onOpenStudioTools(doc) },
+                        onToggleStar = { onToggleStar(doc) },
+                        onRename = { onRename(doc) },
+                        onShare = { onShare(doc) },
+                        onPrint = { onPrint(doc) },
+                        onDelete = { onDelete(doc) }
+                    )
+                }
             }
         }
     } else {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
+            flingBehavior = rememberSilkyFlingBehavior(),
             modifier = Modifier.fillMaxSize().testTag("documents_list")
         ) {
             items(documents, key = { it.id }) { doc ->
-                DocumentRowListItem(
-                    doc = doc,
-                    pdfEngine = pdfEngine,
-                    onOpen = { onOpenDoc(doc) },
-                    onOpenStudioTools = { onOpenStudioTools(doc) },
-                    onToggleStar = { onToggleStar(doc) },
-                    onRename = { onRename(doc) },
-                    onShare = { onShare(doc) },
-                    onPrint = { onPrint(doc) },
-                    onDelete = { onDelete(doc) }
-                )
+                Box(modifier = Modifier.animateItem()) {
+                    DocumentRowListItem(
+                        doc = doc,
+                        pdfEngine = pdfEngine,
+                        onOpen = { onOpenDoc(doc) },
+                        onOpenStudioTools = { onOpenStudioTools(doc) },
+                        onToggleStar = { onToggleStar(doc) },
+                        onRename = { onRename(doc) },
+                        onShare = { onShare(doc) },
+                        onPrint = { onPrint(doc) },
+                        onDelete = { onDelete(doc) }
+                    )
+                }
             }
         }
     }
@@ -1224,6 +1316,9 @@ fun ThemeAndSoundSettingsSheet(
     settings: UserSettingsState,
     onSelectTheme: (FolioThemeMode) -> Unit,
     onToggleSystemDark: (Boolean) -> Unit,
+    onToggleMasterSound: (Boolean) -> Unit,
+    onToggleLandscapeSpread: (Boolean) -> Unit,
+    onSelectRenderQuality: (PdfRenderQuality) -> Unit,
     onUpdatePageTurnSound: (Boolean, Float) -> Unit,
     onUpdateWritingSounds: (Boolean, Boolean, Boolean, Boolean, Float) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
@@ -1237,13 +1332,16 @@ fun ThemeAndSoundSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Appearance & Acoustic Physics",
+                text = "Appearance, Quality & Sound",
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
             )
 
             // 5 Theme Swatches
@@ -1283,7 +1381,9 @@ fun ThemeAndSoundSettingsSheet(
                                 text = mode.displayName,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (mode.isDark) Color.White else Color(0xFF1C1917),
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1295,7 +1395,7 @@ fun ThemeAndSoundSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Follow Android System Light / Dark", style = MaterialTheme.typography.bodyMedium)
+                Text("Follow System Light / Dark", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
                 Switch(
                     checked = settings.followSystemDark,
                     onCheckedChange = onToggleSystemDark
@@ -1304,92 +1404,176 @@ fun ThemeAndSoundSettingsSheet(
 
             HorizontalDivider()
 
-            // Page Turning Sound & Volume
+            // Reading Display Quality & Landscape Mode
+            Text("PDF Quality & Landscape Layout", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Physical Page-Turning Sound", style = MaterialTheme.typography.titleMedium)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Landscape 2-Page Spread", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    Text(
+                        text = if (settings.landscapeTwoPageSpread) "2 pages side-by-side in landscape" else "1 full-width page in landscape",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 Switch(
-                    checked = settings.pageTurnSoundEnabled,
-                    onCheckedChange = { onUpdatePageTurnSound(it, settings.pageTurnVolume) }
+                    checked = settings.landscapeTwoPageSpread,
+                    onCheckedChange = onToggleLandscapeSpread,
+                    modifier = Modifier.testTag("settings_landscape_spread_switch")
                 )
             }
 
-            if (settings.pageTurnSoundEnabled) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Volume", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = settings.pageTurnVolume,
-                        onValueChange = { onUpdatePageTurnSound(true, it) },
-                        valueRange = 0.05f..1.0f,
-                        modifier = Modifier.weight(1f)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(PdfRenderQuality.entries) { q ->
+                    FilterChip(
+                        selected = settings.pdfRenderQuality == q,
+                        onClick = { onSelectRenderQuality(q) },
+                        label = { Text(q.displayName, maxLines = 1, softWrap = false) }
                     )
                 }
             }
 
-            // Writing Physics Sounds (Pencil, Pen, Highlighter, Eraser)
-            Text("Paper Writing Acoustic Feedback", style = MaterialTheme.typography.titleMedium)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            HorizontalDivider()
+
+            // Master Sound On / Off Button
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (settings.masterSoundEnabled) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                },
+                modifier = Modifier.fillMaxWidth()
             ) {
-                FilterChip(
-                    selected = settings.pencilSoundEnabled,
-                    onClick = {
-                        onUpdateWritingSounds(
-                            !settings.pencilSoundEnabled,
-                            settings.penSoundEnabled,
-                            settings.highlighterSoundEnabled,
-                            settings.eraserSoundEnabled,
-                            settings.writingVolume
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (settings.masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
                         )
-                    },
-                    label = { Text("Pencil") }
-                )
-                FilterChip(
-                    selected = settings.penSoundEnabled,
-                    onClick = {
-                        onUpdateWritingSounds(
-                            settings.pencilSoundEnabled,
-                            !settings.penSoundEnabled,
-                            settings.highlighterSoundEnabled,
-                            settings.eraserSoundEnabled,
-                            settings.writingVolume
+                        Text(
+                            text = if (settings.masterSoundEnabled) "All App Sounds: ON" else "All App Sounds: OFF",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                    },
-                    label = { Text("Pen") }
-                )
-                FilterChip(
-                    selected = settings.highlighterSoundEnabled,
-                    onClick = {
-                        onUpdateWritingSounds(
-                            settings.pencilSoundEnabled,
-                            settings.penSoundEnabled,
-                            !settings.highlighterSoundEnabled,
-                            settings.eraserSoundEnabled,
-                            settings.writingVolume
+                    }
+                    Switch(
+                        checked = settings.masterSoundEnabled,
+                        onCheckedChange = onToggleMasterSound,
+                        modifier = Modifier.testTag("master_sound_switch")
+                    )
+                }
+            }
+
+            if (settings.masterSoundEnabled) {
+                // Page Turning Sound & Volume
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Physical Page-Turn Sound", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    Switch(
+                        checked = settings.pageTurnSoundEnabled,
+                        onCheckedChange = { onUpdatePageTurnSound(it, settings.pageTurnVolume) }
+                    )
+                }
+
+                if (settings.pageTurnSoundEnabled) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Volume", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Slider(
+                            value = settings.pageTurnVolume,
+                            onValueChange = { onUpdatePageTurnSound(true, it) },
+                            valueRange = 0.05f..1.0f,
+                            modifier = Modifier.weight(1f)
                         )
-                    },
-                    label = { Text("Marker") }
-                )
-                FilterChip(
-                    selected = settings.eraserSoundEnabled,
-                    onClick = {
-                        onUpdateWritingSounds(
-                            settings.pencilSoundEnabled,
-                            settings.penSoundEnabled,
-                            settings.highlighterSoundEnabled,
-                            !settings.eraserSoundEnabled,
-                            settings.writingVolume
+                    }
+                }
+
+                // Writing Physics Sounds (Pencil, Pen, Highlighter, Eraser)
+                Text("Writing Sound Effects", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = settings.pencilSoundEnabled,
+                            onClick = {
+                                onUpdateWritingSounds(
+                                    !settings.pencilSoundEnabled,
+                                    settings.penSoundEnabled,
+                                    settings.highlighterSoundEnabled,
+                                    settings.eraserSoundEnabled,
+                                    settings.writingVolume
+                                )
+                            },
+                            label = { Text("Pencil", maxLines = 1, softWrap = false) }
                         )
-                    },
-                    label = { Text("Eraser") }
-                )
+                    }
+                    item {
+                        FilterChip(
+                            selected = settings.penSoundEnabled,
+                            onClick = {
+                                onUpdateWritingSounds(
+                                    settings.pencilSoundEnabled,
+                                    !settings.penSoundEnabled,
+                                    settings.highlighterSoundEnabled,
+                                    settings.eraserSoundEnabled,
+                                    settings.writingVolume
+                                )
+                            },
+                            label = { Text("Pen", maxLines = 1, softWrap = false) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = settings.highlighterSoundEnabled,
+                            onClick = {
+                                onUpdateWritingSounds(
+                                    settings.pencilSoundEnabled,
+                                    settings.penSoundEnabled,
+                                    !settings.highlighterSoundEnabled,
+                                    settings.eraserSoundEnabled,
+                                    settings.writingVolume
+                                )
+                            },
+                            label = { Text("Marker", maxLines = 1, softWrap = false) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = settings.eraserSoundEnabled,
+                            onClick = {
+                                onUpdateWritingSounds(
+                                    settings.pencilSoundEnabled,
+                                    settings.penSoundEnabled,
+                                    settings.highlighterSoundEnabled,
+                                    !settings.eraserSoundEnabled,
+                                    settings.writingVolume
+                                )
+                            },
+                            label = { Text("Eraser", maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
             }
 
             Row(
@@ -1397,7 +1581,7 @@ fun ThemeAndSoundSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Tactile Haptic Feedback", style = MaterialTheme.typography.bodyMedium)
+                Text("Tactile Haptic Feedback", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
                 Switch(
                     checked = settings.hapticsEnabled,
                     onCheckedChange = onToggleHaptics
@@ -1409,14 +1593,14 @@ fun ThemeAndSoundSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Stylus-Only Palm Rejection (S Pen / USI)", style = MaterialTheme.typography.bodyMedium)
+                Text("Stylus Palm Rejection", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
                 Switch(
                     checked = settings.stylusOnlyPalmRejection,
                     onCheckedChange = onTogglePalmRejection
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }

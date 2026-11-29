@@ -84,4 +84,14 @@ interface FolioDao {
 
     @Query("DELETE FROM reading_history")
     suspend fun clearAllHistory()
+
+    // Saved Handwritten Signatures
+    @Query("SELECT * FROM saved_signatures ORDER BY createdAt DESC")
+    fun observeSavedSignatures(): Flow<List<SavedSignatureEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSavedSignature(signature: SavedSignatureEntity): Long
+
+    @Query("DELETE FROM saved_signatures WHERE id = :signatureId")
+    suspend fun deleteSavedSignature(signatureId: Long)
 }

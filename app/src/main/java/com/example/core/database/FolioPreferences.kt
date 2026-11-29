@@ -12,36 +12,54 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "folio_user_preferences")
 
-enum class ReadingLayoutMode(val displayName: String) {
-    BOOK_CURL("Physical 3D Book"),
-    SINGLE_HORIZONTAL("Single Horizontal"),
-    SINGLE_VERTICAL("Single Vertical"),
-    DOUBLE_LANDSCAPE("Double Spread"),
-    CONTINUOUS_VERTICAL("Continuous Scroll")
+enum class ReadingLayoutMode(val displayName: String, val shortName: String) {
+    BOOK_CURL("Physical 3D Book", "3D Book"),
+    SINGLE_HORIZONTAL("Single Horizontal", "Horizontal"),
+    SINGLE_VERTICAL("Single Vertical", "Vertical"),
+    DOUBLE_LANDSCAPE("Double Spread", "2-Page Spread"),
+    CONTINUOUS_VERTICAL("Continuous Scroll", "Continuous")
 }
 
 enum class ReaderColorFilterMode(val displayName: String) {
-    NORMAL("Original Paper"),
+    NORMAL("Original"),
     CREAM("Warm Cream"),
     SEPIA("Vintage Sepia"),
-    NIGHT_INVERT("Night Ink")
+    EYE_CARE_GREEN("Eye-Care Green"),
+    NIGHT_INVERT("Night Dark")
 }
 
 enum class PageFitMode(val displayName: String) {
-    FIT_PAGE("Fit Whole Page"),
+    FIT_PAGE("Fit Page"),
     FIT_WIDTH("Fit Width")
+}
+
+enum class PdfRenderQuality(val displayName: String, val baseWidthPx: Int) {
+    STANDARD("Standard HD (1600px)", 1600),
+    HIGH_HD("Ultra Crisp (2160px)", 2160),
+    ULTRA_4K("Archival 4K (2880px)", 2880)
+}
+
+enum class DocumentSortOrder(val displayName: String) {
+    RECENT("Recent"),
+    NAME_ASC("Name A–Z"),
+    SIZE_DESC("Largest"),
+    PROGRESS_DESC("Progress")
 }
 
 data class UserSettingsState(
     val themeMode: FolioThemeMode = FolioThemeMode.PREMIUM_ORANGE_LIGHT,
     val followSystemDark: Boolean = false,
     val isGridView: Boolean = true,
+    val documentSortOrder: DocumentSortOrder = DocumentSortOrder.RECENT,
     val defaultReadingLayout: ReadingLayoutMode = ReadingLayoutMode.BOOK_CURL,
+    val landscapeTwoPageSpread: Boolean = true,
+    val pdfRenderQuality: PdfRenderQuality = PdfRenderQuality.HIGH_HD,
     val readerFilterMode: ReaderColorFilterMode = ReaderColorFilterMode.NORMAL,
     val pageFitMode: PageFitMode = PageFitMode.FIT_PAGE,
     val customBrightness: Float = 1.0f,
+    val masterSoundEnabled: Boolean = true,
     val pageTurnSoundEnabled: Boolean = true,
-    val pageTurnVolume: Float = 0.78f,
+    val pageTurnVolume: Float = 0.80f,
     val pencilSoundEnabled: Boolean = true,
     val penSoundEnabled: Boolean = true,
     val highlighterSoundEnabled: Boolean = true,
@@ -56,10 +74,14 @@ class FolioPreferences(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val FOLLOW_SYSTEM_DARK = booleanPreferencesKey("follow_system_dark")
         val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
+        val SORT_ORDER = stringPreferencesKey("sort_order")
         val READING_LAYOUT = stringPreferencesKey("reading_layout")
+        val LANDSCAPE_TWO_PAGE = booleanPreferencesKey("landscape_two_page")
+        val RENDER_QUALITY = stringPreferencesKey("render_quality")
         val READER_FILTER = stringPreferencesKey("reader_filter")
         val PAGE_FIT = stringPreferencesKey("page_fit")
         val BRIGHTNESS = floatPreferencesKey("brightness")
+        val MASTER_SOUND = booleanPreferencesKey("master_sound")
         val PAGE_TURN_SOUND = booleanPreferencesKey("page_turn_sound")
         val PAGE_TURN_VOL = floatPreferencesKey("page_turn_vol")
         val PENCIL_SOUND = booleanPreferencesKey("pencil_sound")
@@ -88,16 +110,28 @@ class FolioPreferences(private val context: Context) {
             runCatching { PageFitMode.valueOf(it) }.getOrNull()
         } ?: PageFitMode.FIT_PAGE
 
+        val quality = prefs[Keys.RENDER_QUALITY]?.let {
+            runCatching { PdfRenderQuality.valueOf(it) }.getOrNull()
+        } ?: PdfRenderQuality.HIGH_HD
+
+        val sort = prefs[Keys.SORT_ORDER]?.let {
+            runCatching { DocumentSortOrder.valueOf(it) }.getOrNull()
+        } ?: DocumentSortOrder.RECENT
+
         UserSettingsState(
             themeMode = theme,
             followSystemDark = prefs[Keys.FOLLOW_SYSTEM_DARK] ?: false,
             isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
+            documentSortOrder = sort,
             defaultReadingLayout = layout,
+            landscapeTwoPageSpread = prefs[Keys.LANDSCAPE_TWO_PAGE] ?: true,
+            pdfRenderQuality = quality,
             readerFilterMode = filter,
             pageFitMode = fit,
             customBrightness = prefs[Keys.BRIGHTNESS] ?: 1.0f,
+            masterSoundEnabled = prefs[Keys.MASTER_SOUND] ?: true,
             pageTurnSoundEnabled = prefs[Keys.PAGE_TURN_SOUND] ?: true,
-            pageTurnVolume = prefs[Keys.PAGE_TURN_VOL] ?: 0.78f,
+            pageTurnVolume = prefs[Keys.PAGE_TURN_VOL] ?: 0.80f,
             pencilSoundEnabled = prefs[Keys.PENCIL_SOUND] ?: true,
             penSoundEnabled = prefs[Keys.PEN_SOUND] ?: true,
             highlighterSoundEnabled = prefs[Keys.HIGHLIGHTER_SOUND] ?: true,
@@ -120,8 +154,20 @@ class FolioPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.IS_GRID_VIEW] = isGrid }
     }
 
+    suspend fun setDocumentSortOrder(order: DocumentSortOrder) {
+        context.dataStore.edit { it[Keys.SORT_ORDER] = order.name }
+    }
+
     suspend fun setReadingLayout(mode: ReadingLayoutMode) {
         context.dataStore.edit { it[Keys.READING_LAYOUT] = mode.name }
+    }
+
+    suspend fun setLandscapeTwoPageSpread(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LANDSCAPE_TWO_PAGE] = enabled }
+    }
+
+    suspend fun setPdfRenderQuality(quality: PdfRenderQuality) {
+        context.dataStore.edit { it[Keys.RENDER_QUALITY] = quality.name }
     }
 
     suspend fun setReaderFilter(mode: ReaderColorFilterMode) {
@@ -134,6 +180,10 @@ class FolioPreferences(private val context: Context) {
 
     suspend fun setBrightness(value: Float) {
         context.dataStore.edit { it[Keys.BRIGHTNESS] = value.coerceIn(0.2f, 1.0f) }
+    }
+
+    suspend fun setMasterSoundEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.MASTER_SOUND] = enabled }
     }
 
     suspend fun setPageTurnSound(enabled: Boolean, volume: Float) {

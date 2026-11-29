@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -51,7 +52,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.database.DocumentEntity
 import com.example.pdf.engine.PdfEngine
+import com.example.pdf.engine.PdfReorgColorMode
 import com.example.viewmodel.FolioViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -117,7 +118,7 @@ fun PdfManagementStudioScreen(
         "Merge PDFs",
         "Watermark & Footers",
         "Password Security",
-        "Compress & Export"
+        "Quality Re-organizer"
     )
 
     Scaffold(
@@ -275,13 +276,13 @@ fun PdfManagementStudioScreen(
                     )
                 }
 
-                // TAB 4: Compress, Flatten Annotations, Share & Print
+                // TAB 4: PDF Quality Re-organizer, Flatten Annotations, Share & Print
                 4 -> {
-                    CompressFlattenShareTab(
+                    QualityReorganizerShareTab(
                         doc = doc,
                         overwriteOriginal = overwriteOriginal,
-                        onCompress = { quality ->
-                            viewModel.compressDocument(doc, quality, overwriteOriginal)
+                        onReorganize = { dpi, colorMode, quality ->
+                            viewModel.reorganizeDocumentQuality(doc, dpi, colorMode, quality, overwriteOriginal)
                         },
                         onFlattenAnnotations = {
                             viewModel.flattenCurrentDocumentAnnotations(overwriteOriginal)
@@ -775,15 +776,24 @@ private fun PasswordSecurityTab(
 }
 
 @Composable
-private fun CompressFlattenShareTab(
+private fun QualityReorganizerShareTab(
     doc: DocumentEntity,
     overwriteOriginal: Boolean,
-    onCompress: (Float) -> Unit,
+    onReorganize: (targetDpi: Int, colorMode: PdfReorgColorMode, jpegQuality: Float) -> Unit,
     onFlattenAnnotations: () -> Unit,
     onShare: () -> Unit,
     onPrint: () -> Unit
 ) {
-    var compressionQuality by remember { mutableFloatStateOf(0.65f) }
+    var targetDpi by remember { mutableIntStateOf(220) }
+    var colorMode by remember { mutableStateOf(PdfReorgColorMode.ORIGINAL) }
+    var jpegQuality by remember { mutableFloatStateOf(0.86f) }
+
+    val dpiPresets = listOf(
+        120 to "120 DPI (Compact)",
+        150 to "150 DPI (Balanced)",
+        220 to "220 DPI (Crisp HD)",
+        300 to "300 DPI (Print)"
+    )
 
     Column(
         modifier = Modifier
@@ -803,32 +813,67 @@ private fun CompressFlattenShareTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("PDF Size Compression", style = MaterialTheme.typography.titleMedium)
+                Text("PDF Quality Re-organizer", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
                 Text(
-                    "Current Size: ${FolioViewModel.formatBytes(doc.fileSizeBytes)}",
+                    "Current File Size: ${FolioViewModel.formatBytes(doc.fileSizeBytes)}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
                 )
+
+                Text("Target Resolution (DPI)", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(dpiPresets) { (dpi, label) ->
+                        FilterChip(
+                            selected = targetDpi == dpi,
+                            onClick = { targetDpi = dpi },
+                            label = { Text(label, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+
+                Text("Color Profile", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(PdfReorgColorMode.entries) { mode ->
+                        FilterChip(
+                            selected = colorMode == mode,
+                            onClick = { colorMode = mode },
+                            label = { Text(mode.displayName, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Target Quality ${(compressionQuality * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "Quality ${(jpegQuality * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     Slider(
-                        value = compressionQuality,
-                        onValueChange = { compressionQuality = it },
-                        valueRange = 0.40f..0.85f,
+                        value = jpegQuality,
+                        onValueChange = { jpegQuality = it },
+                        valueRange = 0.45f..0.96f,
                         modifier = Modifier.weight(1f)
                     )
                 }
+
                 Button(
-                    onClick = { onCompress(compressionQuality) },
+                    onClick = { onReorganize(targetDpi, colorMode, jpegQuality) },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("compress_pdf_button")
                 ) {
                     Icon(Icons.Default.Compress, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (overwriteOriginal) "Compress Original File" else "Save Compressed Copy")
+                    Text(
+                        text = if (overwriteOriginal) "Re-organize Original PDF" else "Save Re-organized Copy",
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -845,7 +890,7 @@ private fun CompressFlattenShareTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Flatten Vector Annotations", style = MaterialTheme.typography.titleMedium)
+                Text("Flatten Vector Annotations", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
                 OutlinedButton(
                     onClick = onFlattenAnnotations,
                     shape = RoundedCornerShape(10.dp),
@@ -853,7 +898,7 @@ private fun CompressFlattenShareTab(
                 ) {
                     Icon(Icons.Default.Layers, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Flatten Annotations into PDF")
+                    Text("Flatten Annotations into PDF", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -870,7 +915,7 @@ private fun CompressFlattenShareTab(
             ) {
                 Icon(Icons.Default.Share, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Share PDF")
+                Text("Share PDF", maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = onPrint,
@@ -879,7 +924,7 @@ private fun CompressFlattenShareTab(
             ) {
                 Icon(Icons.Default.Print, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Print PDF")
+                Text("Print PDF", maxLines = 1, softWrap = false)
             }
         }
     }

@@ -1,8 +1,11 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,11 +14,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -30,6 +37,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,21 +46,32 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.screens.CreateNotebookScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DocToPdfScreen
+import com.example.ui.screens.DocumentScannerScreen
 import com.example.ui.screens.ImageToPdfScreen
 import com.example.ui.screens.PdfManagementStudioScreen
 import com.example.ui.screens.ReaderEditorScreen
+import com.example.ui.theme.FolioMotion
 import com.example.ui.theme.FolioTheme
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: FolioViewModel by viewModels()
@@ -72,7 +91,22 @@ class MainActivity : ComponentActivity() {
                 themeMode = settings.themeMode,
                 followSystemDark = settings.followSystemDark
             ) {
-                FolioAppRoot(viewModel = viewModel)
+                FolioAppRoot(
+                    viewModel = viewModel,
+                    onSmoothExitApp = {
+                        finish()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            overrideActivityTransition(
+                                Activity.OVERRIDE_TRANSITION_CLOSE,
+                                android.R.anim.fade_in,
+                                android.R.anim.fade_out
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+                        }
+                    }
+                )
             }
         }
     }
@@ -85,7 +119,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun FolioAppRoot(viewModel: FolioViewModel) {
+fun FolioAppRoot(
+    viewModel: FolioViewModel,
+    onSmoothExitApp: () -> Unit = {}
+) {
+    val scope = rememberCoroutineScope()
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val dashboardSection by viewModel.dashboardSection.collectAsStateWithLifecycle()
     val selectedFolder by viewModel.selectedFolderFilter.collectAsStateWithLifecycle()
@@ -95,6 +133,7 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
     val allDocuments by viewModel.allDocuments.collectAsStateWithLifecycle()
     val starredDocuments by viewModel.starredDocuments.collectAsStateWithLifecycle()
     val historyEntries by viewModel.readingHistory.collectAsStateWithLifecycle()
+    val savedSignatures by viewModel.savedSignatures.collectAsStateWithLifecycle()
 
     val activeDocument by viewModel.activeDocument.collectAsStateWithLifecycle()
     val currentPageIndex by viewModel.currentPageIndex.collectAsStateWithLifecycle()
@@ -103,6 +142,7 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
     val tocItems by viewModel.tocItems.collectAsStateWithLifecycle()
     val inPdfSearchResults by viewModel.inPdfSearchResults.collectAsStateWithLifecycle()
     val selectablePageText by viewModel.currentPageSelectableText.collectAsStateWithLifecycle()
+    val positionedTextLines by viewModel.positionedTextLines.collectAsStateWithLifecycle()
     val activeMetadata by viewModel.activeMetadata.collectAsStateWithLifecycle()
     val requiresPasswordUnlock by viewModel.requiresPasswordUnlock.collectAsStateWithLifecycle()
 
@@ -111,6 +151,11 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
     val activeStrokeWidth by viewModel.activeStrokeWidth.collectAsStateWithLifecycle()
     val activeOpacity by viewModel.activeOpacity.collectAsStateWithLifecycle()
     val selectedAnnotationId by viewModel.selectedAnnotationId.collectAsStateWithLifecycle()
+    val hasUnsavedSessionEdits by viewModel.hasUnsavedSessionEdits.collectAsStateWithLifecycle()
+    val activeStampStyle by viewModel.activeStampStyle.collectAsStateWithLifecycle()
+    val activeStampLabel by viewModel.activeStampLabel.collectAsStateWithLifecycle()
+    val activeStampIncludeDate by viewModel.activeStampIncludeDate.collectAsStateWithLifecycle()
+    val activeSignatureId by viewModel.activeSignatureId.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val isSpeakingTts by viewModel.isSpeakingTts.collectAsStateWithLifecycle()
@@ -122,6 +167,68 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
     val statusBanner by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyProcessing.collectAsStateWithLifecycle()
 
+    // Ultra-Smooth App Open Entrance & Double-Tap Back to Close Physics
+    var isAppRevealed by remember { mutableStateOf(false) }
+    var isAppExiting by remember { mutableStateOf(false) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    var showDoubleTapExitPill by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        isAppRevealed = true
+    }
+
+    LaunchedEffect(showDoubleTapExitPill) {
+        if (showDoubleTapExitPill) {
+            delay(2200L)
+            showDoubleTapExitPill = false
+        }
+    }
+
+    // Smooth Double-Tap Back to Close App on Dashboard
+    BackHandler(enabled = currentScreen == AppScreen.DASHBOARD) {
+        if (searchQuery.isNotEmpty()) {
+            viewModel.setSearchQuery("")
+            return@BackHandler
+        }
+        if (selectedFolder != null) {
+            viewModel.selectFolderFilter(null)
+            return@BackHandler
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressMs <= 2200L) {
+            showDoubleTapExitPill = false
+            isAppExiting = true
+            viewModel.soundEngine.triggerHaptic(12L, 65)
+            scope.launch {
+                delay(160L)
+                onSmoothExitApp()
+            }
+        } else {
+            lastBackPressMs = now
+            showDoubleTapExitPill = true
+            viewModel.soundEngine.triggerHaptic(8L, 45)
+        }
+    }
+
+    val rootScale by animateFloatAsState(
+        targetValue = when {
+            isAppExiting -> 0.94f
+            isAppRevealed -> 1.0f
+            else -> 0.97f
+        },
+        animationSpec = tween(durationMillis = if (isAppExiting) 150 else 280, easing = FolioMotion.FluidEaseOut),
+        label = "app_open_close_scale"
+    )
+    val rootAlpha by animateFloatAsState(
+        targetValue = when {
+            isAppExiting -> 0f
+            isAppRevealed -> 1f
+            else -> 0f
+        },
+        animationSpec = tween(durationMillis = if (isAppExiting) 150 else 240, easing = FolioMotion.FluidEaseOut),
+        label = "app_open_close_alpha"
+    )
+
     // 1. SAF PDF Document Picker
     val openPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -131,21 +238,27 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
         }
     }
 
-    // 2. Zero-Permission Android Photo Picker for Image-to-PDF
+    // 2. Zero-Permission Android Photo Picker for Image-to-PDF & Scanner
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.addImagesFromUris(uris)
+            if (currentScreen == AppScreen.DOCUMENT_SCANNER) {
+                viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF)
+            }
         }
     }
 
-    // 3. Camera Capture Preview Launcher for Image-to-PDF
+    // 3. System Camera Capture Preview Fallback Launcher
     val cameraCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
         if (bitmap != null) {
             viewModel.addCapturedCameraBitmap(bitmap)
+            if (currentScreen == AppScreen.DOCUMENT_SCANNER) {
+                viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF)
+            }
         }
     }
 
@@ -160,16 +273,27 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
 
     LaunchedEffect(statusBanner) {
         if (statusBanner != null) {
-            delay(2800L)
+            delay(2600L)
             viewModel.clearBanner()
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = rootScale
+                scaleY = rootScale
+                alpha = rootAlpha
+            }
+    ) {
         AnimatedContent(
             targetState = currentScreen,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "screen_transition"
+            transitionSpec = {
+                val isOpeningChild = targetState != AppScreen.DASHBOARD
+                FolioMotion.screenOpenCloseTransition(isOpeningChild = isOpeningChild)
+            },
+            label = "ultra_smooth_screen_transition"
         ) { screen ->
             when (screen) {
                 AppScreen.DASHBOARD -> {
@@ -198,6 +322,8 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
                         tocItems = tocItems,
                         searchResults = inPdfSearchResults,
                         selectablePageText = selectablePageText,
+                        positionedTextLines = positionedTextLines,
+                        savedSignatures = savedSignatures,
                         metadataInfo = activeMetadata,
                         requiresPasswordUnlock = requiresPasswordUnlock,
                         activeTool = activeTool,
@@ -205,6 +331,11 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
                         activeStrokeWidth = activeStrokeWidth,
                         activeOpacity = activeOpacity,
                         selectedAnnotationId = selectedAnnotationId,
+                        hasUnsavedSessionEdits = hasUnsavedSessionEdits,
+                        activeStampStyle = activeStampStyle,
+                        activeStampLabel = activeStampLabel,
+                        activeStampIncludeDate = activeStampIncludeDate,
+                        activeSignatureId = activeSignatureId,
                         canUndo = canUndo,
                         canRedo = canRedo,
                         isSpeakingTts = isSpeakingTts,
@@ -216,6 +347,22 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
                 AppScreen.CREATE_NOTEBOOK -> {
                     CreateNotebookScreen(
                         viewModel = viewModel,
+                        onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
+                    )
+                }
+
+                AppScreen.DOCUMENT_SCANNER -> {
+                    DocumentScannerScreen(
+                        viewModel = viewModel,
+                        capturedPages = imageToPdfPages,
+                        onRequestPickImages = {
+                            pickImagesLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onRequestSystemCamera = {
+                            cameraCaptureLauncher.launch(null)
+                        },
                         onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
                     )
                 }
@@ -268,15 +415,15 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
             }
         }
 
-        // Floating Status Pill Banner
+        // Ultra-Smooth Floating Status Pill Banner
         AnimatedVisibility(
             visible = statusBanner != null,
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it },
+            enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { -it } + scaleIn(initialScale = 0.92f),
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { -it } + scaleOut(targetScale = 0.94f),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = 12.dp)
+                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -298,14 +445,59 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
                     Text(
                         text = statusBanner ?: "",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.inverseOnSurface
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Ultra-Smooth Double-Tap Back to Close Pill
+        AnimatedVisibility(
+            visible = showDoubleTapExitPill,
+            enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it } + scaleIn(initialScale = 0.9f),
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it } + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(bottom = 86.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xEE18181B),
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ExitToApp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Tap back again to close Folio",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
         }
 
         // Background PDF Task Processing Indicator
-        if (isBusy) {
+        AnimatedVisibility(
+            visible = isBusy,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -328,7 +520,9 @@ fun FolioAppRoot(viewModel: FolioViewModel) {
                         )
                         Text(
                             text = "Processing PDF…",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

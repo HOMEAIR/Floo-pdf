@@ -26,59 +26,98 @@ enum class WritingSoundType {
 
 class PhysicalSoundEngine(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val sampleRate = 22050
+    private val sampleRate = 24000
     private var lastStrokeSoundTime = 0L
 
+    var masterSoundEnabled: Boolean = true
     var pageTurnSoundEnabled: Boolean = true
-    var pageTurnVolume: Float = 0.75f
+    var pageTurnVolume: Float = 0.80f
 
     var pencilSoundEnabled: Boolean = true
     var penSoundEnabled: Boolean = true
     var highlighterSoundEnabled: Boolean = true
     var eraserSoundEnabled: Boolean = true
-    var writingVolume: Float = 0.65f
+    var writingVolume: Float = 0.68f
     var hapticsEnabled: Boolean = true
 
+    /**
+     * Synthesizes a multi-stage realistic paper leaf flip:
+     * Stage 1: Soft finger-edge paper lift whisper
+     * Stage 2: Air-resistance curved-sheet whoosh with paper-fiber resonance
+     * Stage 3: Gentle paper-on-paper settle thump against the opposite stack
+     */
     fun playPageTurn(isFast: Boolean) {
         if (hapticsEnabled) {
-            triggerHaptic(if (isFast) 16L else 10L, if (isFast) 90 else 55)
+            triggerHaptic(if (isFast) 16L else 10L, if (isFast) 88 else 52)
         }
-        if (!pageTurnSoundEnabled || pageTurnVolume <= 0.01f) return
+        if (!masterSoundEnabled || !pageTurnSoundEnabled || pageTurnVolume <= 0.01f) return
 
         scope.launch {
             try {
-                val durationMs = if (isFast) 150 else 280
+                val durationMs = if (isFast) 175 else 340
                 val numSamples = (sampleRate * durationMs) / 1000
                 val buffer = ShortArray(numSamples)
 
-                // Band-filtered organic paper rustle synthesis
-                var prev1 = 0f
-                var prev2 = 0f
-                val alpha = if (isFast) 0.36f else 0.22f
+                var lp1 = 0f
+                var lp2 = 0f
+                var hpPrev = 0f
+                var lastNoise = 0f
                 val vol = pageTurnVolume.coerceIn(0f, 1f)
 
                 for (i in 0 until numSamples) {
                     val t = i.toFloat() / numSamples
-                    // Asymmetric paper-bend envelope: soft lift, crisp mid-flip snap, gentle settle
-                    val env = if (isFast) {
-                        sin(t * PI).toFloat() * exp(-1.8f * (t - 0.35f) * (t - 0.35f))
+
+                    // Multi-stage realistic paper flip envelope
+                    val liftEnv = exp(-48f * (t - 0.14f) * (t - 0.14f)) * 0.45f
+                    val sweepPeak = if (isFast) 0.42f else 0.52f
+                    val sweepWidth = if (isFast) 18f else 11f
+                    val sweepEnv = exp(-sweepWidth * (t - sweepPeak) * (t - sweepPeak))
+                    val settleEnv = exp(-85f * (t - 0.86f) * (t - 0.86f)) * 0.35f
+                    val flutter = 0.84f + 0.16f * sin(t * PI * (if (isFast) 5.0 else 3.5)).toFloat()
+
+                    val noise = Random.nextFloat() * 2f - 1f
+
+                    // Dynamic cutoff shifts higher during mid-flip whoosh, warmer at settle
+                    val alpha = if (isFast) {
+                        (0.18f + 0.28f * sweepEnv).coerceIn(0.10f, 0.48f)
                     } else {
-                        val lift = sin(t * PI).toFloat()
-                        val flutter = 0.75f + 0.25f * sin(t * PI * 3.0).toFloat()
-                        lift * flutter
+                        (0.12f + 0.18f * sweepEnv).coerceIn(0.08f, 0.34f)
                     }
 
-                    val white = Random.nextFloat() * 2f - 1f
-                    // Simple resonant paper filter
-                    val filtered = alpha * white + (1f - alpha) * prev1 - 0.18f * prev2
-                    prev2 = prev1
-                    prev1 = filtered
+                    // Band-pass paper texture filter (high-pass removes rumble, 2-pole low-pass shapes paper sheen)
+                    val hp = 0.86f * (hpPrev + noise - lastNoise)
+                    lastNoise = noise
+                    hpPrev = hp
 
-                    val sample = (filtered * env * vol * 16500f).toInt().coerceIn(
-                        Short.MIN_VALUE.toInt(),
-                        Short.MAX_VALUE.toInt()
-                    )
-                    buffer[i] = sample.toShort()
+                    lp1 = alpha * hp + (1f - alpha) * lp1
+                    lp2 = alpha * lp1 + (1f - alpha) * lp2
+
+                    // Subtle low warm thud when leaf settles onto opposite stack
+                    val settleThud = sin(2.0 * PI * 115.0 * (i.toDouble() / sampleRate)).toFloat() * settleEnv * 0.25f
+
+                    val combined = ((lp2 * (liftEnv + sweepEnv * flutter + settleEnv * 0.6f)) + settleThud) * vol * 19500f
+                    buffer[i] = combined.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                playPcmBuffer(buffer)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun playCameraShutterClick() {
+        if (hapticsEnabled) triggerHaptic(18L, 95)
+        if (!masterSoundEnabled) return
+        scope.launch {
+            try {
+                val durationMs = 55
+                val numSamples = (sampleRate * durationMs) / 1000
+                val buffer = ShortArray(numSamples)
+                for (i in 0 until numSamples) {
+                    val t = i.toFloat() / numSamples
+                    val env = exp(-28f * t)
+                    val click = (Random.nextFloat() * 2f - 1f) * 0.65f +
+                        sin(2.0 * PI * 1400.0 * i / sampleRate).toFloat() * 0.35f
+                    buffer[i] = (click * env * 15000f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
                 playPcmBuffer(buffer)
             } catch (_: Exception) {
@@ -88,9 +127,10 @@ class PhysicalSoundEngine(private val context: Context) {
 
     fun playWritingStrokeTick(type: WritingSoundType, speedNormalized: Float = 0.5f) {
         val now = System.currentTimeMillis()
-        if (now - lastStrokeSoundTime < 65L) return
+        if (now - lastStrokeSoundTime < 60L) return
         lastStrokeSoundTime = now
 
+        if (!masterSoundEnabled) return
         val enabled = when (type) {
             WritingSoundType.PENCIL -> pencilSoundEnabled
             WritingSoundType.PEN -> penSoundEnabled
@@ -119,23 +159,19 @@ class PhysicalSoundEngine(private val context: Context) {
 
                     val shaped = when (type) {
                         WritingSoundType.PENCIL -> {
-                            // Graphite grain texture: higher frequency micro-clicks + paper friction
                             filterState = 0.45f * noise + 0.55f * filterState
                             val grain = if (i % 19 == 0) noise * 0.6f else 0f
                             (filterState + grain) * 0.42f
                         }
                         WritingSoundType.PEN -> {
-                            // Smooth nib glide: crisp high-mid whisper
                             filterState = 0.28f * noise + 0.72f * filterState
                             filterState * 0.28f
                         }
                         WritingSoundType.HIGHLIGHTER -> {
-                            // Felt chisel marker: warm mid-frequency swoosh
                             filterState = 0.18f * noise + 0.82f * filterState
                             filterState * 0.38f
                         }
                         WritingSoundType.ERASER -> {
-                            // Rubber friction: lower-frequency warm rub
                             filterState = 0.11f * noise + 0.89f * filterState
                             filterState * 0.52f
                         }
@@ -198,11 +234,15 @@ class PhysicalSoundEngine(private val context: Context) {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(byteCount.coerceAtLeast(AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )))
+                .setBufferSizeInBytes(
+                    byteCount.coerceAtLeast(
+                        AudioTrack.getMinBufferSize(
+                            sampleRate,
+                            AudioFormat.CHANNEL_OUT_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT
+                        )
+                    )
+                )
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
 
