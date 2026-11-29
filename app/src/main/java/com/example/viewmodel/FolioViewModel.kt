@@ -36,6 +36,11 @@ import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
 import com.example.core.database.UserSettingsState
 import com.example.core.sound.PhysicalSoundEngine
+import com.example.editor.AutoCleanHandwritingEngine
+import com.example.editor.AutoCleanLanguageMode
+import com.example.editor.SamsungHandwritingAligner
+import com.example.editor.TimedInkPoint
+import com.example.editor.TimedInkStroke
 import com.example.editor.TransparentAssetProcessor
 import com.example.pdf.engine.PdfEngine
 import com.example.pdf.engine.PdfMetadataInfo
@@ -47,6 +52,8 @@ import com.example.pdf.engine.TocItem
 import com.example.ui.theme.FolioThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -178,18 +185,77 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _orientationLockMode = MutableStateFlow(0) // 0 = Auto, 1 = Portrait Lock, 2 = Landscape Lock
     val orientationLockMode: StateFlow<Int> = _orientationLockMode.asStateFlow()
 
-    // Editor, Stamps, Signatures & Unsaved Session Edits Tracking
+    // Editor, Independent Per-Tool Color/Nib Memory, Pro Notepad Features, Stamps & Signatures
+    private val toolColors: MutableMap<AnnotationToolType, Int> = mutableMapOf(
+        AnnotationToolType.PEN to 0xFF1E3A8A.toInt(),         // Midnight Navy Ink
+        AnnotationToolType.PENCIL to 0xFF555B64.toInt(),      // Authentic Physical Graphite Ash
+        AnnotationToolType.HIGHLIGHTER to 0xFFFDE047.toInt(), // Luminous Neon Yellow
+        AnnotationToolType.MARKER to 0xFFEA580C.toInt(),      // Burnt Orange Marker
+        AnnotationToolType.UNDERLINE to 0xFFE11D48.toInt(),   // Crimson Red
+        AnnotationToolType.LINE to 0xFF2563EB.toInt(),        // Royal Blue
+        AnnotationToolType.ARROW to 0xFF2563EB.toInt(),
+        AnnotationToolType.RECTANGLE to 0xFF2563EB.toInt(),
+        AnnotationToolType.CIRCLE to 0xFF2563EB.toInt(),
+        AnnotationToolType.TEXT to 0xFF1C1E22.toInt(),
+        AnnotationToolType.STICKY_NOTE to 0xFFF59E0B.toInt()
+    )
+    private val toolWidths: MutableMap<AnnotationToolType, Float> = mutableMapOf(
+        AnnotationToolType.PEN to 4.4f,
+        AnnotationToolType.PENCIL to 3.4f,
+        AnnotationToolType.HIGHLIGHTER to 20.0f,
+        AnnotationToolType.MARKER to 12.0f,
+        AnnotationToolType.UNDERLINE to 3.6f
+    )
+    private val toolOpacities: MutableMap<AnnotationToolType, Float> = mutableMapOf(
+        AnnotationToolType.PEN to 1.0f,
+        AnnotationToolType.PENCIL to 0.86f,
+        AnnotationToolType.HIGHLIGHTER to 0.26f, // Crystal-transparent so text stays 100% readable!
+        AnnotationToolType.MARKER to 0.84f,
+        AnnotationToolType.UNDERLINE to 0.92f
+    )
+
     private val _activeTool = MutableStateFlow(AnnotationToolType.NONE)
     val activeTool: StateFlow<AnnotationToolType> = _activeTool.asStateFlow()
 
-    private val _activeColorArgb = MutableStateFlow(0xFFEA580C.toInt())
+    private val _activeColorArgb = MutableStateFlow(0xFF1E3A8A.toInt())
     val activeColorArgb: StateFlow<Int> = _activeColorArgb.asStateFlow()
 
-    private val _activeStrokeWidth = MutableStateFlow(5.5f)
+    private val _activeStrokeWidth = MutableStateFlow(4.4f)
     val activeStrokeWidth: StateFlow<Float> = _activeStrokeWidth.asStateFlow()
 
     private val _activeOpacity = MutableStateFlow(1.0f)
     val activeOpacity: StateFlow<Float> = _activeOpacity.asStateFlow()
+
+    // Apple iPad Notes + Samsung Notes Pro Feature States
+    private val autoCleanEngine = AutoCleanHandwritingEngine()
+    val autoCleanStatusText: StateFlow<String> = autoCleanEngine.statusText
+    val isAutoCleanDownloading: StateFlow<Boolean> = autoCleanEngine.isDownloadingModels
+
+    private val _autoStraightHighlightEnabled = MutableStateFlow(true)
+    val autoStraightHighlightEnabled: StateFlow<Boolean> = _autoStraightHighlightEnabled.asStateFlow()
+
+    private val _autoCleanHandwritingEnabled = MutableStateFlow(false)
+    val autoCleanHandwritingEnabled: StateFlow<Boolean> = _autoCleanHandwritingEnabled.asStateFlow()
+
+    private val _autoCleanLanguage = MutableStateFlow(AutoCleanLanguageMode.AUTO)
+    val autoCleanLanguage: StateFlow<AutoCleanLanguageMode> = _autoCleanLanguage.asStateFlow()
+
+    private val _autoShapeSnapEnabled = MutableStateFlow(false)
+    val autoShapeSnapEnabled: StateFlow<Boolean> = _autoShapeSnapEnabled.asStateFlow()
+
+    private val _rulerOverlayVisible = MutableStateFlow(false)
+    val rulerOverlayVisible: StateFlow<Boolean> = _rulerOverlayVisible.asStateFlow()
+
+    private val _rulerAngleDeg = MutableStateFlow(0f)
+    val rulerAngleDeg: StateFlow<Float> = _rulerAngleDeg.asStateFlow()
+
+    private val _laserPointerEnabled = MutableStateFlow(false)
+    val laserPointerEnabled: StateFlow<Boolean> = _laserPointerEnabled.asStateFlow()
+
+    private val pendingAutoCleanStrokes = mutableListOf<TimedInkStroke>()
+    private var pendingAutoCleanDocId: Long? = null
+    private var pendingAutoCleanPage: Int = -1
+    private var autoCleanDebounceJob: Job? = null
 
     private val _selectedAnnotationId = MutableStateFlow<Long?>(null)
     val selectedAnnotationId: StateFlow<Long?> = _selectedAnnotationId.asStateFlow()
@@ -306,6 +372,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        autoCleanDebounceJob?.cancel()
+        autoCleanEngine.close()
         try {
             tts?.stop()
             tts?.shutdown()
@@ -701,26 +769,36 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (tool != AnnotationToolType.SELECT) {
             _selectedAnnotationId.value = null
         }
-        // Set sensible default thickness/opacity for highlighter vs pen/pencil
+        // Disable laser pointer when picking an ink/annotation tool
+        if (tool != AnnotationToolType.NONE && _laserPointerEnabled.value) {
+            _laserPointerEnabled.value = false
+        }
+        // Independent per-tool color, nib size, and opacity memory (Pen != Pencil Graphite Ash!)
+        toolColors[tool]?.let { _activeColorArgb.value = it }
         when (tool) {
             AnnotationToolType.HIGHLIGHTER -> {
-                _activeStrokeWidth.value = 18f
-                _activeOpacity.value = 0.40f
+                _activeStrokeWidth.value = toolWidths[tool] ?: 20.0f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.26f).coerceIn(0.14f, 0.34f)
             }
             AnnotationToolType.MARKER -> {
-                _activeStrokeWidth.value = 12f
-                _activeOpacity.value = 0.88f
+                _activeStrokeWidth.value = toolWidths[tool] ?: 12.0f
+                _activeOpacity.value = toolOpacities[tool] ?: 0.84f
             }
             AnnotationToolType.PENCIL -> {
-                _activeStrokeWidth.value = 3.5f
-                _activeOpacity.value = 0.85f
+                _activeStrokeWidth.value = toolWidths[tool] ?: 3.4f
+                _activeOpacity.value = toolOpacities[tool] ?: 0.86f
             }
             AnnotationToolType.PEN -> {
-                _activeStrokeWidth.value = 5.0f
-                _activeOpacity.value = 1.0f
+                _activeStrokeWidth.value = toolWidths[tool] ?: 4.4f
+                _activeOpacity.value = toolOpacities[tool] ?: 1.0f
+            }
+            AnnotationToolType.UNDERLINE -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 3.6f
+                _activeOpacity.value = toolOpacities[tool] ?: 0.92f
             }
             else -> {
-                if (_activeOpacity.value < 0.5f) _activeOpacity.value = 1.0f
+                _activeStrokeWidth.value = toolWidths[tool] ?: 4.5f
+                _activeOpacity.value = toolOpacities[tool] ?: 1.0f
             }
         }
     }
@@ -728,6 +806,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun setActiveColor(colorArgb: Int) {
         soundEngine.triggerHaptic(6L, 40)
         _activeColorArgb.value = colorArgb
+        val currentTool = _activeTool.value
+        if (currentTool != AnnotationToolType.NONE && currentTool != AnnotationToolType.ERASER) {
+            toolColors[currentTool] = colorArgb
+        }
         // If an annotation is currently selected, update its color live
         val selId = _selectedAnnotationId.value
         if (selId != null) {
@@ -739,11 +821,269 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setActiveStrokeWidth(width: Float) {
-        _activeStrokeWidth.value = width.coerceIn(1.5f, 36f)
+        val clamped = width.coerceIn(1.5f, 36f)
+        _activeStrokeWidth.value = clamped
+        val currentTool = _activeTool.value
+        if (currentTool != AnnotationToolType.NONE) {
+            toolWidths[currentTool] = clamped
+        }
     }
 
     fun setActiveOpacity(opacity: Float) {
-        _activeOpacity.value = opacity.coerceIn(0.15f, 1.0f)
+        val currentTool = _activeTool.value
+        val clamped = if (currentTool == AnnotationToolType.HIGHLIGHTER) {
+            opacity.coerceIn(0.14f, 0.34f)
+        } else {
+            opacity.coerceIn(0.15f, 1.0f)
+        }
+        _activeOpacity.value = clamped
+        if (currentTool != AnnotationToolType.NONE) {
+            toolOpacities[currentTool] = clamped
+        }
+    }
+
+    fun toggleAutoStraightHighlight() {
+        soundEngine.triggerHaptic(8L, 45)
+        val next = !_autoStraightHighlightEnabled.value
+        _autoStraightHighlightEnabled.value = next
+        showBanner(if (next) "Auto-Straight Highlight ON" else "Freehand Highlight ON")
+    }
+
+    fun toggleAutoCleanHandwriting() {
+        soundEngine.triggerHaptic(10L, 60)
+        val next = !_autoCleanHandwritingEnabled.value
+        _autoCleanHandwritingEnabled.value = next
+        if (next) {
+            if (_activeTool.value != AnnotationToolType.PEN && _activeTool.value != AnnotationToolType.PENCIL) {
+                setActiveTool(AnnotationToolType.PEN)
+            }
+            showBanner("Auto-Clean ON (${_autoCleanLanguage.value.shortLabel}) — Write anywhere to auto-type!")
+            viewModelScope.launch {
+                autoCleanEngine.ensureModelsReady(_autoCleanLanguage.value)
+            }
+        } else {
+            autoCleanDebounceJob?.cancel()
+            pendingAutoCleanStrokes.clear()
+            showBanner("Auto-Clean OFF")
+        }
+    }
+
+    fun setAutoCleanLanguage(mode: AutoCleanLanguageMode) {
+        soundEngine.triggerHaptic(8L, 45)
+        _autoCleanLanguage.value = mode
+        if (_autoCleanHandwritingEnabled.value) {
+            viewModelScope.launch {
+                autoCleanEngine.ensureModelsReady(mode)
+            }
+        }
+        showBanner("Auto-Clean Language: ${mode.displayName}")
+    }
+
+    fun toggleAutoShapeSnap() {
+        soundEngine.triggerHaptic(8L, 45)
+        val next = !_autoShapeSnapEnabled.value
+        _autoShapeSnapEnabled.value = next
+        showBanner(if (next) "iPad Auto-Shape Snap ON" else "Auto-Shape Snap OFF")
+    }
+
+    fun toggleRulerOverlay() {
+        soundEngine.triggerHaptic(8L, 45)
+        val next = !_rulerOverlayVisible.value
+        _rulerOverlayVisible.value = next
+        showBanner(if (next) "Interactive Ruler ON (Drag ruler or draw along edge)" else "Ruler Hidden")
+    }
+
+    fun setRulerAngle(deg: Float) {
+        _rulerAngleDeg.value = ((deg % 180f) + 180f) % 180f
+    }
+
+    fun toggleLaserPointer() {
+        soundEngine.triggerHaptic(8L, 45)
+        val next = !_laserPointerEnabled.value
+        _laserPointerEnabled.value = next
+        if (next) {
+            showBanner("Presentation Laser Pointer ON")
+        } else {
+            showBanner("Laser Pointer OFF")
+        }
+    }
+
+    /**
+     * Auto-Clean Bangla + English Handwriting-to-Typed-Font Pipeline:
+     * Saves the live stroke immediately for silky zero-latency feedback, then after a natural 1.05s pause
+     * converts the handwritten word/sentence into crisp computer-typed text aligned line-by-line!
+     */
+    fun submitAutoCleanStroke(
+        annotation: AnnotationEntity,
+        timedPoints: List<TimedInkPoint>
+    ) {
+        viewModelScope.launch {
+            val insertedId = dao.insertAnnotation(annotation)
+            val saved = annotation.copy(id = insertedId)
+            undoStack.addLast(saved)
+            redoStack.clear()
+            _canUndo.value = undoStack.isNotEmpty()
+            _canRedo.value = false
+            _hasUnsavedSessionEdits.value = true
+            activeDocument.value?.let { doc ->
+                pdfEngine.clearCacheForFile(doc.filePath)
+            }
+
+            if (pendingAutoCleanDocId != annotation.documentId || pendingAutoCleanPage != annotation.pageIndex) {
+                pendingAutoCleanStrokes.clear()
+                pendingAutoCleanDocId = annotation.documentId
+                pendingAutoCleanPage = annotation.pageIndex
+            }
+            pendingAutoCleanStrokes.add(TimedInkStroke(insertedId, timedPoints))
+
+            autoCleanDebounceJob?.cancel()
+            val targetDocId = annotation.documentId
+            val targetPage = annotation.pageIndex
+            val preferredColor = annotation.colorArgb
+            autoCleanDebounceJob = viewModelScope.launch {
+                delay(1050L)
+                val batch = pendingAutoCleanStrokes.toList()
+                if (batch.isEmpty()) return@launch
+                pendingAutoCleanStrokes.clear()
+
+                val recognized = autoCleanEngine.recognizeStrokes(batch, _autoCleanLanguage.value)
+                if (recognized.isNullOrBlank()) {
+                    return@launch
+                }
+
+                // Remove raw handwritten strokes and replace with clean computer-typed line
+                val batchIds = batch.map { it.annotationId }.toSet()
+                for (id in batchIds) {
+                    dao.deleteAnnotationById(id)
+                }
+                undoStack.removeAll { it.id in batchIds }
+
+                // Compute clean line-by-line placement (consistent margin & neat vertical rhythm)
+                val writtenMinY = batch.flatMap { it.points }.minOfOrNull { it.yNorm } ?: 0.14f
+                val existingTypedLines = activeAnnotations.value
+                    .filter { it.pageIndex == targetPage && it.toolType == AnnotationToolType.TEXT.name }
+                    .mapNotNull { ann -> ann.getPoints().firstOrNull()?.y }
+                    .sorted()
+
+                val lineSpacing = 0.048f
+                val targetY = when {
+                    existingTypedLines.isEmpty() -> writtenMinY.coerceIn(0.08f, 0.88f)
+                    else -> {
+                        val lastLineY = existingTypedLines.last()
+                        // If user wrote anywhere close below/across the active block, stack cleanly line-by-line!
+                        if (writtenMinY >= lastLineY - 0.08f && writtenMinY <= lastLineY + 0.18f) {
+                            (lastLineY + lineSpacing).coerceAtMost(0.92f)
+                        } else {
+                            // User intentionally started a fresh paragraph further down or up on the page
+                            writtenMinY.coerceIn(0.08f, 0.90f)
+                        }
+                    }
+                }
+                val cleanLeftX = 0.075f
+                val typedColor = if (preferredColor == 0xFFFFFFFF.toInt() || preferredColor == 0xFFFDE047.toInt()) {
+                    0xFF1C1E22.toInt()
+                } else {
+                    preferredColor
+                }
+
+                val typedAnn = AnnotationEntity(
+                    documentId = targetDocId,
+                    pageIndex = targetPage,
+                    toolType = AnnotationToolType.TEXT.name,
+                    colorArgb = typedColor,
+                    strokeWidth = 14.5f,
+                    opacity = 1.0f,
+                    pointsEncoded = NormalizedPoint.encodeList(listOf(NormalizedPoint(cleanLeftX, targetY, 1.0f))),
+                    textContent = recognized,
+                    scaleFactor = 1.0f
+                )
+                val typedId = dao.insertAnnotation(typedAnn)
+                undoStack.addLast(typedAnn.copy(id = typedId))
+                _canUndo.value = undoStack.isNotEmpty()
+                _hasUnsavedSessionEdits.value = true
+                activeDocument.value?.let { doc ->
+                    pdfEngine.clearCacheForFile(doc.filePath)
+                }
+                soundEngine.triggerHaptic(14L, 70)
+                showBanner("Auto-Clean: $recognized")
+            }
+        }
+    }
+
+    /**
+     * Samsung Notes-style 1-Tap "Straighten & Align Handwriting" across the active page.
+     */
+    fun alignCurrentPageHandwriting() {
+        val doc = activeDocument.value ?: return
+        val page = _currentPageIndex.value
+        val pageAnns = activeAnnotations.value.filter { it.pageIndex == page }
+        val aligned = SamsungHandwritingAligner.alignPageHandwriting(pageAnns)
+        if (aligned.isEmpty()) {
+            showBanner("Write with Pen or Pencil first to straighten & align lines.")
+            return
+        }
+        viewModelScope.launch {
+            for (ann in aligned) {
+                dao.updateAnnotation(ann)
+            }
+            _hasUnsavedSessionEdits.value = true
+            pdfEngine.clearCacheForFile(doc.filePath)
+            soundEngine.triggerHaptic(18L, 85)
+            showBanner("Aligned ${aligned.size} handwriting strokes neatly!")
+        }
+    }
+
+    /**
+     * Inserts a clean typed note, Math Notes solved equation, voice-dictated sentence, or Apple Notes checklist
+     * cleanly line-by-line onto the current page.
+     */
+    fun insertCleanTypedNoteBlock(rawText: String, isChecklist: Boolean = false) {
+        val doc = activeDocument.value ?: return
+        val page = _currentPageIndex.value
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (lines.isEmpty()) return
+
+        viewModelScope.launch {
+            val existingTypedYs = activeAnnotations.value
+                .filter { it.pageIndex == page && it.toolType == AnnotationToolType.TEXT.name }
+                .mapNotNull { it.getPoints().firstOrNull()?.y }
+                .sorted()
+            var nextY = if (existingTypedYs.isEmpty()) 0.11f else (existingTypedYs.last() + 0.048f).coerceAtMost(0.90f)
+            val inkColor = if (_activeColorArgb.value == 0xFFFFFFFF.toInt() || _activeColorArgb.value == 0xFFFDE047.toInt()) {
+                0xFF1C1E22.toInt()
+            } else {
+                _activeColorArgb.value
+            }
+
+            for (line in lines) {
+                val formatted = if (isChecklist && !line.startsWith("☐") && !line.startsWith("☑")) {
+                    "☐  $line"
+                } else {
+                    line
+                }
+                val ann = AnnotationEntity(
+                    documentId = doc.id,
+                    pageIndex = page,
+                    toolType = AnnotationToolType.TEXT.name,
+                    colorArgb = inkColor,
+                    strokeWidth = 14.5f,
+                    opacity = 1.0f,
+                    pointsEncoded = NormalizedPoint.encodeList(listOf(NormalizedPoint(0.075f, nextY, 1.0f))),
+                    textContent = formatted,
+                    scaleFactor = 1.0f
+                )
+                val insertedId = dao.insertAnnotation(ann)
+                undoStack.addLast(ann.copy(id = insertedId))
+                nextY = (nextY + 0.048f).coerceAtMost(0.93f)
+            }
+            redoStack.clear()
+            _canUndo.value = undoStack.isNotEmpty()
+            _canRedo.value = false
+            _hasUnsavedSessionEdits.value = true
+            pdfEngine.clearCacheForFile(doc.filePath)
+            soundEngine.triggerHaptic(12L, 65)
+            showBanner(if (isChecklist) "Added checklist to page ${page + 1}" else "Added typed note to page ${page + 1}")
+        }
     }
 
     fun selectAnnotation(annotation: AnnotationEntity?) {

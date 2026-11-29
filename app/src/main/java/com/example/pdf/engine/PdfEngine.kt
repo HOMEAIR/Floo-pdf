@@ -751,34 +751,54 @@ class PdfEngine(private val context: Context) {
                         val p = points.first()
                         paint.style = Paint.Style.FILL
                         if (tool == AnnotationToolType.HIGHLIGHTER) {
-                            paint.alpha = (ann.opacity.coerceIn(0.18f, 0.46f) * 255).toInt()
+                            paint.alpha = (ann.opacity.coerceIn(0.14f, 0.34f) * 255).toInt()
+                        } else if (tool == AnnotationToolType.PENCIL) {
+                            paint.alpha = (baseAlpha * 0.72f).toInt().coerceIn(30, 210)
                         }
                         canvas.drawCircle(p.x * width, p.y * height, (scaledStroke * p.pressure.coerceIn(0.5f, 1.4f)) / 2f, paint)
                         paint.style = Paint.Style.STROKE
-                    } else if (tool == AnnotationToolType.PEN || tool == AnnotationToolType.PENCIL) {
-                        // Velocity & pressure-sensitive variable-width calligraphic Bezier segments
+                    } else if (tool == AnnotationToolType.PENCIL) {
+                        // Authentic Physical Graphite/Ash Pencil: soft paper-tooth halo + subtle graphite grain + silky variable core
                         paint.strokeCap = Paint.Cap.ROUND
                         paint.strokeJoin = Paint.Join.ROUND
-                        if (tool == AnnotationToolType.PENCIL) {
-                            // Subtle graphite grain outer softness + crisp graphite core
-                            paint.alpha = (baseAlpha * 0.34f).toInt().coerceIn(24, 180)
-                            val grainPath = Path()
-                            grainPath.moveTo(points[0].x * width, points[0].y * height)
-                            for (i in 1 until points.size) {
-                                val prev = points[i - 1]
-                                val curr = points[i]
-                                grainPath.quadTo(
-                                    prev.x * width,
-                                    prev.y * height,
-                                    (prev.x + curr.x) * 0.5f * width,
-                                    (prev.y + curr.y) * 0.5f * height
-                                )
-                            }
-                            paint.strokeWidth = scaledStroke * 1.42f
-                            canvas.drawPath(grainPath, paint)
-                            paint.alpha = (baseAlpha * 0.88f).toInt().coerceIn(40, 240)
-                        }
 
+                        val fullPath = Path()
+                        fullPath.moveTo(points[0].x * width, points[0].y * height)
+                        for (i in 1 until points.size) {
+                            val prev = points[i - 1]
+                            val curr = points[i]
+                            fullPath.quadTo(
+                                prev.x * width,
+                                prev.y * height,
+                                (prev.x + curr.x) * 0.5f * width,
+                                (prev.y + curr.y) * 0.5f * height
+                            )
+                        }
+                        val lastPt = points.last()
+                        fullPath.lineTo(lastPt.x * width, lastPt.y * height)
+
+                        // Pass 1: Soft powdery graphite ash cushion
+                        paint.alpha = (baseAlpha * 0.20f).toInt().coerceIn(18, 90)
+                        paint.strokeWidth = scaledStroke * 1.48f
+                        paint.maskFilter = android.graphics.BlurMaskFilter(
+                            (scaledStroke * 0.42f).coerceIn(0.8f, 4.5f),
+                            android.graphics.BlurMaskFilter.Blur.NORMAL
+                        )
+                        canvas.drawPath(fullPath, paint)
+                        paint.maskFilter = null
+
+                        // Pass 2: Micro-granular paper-tooth graphite texture (real HB/2B lead texture!)
+                        paint.alpha = (baseAlpha * 0.34f).toInt().coerceIn(28, 125)
+                        paint.strokeWidth = scaledStroke * 1.12f
+                        paint.pathEffect = android.graphics.DiscretePathEffect(
+                            (scaledStroke * 0.95f).coerceIn(2.2f, 6.0f),
+                            (scaledStroke * 0.24f).coerceIn(0.45f, 1.4f)
+                        )
+                        canvas.drawPath(fullPath, paint)
+                        paint.pathEffect = null
+
+                        // Pass 3: Silky variable-pressure graphite core (never harsh digital ink)
+                        paint.alpha = (baseAlpha * 0.76f).toInt().coerceIn(48, 215)
                         var prevMidX = points[0].x * width
                         var prevMidY = points[0].y * height
                         val segPath = Path()
@@ -789,7 +809,54 @@ class PdfEngine(private val context: Context) {
                             val py = prev.y * height
                             val midX = (prev.x + curr.x) * 0.5f * width
                             val midY = (prev.y + curr.y) * 0.5f * height
-                            val avgPressure = ((prev.pressure + curr.pressure) * 0.5f).coerceIn(0.45f, 1.55f)
+                            val avgPressure = ((prev.pressure + curr.pressure) * 0.5f).coerceIn(0.42f, 1.45f)
+                            paint.strokeWidth = (scaledStroke * avgPressure * 0.92f).coerceAtLeast(1.1f)
+                            segPath.reset()
+                            segPath.moveTo(prevMidX, prevMidY)
+                            segPath.quadTo(px, py, midX, midY)
+                            canvas.drawPath(segPath, paint)
+                            prevMidX = midX
+                            prevMidY = midY
+                        }
+                        paint.strokeWidth = (scaledStroke * lastPt.pressure.coerceIn(0.38f, 1.25f) * 0.85f).coerceAtLeast(1.0f)
+                        canvas.drawLine(prevMidX, prevMidY, lastPt.x * width, lastPt.y * height, paint)
+                    } else if (tool == AnnotationToolType.PEN) {
+                        // Ultra-smooth butter-soft Pen with gentle edge feather & calligraphic Bezier flow
+                        paint.strokeCap = Paint.Cap.ROUND
+                        paint.strokeJoin = Paint.Join.ROUND
+
+                        val smoothFull = Path()
+                        smoothFull.moveTo(points[0].x * width, points[0].y * height)
+                        for (i in 1 until points.size) {
+                            val prev = points[i - 1]
+                            val curr = points[i]
+                            smoothFull.quadTo(
+                                prev.x * width,
+                                prev.y * height,
+                                (prev.x + curr.x) * 0.5f * width,
+                                (prev.y + curr.y) * 0.5f * height
+                            )
+                        }
+                        val last = points.last()
+                        smoothFull.lineTo(last.x * width, last.y * height)
+
+                        // Soft micro-feathered anti-alias cushion for butter-soft silky edges
+                        paint.alpha = (baseAlpha * 0.16f).toInt().coerceIn(14, 52)
+                        paint.strokeWidth = scaledStroke * 1.26f
+                        canvas.drawPath(smoothFull, paint)
+
+                        paint.alpha = baseAlpha
+                        var prevMidX = points[0].x * width
+                        var prevMidY = points[0].y * height
+                        val segPath = Path()
+                        for (i in 1 until points.size) {
+                            val prev = points[i - 1]
+                            val curr = points[i]
+                            val px = prev.x * width
+                            val py = prev.y * height
+                            val midX = (prev.x + curr.x) * 0.5f * width
+                            val midY = (prev.y + curr.y) * 0.5f * height
+                            val avgPressure = ((prev.pressure + curr.pressure) * 0.5f).coerceIn(0.45f, 1.48f)
                             paint.strokeWidth = (scaledStroke * avgPressure).coerceAtLeast(1.2f)
                             segPath.reset()
                             segPath.moveTo(prevMidX, prevMidY)
@@ -798,11 +865,10 @@ class PdfEngine(private val context: Context) {
                             prevMidX = midX
                             prevMidY = midY
                         }
-                        val last = points.last()
-                        paint.strokeWidth = (scaledStroke * last.pressure.coerceIn(0.42f, 1.3f)).coerceAtLeast(1.2f)
+                        paint.strokeWidth = (scaledStroke * last.pressure.coerceIn(0.40f, 1.28f)).coerceAtLeast(1.2f)
                         canvas.drawLine(prevMidX, prevMidY, last.x * width, last.y * height, paint)
                     } else {
-                        // Crisp chisel-tip Highlighter & Felt Marker with luminous glow
+                        // Crystal-Transparent Chisel Highlighter & Ultra-Soft Felt Marker
                         val path = Path()
                         path.moveTo(points[0].x * width, points[0].y * height)
                         for (i in 1 until points.size) {
@@ -815,13 +881,23 @@ class PdfEngine(private val context: Context) {
                         val last = points.last()
                         path.lineTo(last.x * width, last.y * height)
                         if (tool == AnnotationToolType.HIGHLIGHTER) {
-                            paint.strokeCap = Paint.Cap.SQUARE
-                            paint.alpha = (ann.opacity.coerceIn(0.20f, 0.45f) * 255).toInt()
+                            // Ultra-clear translucent highlight so underlying text stays 100% sharp & readable
+                            paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeJoin = Paint.Join.ROUND
+                            paint.alpha = (ann.opacity.coerceIn(0.14f, 0.34f) * 255).toInt()
                             paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
                             canvas.drawPath(path, paint)
                             paint.xfermode = null
                         } else {
+                            // Soft lush felt marker with subtle silky edge feather
                             paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeJoin = Paint.Join.ROUND
+                            paint.alpha = (baseAlpha * 0.20f).toInt().coerceIn(18, 60)
+                            paint.strokeWidth = scaledStroke * 1.24f
+                            canvas.drawPath(path, paint)
+
+                            paint.alpha = (baseAlpha * 0.84f).toInt().coerceIn(40, 225)
+                            paint.strokeWidth = scaledStroke
                             canvas.drawPath(path, paint)
                         }
                     }

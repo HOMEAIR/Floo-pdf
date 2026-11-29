@@ -1,12 +1,16 @@
 package com.example.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 enum class FolioThemeMode(val displayName: String, val isDark: Boolean, val previewBg: Color, val previewAccent: Color) {
     MIDNIGHT_NEON("Midnight Neon", true, MidnightNeonBackground, MidnightNeonPrimary),
@@ -211,6 +215,17 @@ fun FolioTheme(
         themeMode
     }
     val colorScheme = getColorSchemeForMode(effectiveMode)
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !effectiveMode.isDark
+                controller.isAppearanceLightNavigationBars = !effectiveMode.isDark
+            }
+        }
+    }
 
     MaterialTheme(
         colorScheme = colorScheme,
