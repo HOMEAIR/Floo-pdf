@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
+import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.animation.core.Animatable
@@ -24,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
@@ -32,19 +32,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Ultra-smooth, silent, fast-forwarded video splash overlay.
- * Renders frame 0 instantly via splash_video_first_frame behind the TextureView
- * so there is zero blank flash between native window launch and video playback,
- * then cross-fades cleanly into the live app once the fast-forwarded animation completes.
+ * Bulletproof, zero-blank-frame, compressed fast-forward video launch splash overlay.
+ *
+ * Key Android rendering guarantees:
+ * 1. TextureView ALWAYS stays at alpha = 1f (never alpha = 0f, which prevents SurfaceTexture creation
+ *    on several Android GPUs/compositors).
+ * 2. Frame-0 still image (`splash_video_first_frame`) renders ON TOP of TextureView immediately on
+ *    Frame 0, then hides instantaneously on the first decoded video frame (`onSurfaceTextureUpdated`),
+ *    eliminating any black/blank flash before MediaPlayer draws frame 1.
+ * 3. Uses H.264 Constrained Baseline Level 3.1 (540x960, 30fps, 0 B-frames, ~246KB, 2.8s fast-forward)
+ *    with FD + Uri fallback for universal hardware/software decode reliability.
  */
 @Composable
 fun FolioVideoSplashOverlay(
     onFinished: () -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val overlayAlpha = remember { Animatable(1f) }
-    var isVideoRendering by remember { mutableStateOf(false) }
+    var hasFirstVideoFrame by remember { mutableStateOf(false) }
     var isFinishing by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
@@ -55,15 +60,15 @@ fun FolioVideoSplashOverlay(
         scope.launch {
             overlayAlpha.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
             )
             onFinished()
         }
     }
 
-    // Safety watchdog so splash never lingers if a hardware decoder fails
+    // Watchdog slightly longer than the 2.80s fast-forwarded clip so playback finishes naturally
     LaunchedEffect(Unit) {
-        delay(3600L)
+        delay(3500L)
         triggerSmoothExit()
     }
 
@@ -81,23 +86,14 @@ fun FolioVideoSplashOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
-            .background(Color(0xFF040818))
+            .background(Color(0xFFF6FAFF))
     ) {
-        // Instant Frame-0 still underneath so there is zero black flash while MediaPlayer prepares
-        Image(
-            painter = painterResource(id = R.drawable.splash_video_first_frame),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-
+        // Layer 1: Always-visible TextureView (alpha = 1f so SurfaceTexture attaches immediately)
         AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = if (isVideoRendering) 1f else 0f },
+            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 TextureView(ctx).apply {
-                    isOpaque = false
+                    isOpaque = true
 
                     fun applyCenterCropTransform(
                         viewWidth: Int,
@@ -122,56 +118,68 @@ fun FolioVideoSplashOverlay(
                         setTransform(matrix)
                     }
 
+                    fun startPlayback(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                        runCatching {
+                            runCatching { mediaPlayerRef?.release() }
+                            runCatching { surfaceRef?.release() }
+
+                            val surface = Surface(surfaceTexture)
+                            surfaceRef = surface
+
+                            val mp = MediaPlayer()
+                            mediaPlayerRef = mp
+                            try {
+                                val afd = ctx.resources.openRawResourceFd(R.raw.folio_splash_video)
+                                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                                afd.close()
+                            } catch (_: Throwable) {
+                                val uri = Uri.parse("android.resource://${ctx.packageName}/${R.raw.folio_splash_video}")
+                                mp.setDataSource(ctx, uri)
+                            }
+
+                            mp.setSurface(surface)
+                            mp.setVolume(0f, 0f)
+                            mp.isLooping = false
+                            mp.setOnVideoSizeChangedListener { _, vw, vh ->
+                                post { applyCenterCropTransform(width, height, vw, vh) }
+                            }
+                            mp.setOnInfoListener { _, what, _ ->
+                                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                    post { hasFirstVideoFrame = true }
+                                }
+                                false
+                            }
+                            mp.setOnPreparedListener { player ->
+                                post {
+                                    applyCenterCropTransform(
+                                        width,
+                                        height,
+                                        player.videoWidth,
+                                        player.videoHeight
+                                    )
+                                }
+                                player.start()
+                            }
+                            mp.setOnCompletionListener {
+                                post { triggerSmoothExit() }
+                            }
+                            mp.setOnErrorListener { _, _, _ ->
+                                post { triggerSmoothExit() }
+                                true
+                            }
+                            mp.prepareAsync()
+                        }.onFailure {
+                            post { triggerSmoothExit() }
+                        }
+                    }
+
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(
                             surfaceTexture: SurfaceTexture,
                             width: Int,
                             height: Int
                         ) {
-                            runCatching {
-                                val surface = Surface(surfaceTexture)
-                                surfaceRef = surface
-                                val mp = MediaPlayer()
-                                mediaPlayerRef = mp
-                                val afd = context.resources.openRawResourceFd(R.raw.folio_splash_video)
-                                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                                afd.close()
-                                mp.setSurface(surface)
-                                mp.setVolume(0f, 0f)
-                                mp.isLooping = false
-                                mp.setOnVideoSizeChangedListener { _, vw, vh ->
-                                    post { applyCenterCropTransform(width, height, vw, vh) }
-                                }
-                                mp.setOnInfoListener { _, what, _ ->
-                                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                                        isVideoRendering = true
-                                    }
-                                    false
-                                }
-                                mp.setOnPreparedListener { player ->
-                                    post {
-                                        applyCenterCropTransform(
-                                            width,
-                                            height,
-                                            player.videoWidth,
-                                            player.videoHeight
-                                        )
-                                    }
-                                    player.start()
-                                    // Fallback reveal in case OEM decoder skips VIDEO_RENDERING_START
-                                    postDelayed({ isVideoRendering = true }, 70L)
-                                }
-                                mp.setOnCompletionListener {
-                                    triggerSmoothExit()
-                                }
-                                mp.setOnErrorListener { _, _, _ ->
-                                    triggerSmoothExit()
-                                    true
-                                }
-                                mp.prepareAsync()
-                            }.onFailure {
-                                triggerSmoothExit()
-                            }
+                            startPlayback(surfaceTexture, width, height)
                         }
 
                         override fun onSurfaceTextureSizeChanged(
@@ -193,13 +201,23 @@ fun FolioVideoSplashOverlay(
                         }
 
                         override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
-                            if (!isVideoRendering) {
-                                isVideoRendering = true
+                            if (!hasFirstVideoFrame) {
+                                hasFirstVideoFrame = true
                             }
                         }
                     }
                 }
             }
         )
+
+        // Layer 2 (ON TOP): Instant Frame-0 cover that vanishes the millisecond video frame 1 renders
+        if (!hasFirstVideoFrame) {
+            Image(
+                painter = painterResource(id = R.drawable.splash_video_first_frame),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }

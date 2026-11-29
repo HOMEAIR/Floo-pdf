@@ -91,9 +91,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val initialSession = sessionCache.readSessionSnapshot()
     private val initialSettingsSnapshot = sessionCache.readInitialSettings()
 
-    /** True whenever we are resuming a live/backgrounded session so splash NEVER replays! */
+    /** Skip launch splash when restoring directly into an active PDF or tool screen (Recents is handled in MainActivity). */
     val shouldSkipLaunchSplash: Boolean =
-        initialSession.hasPriorSession && (!initialSession.wasCleanExit || initialSession.screen != AppScreen.DASHBOARD)
+        initialSession.hasPriorSession && initialSession.screen != AppScreen.DASHBOARD
 
     // Navigation & Dashboard State (pre-populated synchronously from persistent cache)
     private val _currentScreen = MutableStateFlow(initialSession.screen)
