@@ -95,6 +95,10 @@ import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -139,6 +143,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -405,40 +410,6 @@ fun ReaderEditorScreen(
     var pendingTextLineEdit by remember { mutableStateOf<PendingTextLineEdit?>(null) }
     var autoScrollActive by remember { mutableStateOf(false) }
 
-    // Pre-rendered High-DPI Bitmaps (keyed ONLY on effectiveFilePath so page swipe NEVER flashes white blank!)
-    var currentBmp by remember(effectiveFilePath) {
-        mutableStateOf(
-            viewModel.pdfEngine.getCachedPageSync(
-                filePath = effectiveFilePath,
-                pageIndex = currentPageIndex,
-                targetWidthPx = settings.pdfRenderQuality.baseWidthPx
-            )
-        )
-    }
-    var nextBmp by remember(effectiveFilePath) {
-        mutableStateOf(
-            if (currentPageIndex + 1 < totalPages) {
-                viewModel.pdfEngine.getCachedPageSync(
-                    filePath = effectiveFilePath,
-                    pageIndex = currentPageIndex + 1,
-                    targetWidthPx = settings.pdfRenderQuality.baseWidthPx
-                )
-            } else null
-        )
-    }
-    var prevBmp by remember(effectiveFilePath) {
-        mutableStateOf(
-            if (currentPageIndex - 1 >= 0) {
-                viewModel.pdfEngine.getCachedPageSync(
-                    filePath = effectiveFilePath,
-                    pageIndex = currentPageIndex - 1,
-                    targetWidthPx = settings.pdfRenderQuality.baseWidthPx
-                )
-            } else null
-        )
-    }
-    var rightSpreadBmp by remember(effectiveFilePath) { mutableStateOf(nextBmp) }
-
     val pageAnnotations = remember(annotations, currentPageIndex) {
         annotations.filter { it.pageIndex == currentPageIndex }
     }
@@ -452,8 +423,67 @@ fun ReaderEditorScreen(
     val includeAnnsInBitmap = (settings.defaultReadingLayout == ReadingLayoutMode.BOOK_CURL &&
         activeTool == AnnotationToolType.NONE && zoomScale <= 1.03f)
 
-    // Zero-Lag Render Effect: when editing (includeAnnsInBitmap == false), annotations key is fixed to 0
-    // so drawing strokes in Notepad or PDF Editor NEVER triggers expensive PDF page re-renders!
+    // Strict Page-Indexed Bitmap Store: guarantees Page N NEVER displays Page N-1's bitmap ("ager page er chap")
+    // while keeping current, next (+1, +2, +3), and previous (-1, -2, -3) pages pre-loaded in L1 RAM!
+    val pageBitmapStore = remember(effectiveFilePath) { mutableStateMapOf<Int, Bitmap>() }
+
+    fun resolvePageBitmapSync(pageIdx: Int): Bitmap? {
+        if (pageIdx !in 0 until totalPages) return null
+        pageBitmapStore[pageIdx]?.takeIf { !it.isRecycled }?.let { return it }
+        val annsForPage = if (includeAnnsInBitmap) {
+            when (pageIdx) {
+                currentPageIndex -> pageAnnotations
+                currentPageIndex + 1 -> nextPageAnnotations
+                currentPageIndex - 1 -> prevPageAnnotations
+                else -> annotations.filter { it.pageIndex == pageIdx }
+            }
+        } else {
+            emptyList()
+        }
+        val cached = viewModel.pdfEngine.getCachedPageSync(
+            filePath = effectiveFilePath,
+            pageIndex = pageIdx,
+            targetWidthPx = settings.pdfRenderQuality.baseWidthPx,
+            annotations = annsForPage
+        )
+        if (cached != null && !cached.isRecycled) {
+            pageBitmapStore[pageIdx] = cached
+        }
+        return cached
+    }
+
+    val currentBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex)
+    val nextBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex + 1)
+    val prevBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex - 1)
+    val rightSpreadBmp: Bitmap? = nextBmp
+
+    // 2-Step Tool Button Click Handler:
+    // - 1st click on a tool button selects the tool (keeps Style section closed)
+    // - 2nd click on the ALREADY-selected tool button toggles the Style section (Size/Density & Transparency)!
+    fun handleToolButtonClick(tool: AnnotationToolType) {
+        if (tool == AnnotationToolType.NONE) {
+            viewModel.setActiveTool(AnnotationToolType.NONE)
+            showStrokeSliders = false
+            return
+        }
+        if (activeTool == tool) {
+            showStrokeSliders = !showStrokeSliders
+        } else {
+            viewModel.setActiveTool(tool)
+            showStrokeSliders = false
+            when (tool) {
+                AnnotationToolType.STAMP -> showStampConfigDialog = true
+                AnnotationToolType.SIGNATURE -> showSignatureDialog = true
+                AnnotationToolType.TEXT_EDIT -> {
+                    viewModel.showBanner("Tap any Bangla/English line on page to edit words, or tap 'Lines'.")
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    // Zero-Lag Multi-Page Pre-Cache Effect: immediately renders current, next, and previous pages
+    // and launches non-cancelling background pre-warming for [currentPageIndex - 3 .. currentPageIndex + 3]
     LaunchedEffect(
         effectiveFilePath,
         currentPageIndex,
@@ -463,6 +493,23 @@ fun ReaderEditorScreen(
     ) {
         val renderW = settings.pdfRenderQuality.baseWidthPx
 
+        // Non-cancelling background pre-warmer ensures rapid page turns never cancel next/prev preloading
+        viewModel.pdfEngine.prewarmAdjacentPagesAsync(
+            filePath = effectiveFilePath,
+            centerPage = currentPageIndex,
+            totalPages = totalPages,
+            targetWidthPx = renderW,
+            allAnnotations = annotations,
+            includeAnnotations = includeAnnsInBitmap,
+            onPageReady = { readyIdx, readyBmp ->
+                readerScope.launch {
+                    if (!readyBmp.isRecycled) {
+                        pageBitmapStore[readyIdx] = readyBmp
+                    }
+                }
+            }
+        )
+
         val renderedCur = viewModel.pdfEngine.renderPage(
             filePath = effectiveFilePath,
             pageIndex = currentPageIndex,
@@ -470,7 +517,9 @@ fun ReaderEditorScreen(
             annotations = if (includeAnnsInBitmap) pageAnnotations else emptyList(),
             useCache = true
         )
-        if (renderedCur != null) currentBmp = renderedCur
+        if (!renderedCur.isRecycled) {
+            pageBitmapStore[currentPageIndex] = renderedCur
+        }
 
         if (currentPageIndex + 1 < totalPages) {
             val renderedNext = viewModel.pdfEngine.renderPage(
@@ -480,32 +529,21 @@ fun ReaderEditorScreen(
                 annotations = if (includeAnnsInBitmap) nextPageAnnotations else emptyList(),
                 useCache = true
             )
-            nextBmp = renderedNext
-            rightSpreadBmp = renderedNext
-        } else {
-            nextBmp = null
-            rightSpreadBmp = null
+            if (!renderedNext.isRecycled) {
+                pageBitmapStore[currentPageIndex + 1] = renderedNext
+            }
         }
         if (currentPageIndex - 1 >= 0) {
-            prevBmp = viewModel.pdfEngine.renderPage(
+            val renderedPrev = viewModel.pdfEngine.renderPage(
                 filePath = effectiveFilePath,
                 pageIndex = currentPageIndex - 1,
                 targetWidthPx = renderW,
                 annotations = if (includeAnnsInBitmap) prevPageAnnotations else emptyList(),
                 useCache = true
             )
-        } else {
-            prevBmp = null
-        }
-        // Pre-warm page + 2 in background so rapid consecutive curls & 2-page spreads have instant Frame-0 bitmaps
-        if (currentPageIndex + 2 < totalPages) {
-            viewModel.pdfEngine.renderPage(
-                filePath = effectiveFilePath,
-                pageIndex = currentPageIndex + 2,
-                targetWidthPx = renderW,
-                annotations = if (includeAnnsInBitmap) annotations.filter { it.pageIndex == currentPageIndex + 2 } else emptyList(),
-                useCache = true
-            )
+            if (!renderedPrev.isRecycled) {
+                pageBitmapStore[currentPageIndex - 1] = renderedPrev
+            }
         }
     }
 
@@ -878,22 +916,27 @@ fun ReaderEditorScreen(
                             }
                             HorizontalPager(
                                 state = pagerState,
+                                beyondViewportPageCount = 2,
                                 userScrollEnabled = zoomScale <= 1.03f,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
-                                    mutableStateOf<Bitmap?>(null)
+                                    mutableStateOf(resolvePageBitmapSync(page))
                                 }
                                 LaunchedEffect(effectiveFilePath, page, settings.pdfRenderQuality) {
-                                    bmp = viewModel.pdfEngine.renderPage(
+                                    val rendered = viewModel.pdfEngine.renderPage(
                                         effectiveFilePath,
                                         page,
                                         targetWidthPx = settings.pdfRenderQuality.baseWidthPx
                                     )
+                                    if (!rendered.isRecycled) {
+                                        bmp = rendered
+                                        pageBitmapStore[page] = rendered
+                                    }
                                 }
                                 PdfAnnotationCanvas(
                                     filePath = effectiveFilePath,
-                                    pageBitmap = bmp,
+                                    pageBitmap = bmp ?: pageBitmapStore[page],
                                     pageIndex = page,
                                     documentId = document.id,
                                     annotations = annotations.filter { it.pageIndex == page },
@@ -962,22 +1005,27 @@ fun ReaderEditorScreen(
                             }
                             VerticalPager(
                                 state = pagerState,
+                                beyondViewportPageCount = 2,
                                 userScrollEnabled = zoomScale <= 1.03f,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
-                                    mutableStateOf<Bitmap?>(null)
+                                    mutableStateOf(resolvePageBitmapSync(page))
                                 }
                                 LaunchedEffect(effectiveFilePath, page, settings.pdfRenderQuality) {
-                                    bmp = viewModel.pdfEngine.renderPage(
+                                    val rendered = viewModel.pdfEngine.renderPage(
                                         effectiveFilePath,
                                         page,
                                         targetWidthPx = settings.pdfRenderQuality.baseWidthPx
                                     )
+                                    if (!rendered.isRecycled) {
+                                        bmp = rendered
+                                        pageBitmapStore[page] = rendered
+                                    }
                                 }
                                 PdfAnnotationCanvas(
                                     filePath = effectiveFilePath,
-                                    pageBitmap = bmp,
+                                    pageBitmap = bmp ?: pageBitmapStore[page],
                                     pageIndex = page,
                                     documentId = document.id,
                                     annotations = annotations.filter { it.pageIndex == page },
@@ -1098,26 +1146,9 @@ fun ReaderEditorScreen(
                         colorFilterMode = settings.readerFilterMode,
                         onTurnNext = { isFast ->
                             val nextIdx = (currentPageIndex + step).coerceAtMost(totalPages - 1)
-                            val rw = settings.pdfRenderQuality.baseWidthPx
-                            if (step == 1 && nextBmp != null) {
-                                prevBmp = currentBmp
-                                currentBmp = nextBmp
-                                val cachedNext2 = if (nextIdx + 1 < totalPages) {
-                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, nextIdx + 1, rw)
-                                } else null
-                                nextBmp = cachedNext2
-                                rightSpreadBmp = cachedNext2
-                            } else if (step == 2) {
-                                val cachedNewLeft = viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, nextIdx, rw)
-                                if (cachedNewLeft != null) currentBmp = cachedNewLeft
-                                val cachedNewRight = if (nextIdx + 1 < totalPages) {
-                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, nextIdx + 1, rw)
-                                } else null
-                                if (cachedNewRight != null) {
-                                    nextBmp = cachedNewRight
-                                    rightSpreadBmp = cachedNewRight
-                                }
-                            }
+                            // Pre-resolve target & lookahead pages synchronously into pageBitmapStore
+                            resolvePageBitmapSync(nextIdx)
+                            resolvePageBitmapSync(nextIdx + 1)
                             viewModel.setCurrentPage(
                                 nextIdx,
                                 playSound = true,
@@ -1126,25 +1157,10 @@ fun ReaderEditorScreen(
                         },
                         onTurnPrev = { isFast ->
                             val prevIdx = (currentPageIndex - step).coerceAtLeast(0)
-                            val rw = settings.pdfRenderQuality.baseWidthPx
-                            if (step == 1 && prevBmp != null) {
-                                nextBmp = currentBmp
-                                rightSpreadBmp = currentBmp
-                                currentBmp = prevBmp
-                                prevBmp = if (prevIdx - 1 >= 0) {
-                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, prevIdx - 1, rw)
-                                } else null
-                            } else if (step == 2) {
-                                val cachedNewLeft = viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, prevIdx, rw)
-                                if (cachedNewLeft != null) currentBmp = cachedNewLeft
-                                val cachedNewRight = if (prevIdx + 1 < totalPages) {
-                                    viewModel.pdfEngine.getCachedPageSync(effectiveFilePath, prevIdx + 1, rw)
-                                } else null
-                                if (cachedNewRight != null) {
-                                    nextBmp = cachedNewRight
-                                    rightSpreadBmp = cachedNewRight
-                                }
-                            }
+                            // Pre-resolve target & lookbehind pages synchronously into pageBitmapStore
+                            resolvePageBitmapSync(prevIdx)
+                            resolvePageBitmapSync(prevIdx - 1)
+                            resolvePageBitmapSync(prevIdx + 1)
                             viewModel.setCurrentPage(
                                 prevIdx,
                                 playSound = true,
@@ -1397,17 +1413,7 @@ fun ReaderEditorScreen(
                 autoCleanEnabled = autoCleanHandwritingEnabled,
                 autoCleanLanguage = autoCleanLanguage,
                 autoStraightHighlight = autoStraightHighlightEnabled,
-                onSelectTool = { tool ->
-                    viewModel.setActiveTool(tool)
-                    when (tool) {
-                        AnnotationToolType.STAMP -> showStampConfigDialog = true
-                        AnnotationToolType.SIGNATURE -> showSignatureDialog = true
-                        AnnotationToolType.TEXT_EDIT -> {
-                            viewModel.showBanner("Tap any Bangla/English line on page to edit words, or tap 'Lines'.")
-                        }
-                        else -> Unit
-                    }
-                },
+                onSelectTool = { tool -> handleToolButtonClick(tool) },
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
                 onOpenProPadSheet = { showNotepadProSheet = true },
@@ -1422,8 +1428,99 @@ fun ReaderEditorScreen(
                 onRedo = { viewModel.redoAnnotation() },
                 onAddNotebookPage = { viewModel.addPageToActiveNotebook() },
                 onFlatten = { showFlattenDialog = true },
-                onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight }
+                onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight },
+                onHideToolsKeepSelection = {
+                    isEditorDockExpanded = false
+                    showStrokeSliders = false
+                }
             )
+        }
+
+        // Compact Landscape Active Tool Edge Tab when Tools Rail is hidden via 2nd swipe while a tool stays selected!
+        AnimatedVisibility(
+            visible = isLandscape && effectiveShowChrome && !isEditorDockExpanded && activeTool != AnnotationToolType.NONE,
+            enter = fadeIn(tween(150)) + slideInHorizontally { if (landscapeEditorOnRight) it else -it },
+            exit = fadeOut(tween(120)) + slideOutHorizontally { if (landscapeEditorOnRight) it else -it },
+            modifier = Modifier
+                .align(if (landscapeEditorOnRight) Alignment.CenterEnd else Alignment.CenterStart)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        if (landscapeEditorOnRight) WindowInsetsSides.End else WindowInsetsSides.Start
+                    )
+                )
+        ) {
+            Surface(
+                onClick = { isEditorDockExpanded = true },
+                shape = if (landscapeEditorOnRight) {
+                    RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+                } else {
+                    RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
+                },
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                        shape = if (landscapeEditorOnRight) {
+                            RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+                        } else {
+                            RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
+                        }
+                    )
+                    .pointerInput(landscapeEditorOnRight) {
+                        val thresholdPx = 18.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val startX = down.position.x
+                            var handled = false
+                            while (!handled) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = event.changes.firstOrNull() ?: break
+                                if (!ch.pressed) break
+                                val dx = ch.position.x - startX
+                                val inwardDx = if (landscapeEditorOnRight) -dx else dx
+                                if (inwardDx > thresholdPx) {
+                                    handled = true
+                                    ch.consume()
+                                    isEditorDockExpanded = true
+                                }
+                            }
+                        }
+                    }
+                    .testTag("landscape_collapsed_active_tool_tab")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (landscapeEditorOnRight) Icons.Default.KeyboardArrowLeft else Icons.Default.KeyboardArrowRight,
+                        contentDescription = "Expand Tools",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (activeTool != AnnotationToolType.ERASER) {
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(Color(activeColorArgb))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                        )
+                    }
+                    Text(
+                        text = activeTool.displayName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
 
         // ==================== FLOATING TOP READER BAR (PORTRAIT ONLY) ====================
@@ -1704,6 +1801,80 @@ fun ReaderEditorScreen(
                 }
             }
 
+            // Compact Active Tool Pull Pill when Tools section is hidden via 2nd swipe-down while a tool stays selected!
+            AnimatedVisibility(
+                visible = !isLandscape && !isEditorDockExpanded && activeTool != AnnotationToolType.NONE && effectiveShowChrome,
+                enter = fadeIn(tween(150)) + slideInVertically { it },
+                exit = fadeOut(tween(120)) + slideOutVertically { it },
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(bottom = 6.dp)
+            ) {
+                Surface(
+                    onClick = { isEditorDockExpanded = true },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .pointerInput(Unit) {
+                            val thresholdPx = 18.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val startY = down.position.y
+                                var handled = false
+                                while (!handled) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = event.changes.firstOrNull() ?: break
+                                    if (!ch.pressed) break
+                                    val dy = ch.position.y - startY
+                                    if (dy < -thresholdPx) {
+                                        handled = true
+                                        ch.consume()
+                                        isEditorDockExpanded = true
+                                    }
+                                }
+                            }
+                        }
+                        .testTag("portrait_collapsed_active_tool_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Show Tools",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        if (activeTool != AnnotationToolType.ERASER) {
+                            Box(
+                                modifier = Modifier
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(activeColorArgb))
+                                    .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                            )
+                        }
+                        Text(
+                            text = activeTool.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
             // Ultra-Clean Non-Wrapping Annotation & WPS Editor Dock (PORTRAIT ONLY — Landscape uses Side Rail!)
             AnimatedVisibility(
                 visible = !isLandscape && isEditorDockExpanded && effectiveShowChrome,
@@ -1724,17 +1895,7 @@ fun ReaderEditorScreen(
                     autoCleanEnabled = autoCleanHandwritingEnabled,
                     autoCleanLanguage = autoCleanLanguage,
                     autoStraightHighlight = autoStraightHighlightEnabled,
-                    onSelectTool = { tool ->
-                        viewModel.setActiveTool(tool)
-                        when (tool) {
-                            AnnotationToolType.STAMP -> showStampConfigDialog = true
-                            AnnotationToolType.SIGNATURE -> showSignatureDialog = true
-                            AnnotationToolType.TEXT_EDIT -> {
-                                viewModel.showBanner("Tap any Bangla/English line on page to edit words, or tap 'Lines'.")
-                            }
-                            else -> Unit
-                        }
-                    },
+                    onSelectTool = { tool -> handleToolButtonClick(tool) },
                     onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                     onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
                     onOpenProPadSheet = { showNotepadProSheet = true },
@@ -1748,7 +1909,11 @@ fun ReaderEditorScreen(
                     onUndo = { viewModel.undoAnnotation() },
                     onRedo = { viewModel.redoAnnotation() },
                     onAddNotebookPage = { viewModel.addPageToActiveNotebook() },
-                    onFlatten = { showFlattenDialog = true }
+                    onFlatten = { showFlattenDialog = true },
+                    onHideToolsKeepSelection = {
+                        isEditorDockExpanded = false
+                        showStrokeSliders = false
+                    }
                 )
             }
 
@@ -1762,7 +1927,30 @@ fun ReaderEditorScreen(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     shadowElevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(isEditorDockExpanded, activeTool) {
+                            val thresholdPx = 22.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val startX = down.position.x
+                                val startY = down.position.y
+                                var handled = false
+                                while (!handled) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = event.changes.firstOrNull() ?: break
+                                    if (!ch.pressed) break
+                                    val dx = ch.position.x - startX
+                                    val dy = ch.position.y - startY
+                                    // Swipe up on bottom bar restores Tools dock
+                                    if (!isEditorDockExpanded && dy < -thresholdPx && abs(dy) > abs(dx) * 1.2f) {
+                                        handled = true
+                                        ch.consume()
+                                        isEditorDockExpanded = true
+                                    }
+                                }
+                            }
+                        }
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
@@ -2615,7 +2803,8 @@ private fun AnnotationEditorDock(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddNotebookPage: () -> Unit,
-    onFlatten: () -> Unit
+    onFlatten: () -> Unit,
+    onHideToolsKeepSelection: () -> Unit = {}
 ) {
     val palette = PRO_ANNOTATION_PALETTE
 
@@ -2641,6 +2830,17 @@ private fun AnnotationEditorDock(
 
     val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
 
+    // 2-Stage Swipe-Down Collapse:
+    // - 1st swipe down (when Style section is visible): hides ONLY the Style section (showStrokeSliders = false)
+    // - 2nd swipe down (when Style section is already hidden): hides the Tools section while keeping activeTool selected!
+    fun performTwoStageBottomCollapse() {
+        if (showStrokeSliders) {
+            onToggleStrokeSliders()
+        } else {
+            onHideToolsKeepSelection()
+        }
+    }
+
     // Modern Simple Classic-Yet-Premium Floating Digital Studio Controller
     Surface(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -2654,6 +2854,33 @@ private fun AnnotationEditorDock(
                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             )
+            .pointerInput(showStrokeSliders, activeTool) {
+                val thresholdPx = 26.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var handled = false
+                    while (!handled) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val ch = event.changes.firstOrNull() ?: break
+                        if (!ch.pressed) break
+                        val dx = ch.position.x - startX
+                        val dy = ch.position.y - startY
+                        if (dy > thresholdPx && abs(dy) > abs(dx) * 1.15f) {
+                            handled = true
+                            ch.consume()
+                            performTwoStageBottomCollapse()
+                        } else if (dy < -thresholdPx && abs(dy) > abs(dx) * 1.25f) {
+                            if (!showStrokeSliders && activeTool != AnnotationToolType.NONE) {
+                                handled = true
+                                ch.consume()
+                                onToggleStrokeSliders()
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         Column(
             modifier = Modifier
@@ -2662,15 +2889,22 @@ private fun AnnotationEditorDock(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // Subtle Classic Digital Handle Pill
+            // Subtle Classic Digital Handle Pill (Swipe down or tap for 2-stage hide: Style first, then Tools)
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(34.dp)
-                    .height(3.5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
-            )
+                    .fillMaxWidth()
+                    .clickable { performTwoStageBottomCollapse() }
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(3.8.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.34f))
+                )
+            }
 
             // Row 1: Sleek Digital Tool Pills (Classic Editorial Precision)
             LazyRow(

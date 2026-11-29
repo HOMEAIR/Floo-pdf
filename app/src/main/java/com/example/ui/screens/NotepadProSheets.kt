@@ -9,6 +9,9 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -167,6 +170,19 @@ fun FullScreenFloatingEditDock(
     var expanded by remember { mutableStateOf(false) }
     var showSliders by remember { mutableStateOf(false) }
     val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
+
+    // 1st click on a tool button selects it; 2nd click on the already-selected tool button toggles Style section!
+    fun handleFullScreenToolClick(tool: AnnotationToolType) {
+        if (tool == AnnotationToolType.NONE) {
+            onSelectTool(AnnotationToolType.NONE)
+            showSliders = false
+        } else if (activeTool == tool) {
+            showSliders = !showSliders
+        } else {
+            onSelectTool(tool)
+            showSliders = false
+        }
+    }
 
     val quickTools: List<Triple<AnnotationToolType, String, ImageVector>> = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
@@ -348,7 +364,36 @@ fun FullScreenFloatingEditDock(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.pointerInput(showSliders, onRightSide, activeTool) {
+                        val thresholdPx = 26.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                            )
+                            val startX = down.position.x
+                            val startY = down.position.y
+                            var handled = false
+                            while (!handled) {
+                                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                val ch = event.changes.firstOrNull() ?: break
+                                if (!ch.pressed) break
+                                val dx = ch.position.x - startX
+                                val dy = ch.position.y - startY
+                                val outwardDx = if (onRightSide) dx else -dx
+                                if (outwardDx > thresholdPx && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.15f) {
+                                    handled = true
+                                    ch.consume()
+                                    if (showSliders) {
+                                        showSliders = false
+                                    } else {
+                                        expanded = false
+                                    }
+                                }
+                            }
+                        }
+                    }
                 ) {
                     if (onRightSide) sliderPopover()
                     Surface(
@@ -388,7 +433,9 @@ fun FullScreenFloatingEditDock(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { expanded = false },
+                                        onClick = {
+                                            if (showSliders) showSliders = false else expanded = false
+                                        },
                                         modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
@@ -403,7 +450,7 @@ fun FullScreenFloatingEditDock(
                             items(quickTools) { (tool, label, icon) ->
                                 val selected = activeTool == tool
                                 Surface(
-                                    onClick = { onSelectTool(tool) },
+                                    onClick = { handleFullScreenToolClick(tool) },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                                     contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -667,12 +714,55 @@ fun FullScreenFloatingEditDock(
                     modifier = Modifier
                         .widthIn(max = 580.dp)
                         .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                        .pointerInput(showSliders, activeTool) {
+                            val thresholdPx = 26.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                )
+                                val startX = down.position.x
+                                val startY = down.position.y
+                                var handled = false
+                                while (!handled) {
+                                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                    val ch = event.changes.firstOrNull() ?: break
+                                    if (!ch.pressed) break
+                                    val dx = ch.position.x - startX
+                                    val dy = ch.position.y - startY
+                                    if (dy > thresholdPx && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.15f) {
+                                        handled = true
+                                        ch.consume()
+                                        if (showSliders) {
+                                            showSliders = false
+                                        } else {
+                                            expanded = false
+                                        }
+                                    } else if (dy < -thresholdPx && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.25f) {
+                                        if (!showSliders && activeTool != AnnotationToolType.NONE) {
+                                            handled = true
+                                            ch.consume()
+                                            showSliders = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         .testTag("fullscreen_floating_edit_bar")
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
+                        // Subtle swipe-down handle pill
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .width(32.dp)
+                                .height(3.5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        )
                         // Row 1: Tools + Auto-Clean + Ruler + Pro Pad + Undo/Redo + Unlock + Collapse
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -682,7 +772,7 @@ fun FullScreenFloatingEditDock(
                             items(quickTools) { (tool, label, icon) ->
                                 val selected = activeTool == tool
                                 Surface(
-                                    onClick = { onSelectTool(tool) },
+                                    onClick = { handleFullScreenToolClick(tool) },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                                     contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant

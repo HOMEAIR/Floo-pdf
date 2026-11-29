@@ -64,7 +64,11 @@ import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.P
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -123,6 +127,43 @@ enum class PdfReorgColorMode(val displayName: String) {
 
 class PdfEngine(private val context: Context) {
     private val renderMutex = Mutex()
+    private val diskWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prewarmScope = CoroutineScope(SupervisorJob() + SilentPerformanceBoosterEngine.throttledPdfRenderDispatcher)
+    private var activePrewarmJob: Job? = null
+
+    // Persistent open PdfRenderer cache (guarded by renderMutex) so page turns NEVER re-open PFD or re-parse PDF!
+    private var cachedRendererPath: String? = null
+    private var cachedRendererLastMod: Long = -1L
+    private var cachedPfd: ParcelFileDescriptor? = null
+    private var cachedPdfRenderer: PdfRenderer? = null
+
+    private fun closeCachedRendererLocked() {
+        runCatching { cachedPdfRenderer?.close() }
+        runCatching { cachedPfd?.close() }
+        cachedPdfRenderer = null
+        cachedPfd = null
+        cachedRendererPath = null
+        cachedRendererLastMod = -1L
+    }
+
+    private fun getOrOpenRendererLocked(file: File): PdfRenderer? {
+        val path = file.absolutePath
+        val lastMod = file.lastModified()
+        val existing = cachedPdfRenderer
+        if (existing != null && cachedRendererPath == path && cachedRendererLastMod == lastMod) {
+            return existing
+        }
+        closeCachedRendererLocked()
+        return runCatching {
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = PdfRenderer(pfd)
+            cachedPfd = pfd
+            cachedPdfRenderer = renderer
+            cachedRendererPath = path
+            cachedRendererLastMod = lastMod
+            renderer
+        }.getOrNull()
+    }
 
     init {
         SilentPerformanceBoosterEngine.init(context.applicationContext)
@@ -244,7 +285,8 @@ class PdfEngine(private val context: Context) {
     }
 
     /**
-     * Instant synchronous L1 RAM cache lookup so Compose displays cached pages on Frame 0 with zero flicker.
+     * Instant synchronous L1 RAM cache lookup (with instant L2 Disk cache fallback)
+     * so Compose displays cached current, next, and previous pages on Frame 0 with zero flicker or ghosting.
      */
     fun getCachedPageSync(
         filePath: String,
@@ -253,21 +295,106 @@ class PdfEngine(private val context: Context) {
         annotations: List<AnnotationEntity> = emptyList()
     ): Bitmap? {
         val clampedWidth = SilentPerformanceBoosterEngine.clampRenderWidthForDevice(targetWidthPx)
+        val emptyAnnHash = emptyList<AnnotationEntity>().hashCode()
         val exactKey = "$filePath#p$pageIndex#w$clampedWidth#a${annotations.hashCode()}"
         bitmapCache.get(exactKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val baseKey = "$filePath#p$pageIndex#w$clampedWidth#a$emptyAnnHash"
         if (annotations.isNotEmpty()) {
-            // Instant fallback to clean base page so page turns NEVER show a white blank flash!
-            val baseKey = "$filePath#p$pageIndex#w$clampedWidth#a${emptyList<AnnotationEntity>().hashCode()}"
+            // Instant RAM compositing from cached base page if available
+            bitmapCache.get(baseKey)?.takeIf { !it.isRecycled }?.let { baseBmp ->
+                return runCatching {
+                    val composed = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
+                    val canvas = Canvas(composed)
+                    drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
+                    bitmapCache.put(exactKey, composed)
+                    composed
+                }.getOrDefault(baseBmp)
+            }
+        } else {
             bitmapCache.get(baseKey)?.takeIf { !it.isRecycled }?.let { return it }
         }
-        // Check if any resolution of this page is already in L1 cache for instant zero-flash placeholder
+
+        // Check if any resolution of this exact page is already in L1 RAM cache
         val prefix = "$filePath#p$pageIndex#w"
         for ((k, bmp) in bitmapCache.snapshot()) {
             if (k.startsWith(prefix) && !bmp.isRecycled) {
                 return bmp
             }
         }
+
+        // Instant L2 Disk Cache check so previously rendered pages load synchronously on Frame 0 without blank frames
+        val file = File(filePath)
+        if (file.exists()) {
+            val baseDiskFile = diskCacheFileFor(filePath, file.lastModified(), pageIndex, clampedWidth, emptyAnnHash)
+            if (baseDiskFile.exists() && baseDiskFile.length() > 128L) {
+                val decoded = runCatching {
+                    val opts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inMutable = true
+                    }
+                    BitmapFactory.decodeFile(baseDiskFile.absolutePath, opts)
+                }.getOrNull()
+                if (decoded != null && !decoded.isRecycled) {
+                    bitmapCache.put(baseKey, decoded)
+                    if (annotations.isEmpty()) return decoded
+                    return runCatching {
+                        val composed = decoded.copy(Bitmap.Config.ARGB_8888, true)
+                        val canvas = Canvas(composed)
+                        drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
+                        bitmapCache.put(exactKey, composed)
+                        composed
+                    }.getOrDefault(decoded)
+                }
+            }
+        }
         return null
+    }
+
+    /**
+     * Non-cancelling background pre-warmer that proactively renders and caches the adjacent
+     * next (+1, +2, +3) and previous (-1, -2, -3) pages in L1 RAM so turning forward or backward
+     * is 100% instant with zero blank flash and zero previous-page ghosting.
+     */
+    fun prewarmAdjacentPagesAsync(
+        filePath: String,
+        centerPage: Int,
+        totalPages: Int,
+        targetWidthPx: Int,
+        allAnnotations: List<AnnotationEntity>,
+        includeAnnotations: Boolean,
+        onPageReady: (Int, Bitmap) -> Unit = { _, _ -> }
+    ) {
+        activePrewarmJob?.cancel()
+        activePrewarmJob = prewarmScope.launch {
+            val order = listOf(
+                centerPage,
+                centerPage + 1,
+                centerPage - 1,
+                centerPage + 2,
+                centerPage - 2,
+                centerPage + 3,
+                centerPage - 3
+            ).filter { it in 0 until totalPages }.distinct()
+
+            for (pageIdx in order) {
+                val pageAnns = if (includeAnnotations) {
+                    allAnnotations.filter { it.pageIndex == pageIdx }
+                } else {
+                    emptyList()
+                }
+                val bmp = renderPage(
+                    filePath = filePath,
+                    pageIndex = pageIdx,
+                    targetWidthPx = targetWidthPx,
+                    annotations = pageAnns,
+                    useCache = true
+                )
+                if (!bmp.isRecycled) {
+                    onPageReady(pageIdx, bmp)
+                }
+            }
+        }
     }
 
     private fun trimDiskCacheIfNeeded() {
@@ -285,6 +412,9 @@ class PdfEngine(private val context: Context) {
     }
 
     fun clearCacheForFile(filePath: String) {
+        if (cachedRendererPath == filePath) {
+            closeCachedRendererLocked()
+        }
         val snapshot = bitmapCache.snapshot()
         for (key in snapshot.keys) {
             if (key.startsWith(filePath)) {
@@ -473,26 +603,28 @@ class PdfEngine(private val context: Context) {
 
             val baseBitmap = if (file.exists()) {
                 try {
-                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        PdfRenderer(pfd).use { renderer ->
-                            val safeIndex = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
-                            renderer.openPage(safeIndex).use { page ->
-                                val pageW = page.width.toFloat().coerceAtLeast(1f)
-                                val pageH = page.height.toFloat().coerceAtLeast(1f)
-                                val aspect = pageH / pageW
-                                val w = clampedWidth
-                                val h = (w * aspect).toInt().coerceIn(220, 4800)
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(Color.WHITE)
-                                val renderMatrix = Matrix().apply {
-                                    setScale(w / pageW, h / pageH)
-                                }
-                                page.render(bmp, null, renderMatrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bmp
+                    val renderer = getOrOpenRendererLocked(file)
+                    if (renderer != null) {
+                        val safeIndex = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
+                        renderer.openPage(safeIndex).use { page ->
+                            val pageW = page.width.toFloat().coerceAtLeast(1f)
+                            val pageH = page.height.toFloat().coerceAtLeast(1f)
+                            val aspect = pageH / pageW
+                            val w = clampedWidth
+                            val h = (w * aspect).toInt().coerceIn(220, 4800)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(Color.WHITE)
+                            val renderMatrix = Matrix().apply {
+                                setScale(w / pageW, h / pageH)
                             }
+                            page.render(bmp, null, renderMatrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bmp
                         }
+                    } else {
+                        throw IllegalStateException("PdfRenderer unavailable")
                     }
                 } catch (_: Throwable) {
+                    closeCachedRendererLocked()
                     try {
                         PDDocument.load(file).use { doc ->
                             val safeIndex = pageIndex.coerceIn(0, (doc.numberOfPages - 1).coerceAtLeast(0))
@@ -509,19 +641,26 @@ class PdfEngine(private val context: Context) {
             }
 
             if (useCache) {
+                // Put immediately into L1 RAM cache so UI and adjacent page turns have zero latency!
                 bitmapCache.put(baseKey, baseBitmap)
+                // Offload WebP disk cache compression asynchronously outside renderMutex so we NEVER block next/prev page rendering!
                 if (baseDiskFile != null && !baseDiskFile.exists()) {
-                    runCatching {
-                        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            Bitmap.CompressFormat.WEBP_LOSSY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            Bitmap.CompressFormat.WEBP
+                    diskWriteScope.launch {
+                        SilentPerformanceBoosterEngine.setBackgroundThreadPriority()
+                        runCatching {
+                            if (!baseBitmap.isRecycled && !baseDiskFile.exists()) {
+                                val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Bitmap.CompressFormat.WEBP_LOSSY
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    Bitmap.CompressFormat.WEBP
+                                }
+                                FileOutputStream(baseDiskFile).use { fos ->
+                                    baseBitmap.compress(format, 88, fos)
+                                }
+                                trimDiskCacheIfNeeded()
+                            }
                         }
-                        FileOutputStream(baseDiskFile).use { fos ->
-                            baseBitmap.compress(format, 90, fos)
-                        }
-                        trimDiskCacheIfNeeded()
                     }
                 }
             }
@@ -831,7 +970,7 @@ class PdfEngine(private val context: Context) {
             val points = getDecodedPointsFast(ann.pointsEncoded)
             if (points.isEmpty()) continue
 
-            val baseAlpha = (ann.opacity.coerceIn(0.08f, 1f) * 255).toInt()
+            val baseAlpha = (ann.opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
             paint.color = ann.colorArgb
             paint.alpha = baseAlpha
             val scaledStroke = (ann.strokeWidth * (width / 600f) * ann.scaleFactor).coerceAtLeast(1.5f)
@@ -845,15 +984,16 @@ class PdfEngine(private val context: Context) {
                     if (points.size == 1) {
                         val p = points.first()
                         paint.style = Paint.Style.FILL
-                        if (tool == AnnotationToolType.HIGHLIGHTER) {
-                            paint.alpha = (ann.opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
-                        } else if (tool == AnnotationToolType.PENCIL) {
-                            paint.alpha = (baseAlpha * 0.72f).toInt().coerceIn(2, 210)
+                        paint.alpha = when (tool) {
+                            AnnotationToolType.HIGHLIGHTER -> (ann.opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
+                            AnnotationToolType.PENCIL -> (baseAlpha * 0.85f).toInt().coerceIn(2, 235)
+                            else -> baseAlpha
                         }
-                        canvas.drawCircle(p.x * width, p.y * height, (scaledStroke * p.pressure.coerceIn(0.5f, 1.4f)) / 2f, paint)
+                        canvas.drawCircle(p.x * width, p.y * height, scaledStroke / 2f, paint)
                         paint.style = Paint.Style.STROKE
-                    } else if (tool == AnnotationToolType.PENCIL) {
-                        // 100% Hardware-GPU-Fast Authentic Physical Graphite/Ash Pencil (Zero BlurMaskFilter/DiscretePathEffect stalls!)
+                    } else {
+                        // Single continuous quadratic Bezier Path — ZERO sub-path splits, ZERO internal round-cap dots!
+                        paint.style = Paint.Style.STROKE
                         paint.strokeCap = Paint.Cap.ROUND
                         paint.strokeJoin = Paint.Join.ROUND
 
@@ -872,82 +1012,29 @@ class PdfEngine(private val context: Context) {
                         val lastPt = points.last()
                         fullPath.lineTo(lastPt.x * width, lastPt.y * height)
 
-                        // Pass 1: Soft powdery graphite ash outer haze (pure GPU stroke, zero software fallback)
-                        paint.alpha = (baseAlpha * 0.16f).toInt().coerceIn(1, 64)
-                        paint.strokeWidth = scaledStroke * 1.62f
-                        canvas.drawPath(fullPath, paint)
-
-                        // Pass 2: Subtle paper-tooth offset graphite edge (realistic HB/2B lead softness!)
-                        paint.alpha = (baseAlpha * 0.28f).toInt().coerceIn(1, 108)
-                        paint.strokeWidth = scaledStroke * 1.18f
-                        canvas.save()
-                        val grainShift = (scaledStroke * 0.16f).coerceIn(0.4f, 1.6f)
-                        canvas.translate(grainShift, grainShift * 0.7f)
-                        canvas.drawPath(fullPath, paint)
-                        canvas.restore()
-
-                        // Pass 3: Batched variable-pressure silky graphite core (10x fewer GPU draw calls!)
-                        paint.alpha = (baseAlpha * 0.78f).toInt().coerceIn(2, 218)
-                        drawBatchedPressureBezier(canvas, points, width, height, scaledStroke * 0.92f, paint)
-                    } else if (tool == AnnotationToolType.PEN) {
-                        // 120Hz Butter-Soft Pen with gentle anti-alias cushion & batched Bezier calligraphy
-                        paint.strokeCap = Paint.Cap.ROUND
-                        paint.strokeJoin = Paint.Join.ROUND
-
-                        val smoothFull = Path()
-                        smoothFull.moveTo(points[0].x * width, points[0].y * height)
-                        for (i in 1 until points.size) {
-                            val prev = points[i - 1]
-                            val curr = points[i]
-                            smoothFull.quadTo(
-                                prev.x * width,
-                                prev.y * height,
-                                (prev.x + curr.x) * 0.5f * width,
-                                (prev.y + curr.y) * 0.5f * height
-                            )
-                        }
-                        val last = points.last()
-                        smoothFull.lineTo(last.x * width, last.y * height)
-
-                        // Soft micro-feathered anti-alias cushion for butter-soft silky edges
-                        paint.alpha = (baseAlpha * 0.14f).toInt().coerceIn(1, 46)
-                        paint.strokeWidth = scaledStroke * 1.24f
-                        canvas.drawPath(smoothFull, paint)
-
-                        paint.alpha = baseAlpha.coerceIn(2, 255)
-                        drawBatchedPressureBezier(canvas, points, width, height, scaledStroke, paint)
-                    } else {
-                        // Crystal-Transparent Chisel Highlighter & Ultra-Soft Felt Marker
-                        val path = Path()
-                        path.moveTo(points[0].x * width, points[0].y * height)
-                        for (i in 1 until points.size) {
-                            val prev = points[i - 1]
-                            val curr = points[i]
-                            val midX = (prev.x + curr.x) * 0.5f * width
-                            val midY = (prev.y + curr.y) * 0.5f * height
-                            path.quadTo(prev.x * width, prev.y * height, midX, midY)
-                        }
-                        val last = points.last()
-                        path.lineTo(last.x * width, last.y * height)
-                        if (tool == AnnotationToolType.HIGHLIGHTER) {
-                            // Full 0%–99% transparency control (alpha 1%..100%) with crystal-clear text multiply blend
-                            paint.strokeCap = Paint.Cap.ROUND
-                            paint.strokeJoin = Paint.Join.ROUND
-                            paint.alpha = (ann.opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
-                            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
-                            canvas.drawPath(path, paint)
-                            paint.xfermode = null
-                        } else {
-                            // Soft lush felt marker with subtle silky edge feather honoring full transparency
-                            paint.strokeCap = Paint.Cap.ROUND
-                            paint.strokeJoin = Paint.Join.ROUND
-                            paint.alpha = (baseAlpha * 0.20f).toInt().coerceIn(1, 60)
-                            paint.strokeWidth = scaledStroke * 1.24f
-                            canvas.drawPath(path, paint)
-
-                            paint.alpha = (baseAlpha * 0.88f).toInt().coerceIn(2, 240)
-                            paint.strokeWidth = scaledStroke
-                            canvas.drawPath(path, paint)
+                        when (tool) {
+                            AnnotationToolType.PENCIL -> {
+                                paint.alpha = (baseAlpha * 0.86f).toInt().coerceIn(2, 240)
+                                paint.strokeWidth = scaledStroke
+                                canvas.drawPath(fullPath, paint)
+                            }
+                            AnnotationToolType.PEN -> {
+                                paint.alpha = baseAlpha
+                                paint.strokeWidth = scaledStroke
+                                canvas.drawPath(fullPath, paint)
+                            }
+                            AnnotationToolType.HIGHLIGHTER -> {
+                                paint.alpha = (ann.opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
+                                paint.strokeWidth = scaledStroke
+                                paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY)
+                                canvas.drawPath(fullPath, paint)
+                                paint.xfermode = null
+                            }
+                            else -> {
+                                paint.alpha = (baseAlpha * 0.92f).toInt().coerceIn(2, 248)
+                                paint.strokeWidth = scaledStroke
+                                canvas.drawPath(fullPath, paint)
+                            }
                         }
                     }
                 }

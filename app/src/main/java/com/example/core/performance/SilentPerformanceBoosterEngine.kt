@@ -158,13 +158,14 @@ object SilentPerformanceBoosterEngine : ComponentCallbacks2 {
 
     /**
      * Computes optimal L1 RAM bitmap cache size in KB tailored to the device's physical RAM tier.
+     * Sized generously so current, previous (-1, -2, -3) and next (+1, +2, +3) pages stay locked in L1 RAM.
      */
     fun getOptimalL1CacheSizeKb(): Int {
-        val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(32 * 1024)
+        val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(48 * 1024)
         return when (deviceTier) {
-            DeviceTier.ULTRA_LOW_RAM -> (maxHeapKb / 5).coerceIn(16 * 1024, 48 * 1024)
-            DeviceTier.STANDARD_RAM -> (maxHeapKb / 4).coerceIn(32 * 1024, 96 * 1024)
-            DeviceTier.HIGH_END_RAM -> (maxHeapKb / 3).coerceIn(48 * 1024, 160 * 1024)
+            DeviceTier.ULTRA_LOW_RAM -> (maxHeapKb / 4).coerceIn(28 * 1024, 64 * 1024)
+            DeviceTier.STANDARD_RAM -> (maxHeapKb / 3).coerceIn(48 * 1024, 128 * 1024)
+            DeviceTier.HIGH_END_RAM -> (maxHeapKb * 2 / 5).coerceIn(64 * 1024, 192 * 1024)
         }
     }
 
@@ -182,25 +183,11 @@ object SilentPerformanceBoosterEngine : ComponentCallbacks2 {
     }
 
     /**
-     * Clamps requested PDF render width according to current RAM availability & thermal state.
+     * Deterministic render width clamping per device tier so cache keys for current, next, and previous
+     * pages remain 100% consistent across pre-render and synchronous cache lookups.
      */
     fun clampRenderWidthForDevice(requestedWidthPx: Int): Int {
-        val runtime = Runtime.getRuntime()
-        val usedMem = runtime.totalMemory() - runtime.freeMemory()
-        val maxMem = runtime.maxMemory().coerceAtLeast(1L)
-        val usageRatio = usedMem.toFloat() / maxMem.toFloat()
-
-        // If heap is >78% full, automatically scale down render width and trigger silent cache trim
-        val dynamicCap = if (usageRatio > 0.78f) {
-            notifyTrimListeners(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
-            (maxAllowedRenderWidthPx * 0.72f).toInt()
-        } else if (usageRatio > 0.65f) {
-            (maxAllowedRenderWidthPx * 0.85f).toInt()
-        } else {
-            maxAllowedRenderWidthPx
-        }
-
-        return requestedWidthPx.coerceIn(180, dynamicCap.coerceAtLeast(720))
+        return requestedWidthPx.coerceIn(180, maxAllowedRenderWidthPx.coerceAtLeast(720))
     }
 
     /**

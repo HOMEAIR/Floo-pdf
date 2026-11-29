@@ -100,18 +100,25 @@ fun PhysicalBookCurlView(
     var curlUnderBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var curlRightBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Zero-blink landing latch: displays the exact landed page seamlessly until parent state catches up
+    // Zero-blink & zero-ghost landing latch: holds the exact landed page and rejects stale previous-page bitmaps
     var pendingLandingBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pendingLandingRightBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var pendingOldPageIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingTargetPageIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingOldBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(currentPageIndex, currentBitmap) {
-        val oldIdx = pendingOldPageIndex
-        if (oldIdx != null && currentPageIndex != oldIdx && currentBitmap != null && !currentBitmap.isRecycled) {
-            // New page index AND non-null bitmap are live — seamlessly hand back to normal state with ZERO white flash!
+        val targetIdx = pendingTargetPageIndex
+        if (targetIdx != null &&
+            currentPageIndex == targetIdx &&
+            currentBitmap != null &&
+            !currentBitmap.isRecycled &&
+            currentBitmap !== pendingOldBitmap
+        ) {
+            // New page index AND verified new page bitmap are live — clear latch with ZERO ghosting or flash!
             pendingLandingBitmap = null
             pendingLandingRightBitmap = null
-            pendingOldPageIndex = null
+            pendingTargetPageIndex = null
+            pendingOldBitmap = null
         }
     }
 
@@ -135,10 +142,13 @@ fun PhysicalBookCurlView(
     var bookHeightPx by remember { mutableFloatStateOf(1f) }
 
     fun finishTurnNextSeamless(isFast: Boolean) {
-        val landedBmp = curlUnderBitmap ?: latestNextBitmap
+        val step = if (latestIsDoubleSpread) 2 else 1
+        val oldBmp = curlTopBitmap ?: latestCurrentBitmap
+        val landedBmp = (curlUnderBitmap ?: latestNextBitmap)?.takeIf { !it.isRecycled }
+        pendingOldBitmap = oldBmp
         pendingLandingBitmap = landedBmp
         pendingLandingRightBitmap = null
-        pendingOldPageIndex = latestCurrentPageIndex
+        pendingTargetPageIndex = (latestCurrentPageIndex + step).coerceAtMost((totalPages - 1).coerceAtLeast(0))
         isCurling = false
         curlTopBitmap = null
         curlUnderBitmap = null
@@ -147,10 +157,13 @@ fun PhysicalBookCurlView(
     }
 
     fun finishTurnPrevSeamless(isFast: Boolean) {
-        val landedBmp = curlTopBitmap ?: latestPrevBitmap
+        val step = if (latestIsDoubleSpread) 2 else 1
+        val oldBmp = curlUnderBitmap ?: latestCurrentBitmap
+        val landedBmp = (curlTopBitmap ?: latestPrevBitmap)?.takeIf { !it.isRecycled }
+        pendingOldBitmap = oldBmp
         pendingLandingBitmap = landedBmp
         pendingLandingRightBitmap = if (latestIsDoubleSpread) curlUnderBitmap else null
-        pendingOldPageIndex = latestCurrentPageIndex
+        pendingTargetPageIndex = (latestCurrentPageIndex - step).coerceAtLeast(0)
         isCurling = false
         curlTopBitmap = null
         curlUnderBitmap = null
@@ -514,8 +527,23 @@ fun PhysicalBookCurlView(
             val totalW = size.width
             val totalH = size.height
 
-            val restingLeftBmp = pendingLandingBitmap ?: currentBitmap
-            val restingRightBmp = if (pendingLandingBitmap != null) pendingLandingRightBitmap else rightSpreadBitmap
+            val targetIdx = pendingTargetPageIndex
+            val isNewPageBitmapReady = targetIdx != null &&
+                currentPageIndex == targetIdx &&
+                currentBitmap != null &&
+                !currentBitmap.isRecycled &&
+                currentBitmap !== pendingOldBitmap
+
+            val restingLeftBmp = when {
+                isNewPageBitmapReady -> currentBitmap
+                targetIdx != null -> pendingLandingBitmap ?: currentBitmap?.takeIf { it !== pendingOldBitmap }
+                else -> currentBitmap ?: pendingLandingBitmap
+            }
+            val restingRightBmp = when {
+                isNewPageBitmapReady -> rightSpreadBitmap
+                pendingLandingBitmap != null -> pendingLandingRightBitmap ?: rightSpreadBitmap
+                else -> rightSpreadBitmap
+            }
 
             // Preserve exact PDF aspect ratio inside the physical book so text is NEVER distorted or blurred!
             val refBmp = restingLeftBmp ?: curlTopBitmap ?: curlUnderBitmap

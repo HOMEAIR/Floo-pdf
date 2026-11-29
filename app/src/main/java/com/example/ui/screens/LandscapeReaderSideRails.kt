@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +83,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -88,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
 import com.example.editor.AutoCleanLanguageMode
+import kotlin.math.abs
 import com.example.ui.theme.rememberSilkyFlingBehavior
 
 /**
@@ -375,6 +383,7 @@ fun LandscapeAnnotationSideRail(
     onAddNotebookPage: () -> Unit,
     onFlatten: () -> Unit,
     onSwapSides: () -> Unit,
+    onHideToolsKeepSelection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
@@ -404,11 +413,52 @@ fun LandscapeAnnotationSideRail(
         Triple(AnnotationToolType.SELECT, "Move", Icons.Default.OpenWith)
     )
 
+    // 2-Stage Landscape Gesture:
+    // 1st outward/down swipe -> hides Style popover (showStrokeSliders = false)
+    // 2nd outward/down swipe -> hides Tools side rail while keeping activeTool selected!
+    fun performTwoStageLandscapeCollapse() {
+        if (showStrokeSliders) {
+            onToggleStrokeSliders()
+        } else {
+            onHideToolsKeepSelection()
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxHeight()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(sideInset + WindowInsetsSides.Vertical))
-            .padding(vertical = 4.dp),
+            .padding(vertical = 4.dp)
+            .pointerInput(showStrokeSliders, onRightSide, activeTool) {
+                val thresholdPx = 28.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var handled = false
+                    while (!handled) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val ch = event.changes.firstOrNull() ?: break
+                        if (!ch.pressed) break
+                        val dx = ch.position.x - startX
+                        val dy = ch.position.y - startY
+                        val outwardDx = if (onRightSide) dx else -dx
+                        // Outward swipe toward screen edge hides Style first, then hides Tools rail keeping tool active
+                        if (outwardDx > thresholdPx && abs(dx) > abs(dy) * 1.15f) {
+                            handled = true
+                            ch.consume()
+                            performTwoStageLandscapeCollapse()
+                        } else if (outwardDx < -thresholdPx && abs(dx) > abs(dy) * 1.25f) {
+                            // Inward swipe opens Style popover when a tool is active
+                            if (!showStrokeSliders && activeTool != AnnotationToolType.NONE) {
+                                handled = true
+                                ch.consume()
+                                onToggleStrokeSliders()
+                            }
+                        }
+                    }
+                }
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -428,11 +478,49 @@ fun LandscapeAnnotationSideRail(
                     modifier = Modifier
                         .width(214.dp)
                         .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .pointerInput(showStrokeSliders, onRightSide) {
+                            val thresholdPx = 24.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val startX = down.position.x
+                                val startY = down.position.y
+                                var handled = false
+                                while (!handled) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = event.changes.firstOrNull() ?: break
+                                    if (!ch.pressed) break
+                                    val dx = ch.position.x - startX
+                                    val dy = ch.position.y - startY
+                                    // Swipe down on the Style popover hides the Style section
+                                    if (dy > thresholdPx && abs(dy) > abs(dx) * 1.15f) {
+                                        handled = true
+                                        ch.consume()
+                                        onToggleStrokeSliders()
+                                    }
+                                }
+                            }
+                        }
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        // Top Drag Handle Pill on Style Popover (Swipe down or tap to hide Style section)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleStrokeSliders() }
+                                .padding(bottom = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(30.dp)
+                                    .height(3.5.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -808,16 +896,38 @@ fun LandscapeAnnotationSideRail(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onSwapSides,
-                        modifier = Modifier.size(26.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.SwapHoriz,
-                            contentDescription = "Swap Side",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        IconButton(
+                            onClick = onSwapSides,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.SwapHoriz,
+                                contentDescription = "Swap Side",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { performTwoStageLandscapeCollapse() },
+                            modifier = Modifier.size(24.dp).testTag("landscape_hide_tools_keep_tool_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showStrokeSliders) {
+                                    Icons.Default.KeyboardArrowDown
+                                } else if (onRightSide) {
+                                    Icons.Default.KeyboardArrowRight
+                                } else {
+                                    Icons.Default.KeyboardArrowLeft
+                                },
+                                contentDescription = "Hide Style or Tools",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }

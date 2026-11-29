@@ -1600,11 +1600,7 @@ fun PdfAnnotationCanvas(
                         toolType = finalTool.name,
                         colorArgb = activeColorArgb,
                         strokeWidth = finalStrokeWidth,
-                        opacity = if (finalTool == AnnotationToolType.HIGHLIGHTER) {
-                            activeOpacity.coerceIn(0.14f, 0.34f)
-                        } else {
-                            activeOpacity
-                        },
+                        opacity = activeOpacity.coerceIn(0.01f, 1.0f),
                         pointsEncoded = NormalizedPoint.encodeList(finalPoints)
                     )
 
