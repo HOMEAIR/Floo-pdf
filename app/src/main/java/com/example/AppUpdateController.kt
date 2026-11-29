@@ -182,8 +182,20 @@ fun FolioAppUpdateController() {
                 }
             },
             dismissButton = {
-                if (!currentUpdate.force) {
-                    TextButton(onClick = { update = null }) { Text("Later") }
+                androidx.compose.foundation.layout.Row {
+                    if (error != null) {
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(APPSHUB_DOWNLOAD_PAGE))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }) { Text("Open AppsHub") }
+                    }
+                    if (!currentUpdate.force) {
+                        TextButton(onClick = { update = null }) { Text("Later") }
+                    }
                 }
             }
         )
