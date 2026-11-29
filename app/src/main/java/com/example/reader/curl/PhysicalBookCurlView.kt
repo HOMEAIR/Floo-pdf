@@ -11,9 +11,7 @@ import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Shader
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -23,6 +21,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -41,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import com.example.core.database.ReaderColorFilterMode
 import com.example.core.display.LocalRefreshRateBooster
 import com.example.editor.rubberBandResistance
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -49,11 +49,11 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Upgraded 3D Physical Book Page-Curl View.
- * - Preserves exact PDF page aspect ratio so text is NEVER stretched or blurred.
- * - Smooth developable-surface conical/cylindrical curl physics with specular ridge sheen,
- *   multi-stop ambient occlusion shadows, realistic leather board, and dynamic deckle stack.
- * - Seamlessly supports 2-finger pinch-to-zoom AND double-tap zoom right out of 3D Book Mode!
+ * Ultra-Smooth 120Hz 3D Physical Book Page-Curl View.
+ * - Velocity-coupled spring physics with smooth low-pass paper drag tracking & full edge clearance.
+ * - Zero-blink transition latch: holds the exact landed page bitmap seamlessly across both
+ *   forward and backward turns so the previous page NEVER blinks or flashes back.
+ * - Preserves exact PDF page aspect ratio + butter rubber-band 2-finger pinch & focal double-tap zoom.
  */
 @Composable
 fun PhysicalBookCurlView(
@@ -75,12 +75,45 @@ fun PhysicalBookCurlView(
 ) {
     val scope = rememberCoroutineScope()
     val boostRefreshRate by rememberUpdatedState(LocalRefreshRateBooster.current)
+    val latestCurrentBitmap by rememberUpdatedState(currentBitmap)
+    val latestNextBitmap by rememberUpdatedState(nextBitmap)
+    val latestPrevBitmap by rememberUpdatedState(prevBitmap)
+    val latestRightSpreadBitmap by rememberUpdatedState(rightSpreadBitmap)
+    val latestCurrentPageIndex by rememberUpdatedState(currentPageIndex)
+    val latestCanTurnNext by rememberUpdatedState(canTurnNext)
+    val latestCanTurnPrev by rememberUpdatedState(canTurnPrev)
+    val latestIsDoubleSpread by rememberUpdatedState(isDoublePageSpread)
+    val latestOnTurnNext by rememberUpdatedState(onTurnNext)
+    val latestOnTurnPrev by rememberUpdatedState(onTurnPrev)
+    val latestOnRequestZoom by rememberUpdatedState(onRequestZoom)
+    val latestOnCenterTap by rememberUpdatedState(onCenterTap)
 
     var isCurling by remember { mutableStateOf(false) }
     var isTurningForward by remember { mutableStateOf(true) }
     var anchorCornerY by remember { mutableFloatStateOf(1f) }
     val curlXAnim = remember { Animatable(1f) }
     val curlYAnim = remember { Animatable(1f) }
+    var curlAnimJob by remember { mutableStateOf<Job?>(null) }
+
+    // Locked bitmaps captured at curl start so bitmaps NEVER swap/flash mid-animation
+    var curlTopBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var curlUnderBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var curlRightBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Zero-blink landing latch: displays the exact landed page seamlessly until parent state catches up
+    var pendingLandingBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingLandingRightBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingOldPageIndex by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(currentPageIndex, currentBitmap) {
+        val oldIdx = pendingOldPageIndex
+        if (oldIdx != null && currentPageIndex != oldIdx) {
+            // New page index & bitmap are live — seamlessly hand back to normal state
+            pendingLandingBitmap = null
+            pendingLandingRightBitmap = null
+            pendingOldPageIndex = null
+        }
+    }
 
     // Butter rubber-band live pinch-in/out animatables (120Hz draw-phase graphicsLayer)
     val rubberScaleAnim = remember { Animatable(1f) }
@@ -89,7 +122,7 @@ fun PhysicalBookCurlView(
 
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
-    var pendingSingleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
 
     val pageColorFilter = remember(colorFilterMode) {
         createReaderColorFilter(colorFilterMode)
@@ -101,11 +134,42 @@ fun PhysicalBookCurlView(
     var bookWidthPx by remember { mutableFloatStateOf(1f) }
     var bookHeightPx by remember { mutableFloatStateOf(1f) }
 
+    fun finishTurnNextSeamless(isFast: Boolean) {
+        val landedBmp = curlUnderBitmap ?: latestNextBitmap
+        pendingLandingBitmap = landedBmp
+        pendingLandingRightBitmap = null
+        pendingOldPageIndex = latestCurrentPageIndex
+        isCurling = false
+        curlTopBitmap = null
+        curlUnderBitmap = null
+        curlRightBitmap = null
+        latestOnTurnNext(isFast)
+    }
+
+    fun finishTurnPrevSeamless(isFast: Boolean) {
+        val landedBmp = curlTopBitmap ?: latestPrevBitmap
+        pendingLandingBitmap = landedBmp
+        pendingLandingRightBitmap = if (latestIsDoubleSpread) curlUnderBitmap else null
+        pendingOldPageIndex = latestCurrentPageIndex
+        isCurling = false
+        curlTopBitmap = null
+        curlUnderBitmap = null
+        curlRightBitmap = null
+        latestOnTurnPrev(isFast)
+    }
+
+    fun cancelCurlCleanly() {
+        isCurling = false
+        curlTopBitmap = null
+        curlUnderBitmap = null
+        curlRightBitmap = null
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("physical_book_curl_canvas")
-            .pointerInput(canTurnNext, canTurnPrev, currentBitmap, isDoublePageSpread) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val bw = bookWidthPx.coerceAtLeast(1f)
@@ -127,6 +191,8 @@ fun PhysicalBookCurlView(
                     var rawPanX = 0f
                     var rawPanY = 0f
                     var forwardDirection = normStartX >= 0.45f
+                    var smoothCurlX = 0.98f
+                    var smoothCurlY = normStartY.coerceIn(0.06f, 0.94f)
 
                     while (true) {
                         val event = awaitPointerEvent()
@@ -141,7 +207,8 @@ fun PhysicalBookCurlView(
                             pinchDetected = true
                             boostRefreshRate()
                             if (isCurling) {
-                                isCurling = false
+                                curlAnimJob?.cancel()
+                                cancelCurlCleanly()
                             }
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
@@ -174,7 +241,7 @@ fun PhysicalBookCurlView(
 
                             if (!handedOffZoom && rawPinchScale > 1.12f) {
                                 handedOffZoom = true
-                                onRequestZoom(rawPinchScale.coerceIn(1.15f, 5.0f), Offset(rawPanX, rawPanY))
+                                latestOnRequestZoom(rawPinchScale.coerceIn(1.15f, 5.0f), Offset(rawPanX, rawPanY))
                             }
                             event.changes.forEach { it.consume() }
                             continue
@@ -189,36 +256,71 @@ fun PhysicalBookCurlView(
                         totalDragDy = dy
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
 
-                        if (!dragStarted && hypot(dx, dy) > 16f) {
-                            forwardDirection = if (abs(dx) > 10f) dx < 0f else normStartX >= 0.5f
-                            if ((forwardDirection && canTurnNext) || (!forwardDirection && canTurnPrev)) {
+                        if (!dragStarted && hypot(dx, dy) > 14f) {
+                            // Ignore starting a brand-new curl if a previous turn animation is still settling
+                            if (curlAnimJob?.isActive == true) {
+                                continue
+                            }
+                            forwardDirection = if (abs(dx) > 8f) dx < 0f else normStartX >= 0.5f
+                            val canProceed = (forwardDirection && latestCanTurnNext) || (!forwardDirection && latestCanTurnPrev)
+                            if (canProceed) {
                                 dragStarted = true
-                                isCurling = true
                                 isTurningForward = forwardDirection
                                 anchorCornerY = if (normStartY > 0.5f) 1f else 0f
+
+                                val curBmp = pendingLandingBitmap ?: latestCurrentBitmap
+                                if (forwardDirection) {
+                                    curlTopBitmap = curBmp
+                                    curlUnderBitmap = latestNextBitmap
+                                    curlRightBitmap = latestRightSpreadBitmap
+                                    val initX = ((change.position.x - bookLeftPx) / bw).coerceIn(0.65f, 0.99f)
+                                    smoothCurlX = initX
+                                } else {
+                                    curlTopBitmap = latestPrevBitmap
+                                    curlUnderBitmap = curBmp
+                                    curlRightBitmap = latestRightSpreadBitmap
+                                    val curNorm = ((change.position.x - bookLeftPx) / bw).coerceIn(0f, 1f)
+                                    val initX = (curNorm * 2f - 1f).coerceIn(-0.98f, -0.55f)
+                                    smoothCurlX = initX
+                                }
+                                smoothCurlY = ((change.position.y - bookTopPx) / bh).coerceIn(0.05f, 0.95f)
+
+                                // Snap BEFORE toggling isCurling = true so zero stale frame ever appears!
+                                val snapInitX = smoothCurlX
+                                val snapInitY = smoothCurlY
+                                scope.launch {
+                                    curlXAnim.snapTo(snapInitX)
+                                    curlYAnim.snapTo(snapInitY)
+                                    isCurling = true
+                                }
                             }
                         }
 
                         if (dragStarted) {
                             change.consume()
                             boostRefreshRate()
-                            val curNormX = ((change.position.x - bookLeftPx) / bw).coerceIn(-0.88f, 0.99f)
+                            val curNormX = ((change.position.x - bookLeftPx) / bw).coerceIn(-0.96f, 0.995f)
                             val curNormY = ((change.position.y - bookTopPx) / bh).coerceIn(0.03f, 0.97f)
+                            val rawTargetX = if (forwardDirection) {
+                                curNormX
+                            } else {
+                                // Smooth full-width pull from left spine (-0.98) to right edge (+0.98)
+                                (curNormX * 1.98f - 0.98f).coerceIn(-0.98f, 0.985f)
+                            }
+                            // Supple low-pass paper inertia smoothing so corner follows finger like real velvety paper
+                            smoothCurlX = smoothCurlX * 0.30f + rawTargetX * 0.70f
+                            smoothCurlY = smoothCurlY * 0.30f + curNormY * 0.70f
+
+                            val targetX = smoothCurlX
+                            val targetY = smoothCurlY
                             scope.launch {
-                                if (forwardDirection) {
-                                    curlXAnim.snapTo(curNormX)
-                                    curlYAnim.snapTo(curNormY)
-                                } else {
-                                    val pullX = (curNormX * 2f - 1f).coerceIn(-0.92f, 0.97f)
-                                    curlXAnim.snapTo(pullX)
-                                    curlYAnim.snapTo(curNormY)
-                                }
+                                curlXAnim.snapTo(targetX)
+                                curlYAnim.snapTo(targetY)
                             }
                         }
                     }
 
                     if (pinchDetected) {
-                        // Silky rubber spring bounce-back when released after pinch-in or subtle pinch-out
                         val bounceSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 360f)
                         scope.launch {
                             launch { rubberScaleAnim.animateTo(1f, bounceSpring) }
@@ -228,13 +330,14 @@ fun PhysicalBookCurlView(
                         return@awaitEachGesture
                     }
 
-                    val velocityX = velocityTracker.calculateVelocity().x
+                    val velocity = velocityTracker.calculateVelocity()
+                    val velocityX = velocity.x
                     val isTap = !dragStarted && hypot(totalDragDx, totalDragDy) < 22f
 
                     if (isTap) {
                         val now = System.currentTimeMillis()
-                        val isDoubleTap = (now - lastTapTimeMs) < 270L &&
-                            hypot(down.position.x - lastTapPos.x, down.position.y - lastTapPos.y) < 90f
+                        val isDoubleTap = (now - lastTapTimeMs) < 265L &&
+                            hypot(down.position.x - lastTapPos.x, down.position.y - lastTapPos.y) < 92f
 
                         if (isDoubleTap) {
                             pendingSingleTapJob?.cancel()
@@ -247,113 +350,149 @@ fun PhysicalBookCurlView(
                                 x = (cx - down.position.x) * (targetZoom - 1f),
                                 y = (cy - down.position.y) * (targetZoom - 1f)
                             )
-                            onRequestZoom(targetZoom, focalPan)
+                            latestOnRequestZoom(targetZoom, focalPan)
                         } else {
                             lastTapTimeMs = now
                             lastTapPos = down.position
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = scope.launch {
-                                delay(230L)
+                                delay(225L)
+                                if (curlAnimJob?.isActive == true) return@launch
                                 when {
-                                    normStartX > 0.80f && canTurnNext -> {
+                                    normStartX > 0.80f && latestCanTurnNext -> {
                                         boostRefreshRate()
                                         isTurningForward = true
                                         anchorCornerY = if (normStartY > 0.5f) 1f else 0f
+                                        curlTopBitmap = pendingLandingBitmap ?: latestCurrentBitmap
+                                        curlUnderBitmap = latestNextBitmap
+                                        curlRightBitmap = latestRightSpreadBitmap
+                                        curlXAnim.snapTo(0.95f)
+                                        curlYAnim.snapTo(if (anchorCornerY > 0.5f) 0.90f else 0.10f)
                                         isCurling = true
-                                        curlXAnim.snapTo(0.92f)
-                                        curlYAnim.snapTo(if (anchorCornerY > 0.5f) 0.88f else 0.12f)
-                                        launch {
-                                            curlYAnim.animateTo(
-                                                targetValue = if (anchorCornerY > 0.5f) 0.62f else 0.38f,
-                                                animationSpec = tween(360, easing = CubicBezierEasing(0.18f, 0.95f, 0.28f, 1f))
+
+                                        val tapSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 150f)
+                                        val tapSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 140f)
+                                        curlAnimJob = launch {
+                                            val jY = launch {
+                                                curlYAnim.animateTo(
+                                                    targetValue = if (anchorCornerY > 0.5f) 0.64f else 0.36f,
+                                                    animationSpec = tapSpringY
+                                                )
+                                            }
+                                            curlXAnim.animateTo(
+                                                targetValue = -1.03f,
+                                                animationSpec = tapSpringX,
+                                                initialVelocity = -1.45f
                                             )
+                                            jY.cancel()
+                                            finishTurnNextSeamless(isFast = false)
                                         }
-                                        curlXAnim.animateTo(
-                                            targetValue = -0.98f,
-                                            animationSpec = tween(360, easing = CubicBezierEasing(0.18f, 0.95f, 0.28f, 1f))
-                                        )
-                                        isCurling = false
-                                        onTurnNext(false)
                                     }
-                                    normStartX < 0.20f && canTurnPrev -> {
+                                    normStartX < 0.20f && latestCanTurnPrev -> {
+                                        boostRefreshRate()
                                         isTurningForward = false
                                         anchorCornerY = if (normStartY > 0.5f) 1f else 0f
+                                        curlTopBitmap = latestPrevBitmap
+                                        curlUnderBitmap = pendingLandingBitmap ?: latestCurrentBitmap
+                                        curlRightBitmap = latestRightSpreadBitmap
+                                        curlXAnim.snapTo(-0.96f)
+                                        curlYAnim.snapTo(if (anchorCornerY > 0.5f) 0.72f else 0.28f)
                                         isCurling = true
-                                        curlXAnim.snapTo(-0.88f)
-                                        curlYAnim.snapTo(if (anchorCornerY > 0.5f) 0.78f else 0.22f)
-                                        launch {
-                                            curlYAnim.animateTo(
-                                                targetValue = anchorCornerY,
-                                                animationSpec = tween(360, easing = CubicBezierEasing(0.18f, 0.95f, 0.28f, 1f))
+
+                                        val tapSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 150f)
+                                        val tapSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 140f)
+                                        curlAnimJob = launch {
+                                            val jY = launch {
+                                                curlYAnim.animateTo(
+                                                    targetValue = anchorCornerY,
+                                                    animationSpec = tapSpringY
+                                                )
+                                            }
+                                            curlXAnim.animateTo(
+                                                targetValue = 1.005f,
+                                                animationSpec = tapSpringX,
+                                                initialVelocity = 1.45f
                                             )
+                                            jY.cancel()
+                                            finishTurnPrevSeamless(isFast = false)
                                         }
-                                        curlXAnim.animateTo(
-                                            targetValue = 0.99f,
-                                            animationSpec = tween(360, easing = CubicBezierEasing(0.18f, 0.95f, 0.28f, 1f))
-                                        )
-                                        isCurling = false
-                                        onTurnPrev(false)
                                     }
-                                    else -> onCenterTap()
+                                    else -> latestOnCenterTap()
                                 }
                             }
                         }
                     } else if (dragStarted) {
-                        val isFast = abs(velocityX) > 1250f
-                        val duration = if (isFast) 195 else 330
-                        val curveEasing = CubicBezierEasing(0.16f, 0.96f, 0.30f, 1f)
+                        val isFast = abs(velocityX) > 1150f
+                        val normVelX = (velocityX / bw).coerceIn(-6.2f, 6.2f)
+                        val paperCompleteSpring = spring<Float>(
+                            dampingRatio = 0.93f,
+                            stiffness = if (isFast) 240f else 155f
+                        )
+                        val paperReturnSpring = spring<Float>(
+                            dampingRatio = 0.86f,
+                            stiffness = 260f
+                        )
+
+                        curlAnimJob?.cancel()
                         if (isTurningForward) {
-                            val shouldComplete = velocityX < -420f || curlXAnim.value < 0.38f
-                            scope.launch {
+                            val shouldComplete = velocityX < -380f || curlXAnim.value < 0.42f
+                            curlAnimJob = scope.launch {
+                                boostRefreshRate()
                                 if (shouldComplete) {
-                                    launch {
+                                    val jY = launch {
                                         curlYAnim.animateTo(
-                                            targetValue = if (anchorCornerY > 0.5f) 0.72f else 0.28f,
-                                            animationSpec = tween(duration, easing = curveEasing)
+                                            targetValue = if (anchorCornerY > 0.5f) 0.68f else 0.32f,
+                                            animationSpec = spring(dampingRatio = 0.92f, stiffness = 140f)
                                         )
                                     }
                                     curlXAnim.animateTo(
-                                        targetValue = -0.98f,
-                                        animationSpec = tween(duration, easing = curveEasing)
+                                        targetValue = -1.03f,
+                                        animationSpec = paperCompleteSpring,
+                                        initialVelocity = normVelX.coerceAtMost(-0.6f)
                                     )
-                                    isCurling = false
-                                    onTurnNext(isFast)
+                                    jY.cancel()
+                                    finishTurnNextSeamless(isFast = isFast)
                                 } else {
-                                    launch {
+                                    val jY = launch {
                                         curlYAnim.animateTo(
                                             targetValue = anchorCornerY,
-                                            animationSpec = tween(260, easing = curveEasing)
+                                            animationSpec = paperReturnSpring
                                         )
                                     }
                                     curlXAnim.animateTo(
-                                        targetValue = 0.995f,
-                                        animationSpec = tween(260, easing = curveEasing)
+                                        targetValue = 1.005f,
+                                        animationSpec = paperReturnSpring,
+                                        initialVelocity = normVelX.coerceAtLeast(0.2f)
                                     )
-                                    isCurling = false
+                                    jY.cancel()
+                                    cancelCurlCleanly()
                                 }
                             }
                         } else {
-                            val shouldComplete = velocityX > 420f || curlXAnim.value > -0.15f
-                            scope.launch {
+                            val shouldComplete = velocityX > 380f || curlXAnim.value > -0.18f
+                            curlAnimJob = scope.launch {
+                                boostRefreshRate()
                                 if (shouldComplete) {
-                                    launch {
+                                    val jY = launch {
                                         curlYAnim.animateTo(
                                             targetValue = anchorCornerY,
-                                            animationSpec = tween(duration, easing = curveEasing)
+                                            animationSpec = spring(dampingRatio = 0.92f, stiffness = 140f)
                                         )
                                     }
                                     curlXAnim.animateTo(
-                                        targetValue = 0.99f,
-                                        animationSpec = tween(duration, easing = curveEasing)
+                                        targetValue = 1.005f,
+                                        animationSpec = paperCompleteSpring,
+                                        initialVelocity = normVelX.coerceAtLeast(0.6f)
                                     )
-                                    isCurling = false
-                                    onTurnPrev(isFast)
+                                    jY.cancel()
+                                    finishTurnPrevSeamless(isFast = isFast)
                                 } else {
                                     curlXAnim.animateTo(
-                                        targetValue = -0.98f,
-                                        animationSpec = tween(260, easing = curveEasing)
+                                        targetValue = -1.03f,
+                                        animationSpec = paperReturnSpring,
+                                        initialVelocity = normVelX.coerceAtMost(-0.2f)
                                     )
-                                    isCurling = false
+                                    cancelCurlCleanly()
                                 }
                             }
                         }
@@ -375,9 +514,13 @@ fun PhysicalBookCurlView(
             val totalW = size.width
             val totalH = size.height
 
+            val restingLeftBmp = pendingLandingBitmap ?: currentBitmap
+            val restingRightBmp = if (pendingLandingBitmap != null) pendingLandingRightBitmap else rightSpreadBitmap
+
             // Preserve exact PDF aspect ratio inside the physical book so text is NEVER distorted or blurred!
-            val pageNaturalW = currentBitmap?.width?.toFloat()?.coerceAtLeast(1f) ?: 595f
-            val pageNaturalH = currentBitmap?.height?.toFloat()?.coerceAtLeast(1f) ?: 842f
+            val refBmp = restingLeftBmp ?: curlTopBitmap ?: curlUnderBitmap
+            val pageNaturalW = refBmp?.width?.toFloat()?.coerceAtLeast(1f) ?: 595f
+            val pageNaturalH = refBmp?.height?.toFloat()?.coerceAtLeast(1f) ?: 842f
             val targetAspect = if (isDoublePageSpread) {
                 (pageNaturalW * 2f) / pageNaturalH
             } else {
@@ -425,8 +568,8 @@ fun PhysicalBookCurlView(
             if (!isCurling) {
                 drawPageContentOrSpread(
                     canvas = canvas,
-                    leftBmp = currentBitmap,
-                    rightBmp = rightSpreadBitmap,
+                    leftBmp = restingLeftBmp,
+                    rightBmp = restingRightBmp,
                     w = bookW,
                     h = bookH,
                     isDoubleSpread = isDoublePageSpread,
@@ -434,14 +577,15 @@ fun PhysicalBookCurlView(
                 )
                 drawSpineAndGutterShadows(canvas, bookW, bookH, isDoublePageSpread)
             } else {
-                val topPageBmp = if (isTurningForward) currentBitmap else prevBitmap
-                val underPageBmp = if (isTurningForward) nextBitmap else currentBitmap
+                val topPageBmp = curlTopBitmap ?: if (isTurningForward) currentBitmap else prevBitmap
+                val underPageBmp = curlUnderBitmap ?: if (isTurningForward) nextBitmap else currentBitmap
+                val spreadRightBmp = curlRightBitmap ?: rightSpreadBitmap
 
                 render3DPageCurlGeometry(
                     canvas = canvas,
                     topBmp = topPageBmp,
                     underBmp = underPageBmp,
-                    rightSpreadBmp = rightSpreadBitmap,
+                    rightSpreadBmp = spreadRightBmp,
                     w = bookW,
                     h = bookH,
                     normCurlX = curlXAnim.value,
@@ -624,14 +768,25 @@ private fun render3DPageCurlGeometry(
     }
     drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
 
+    // Clean full exit when page has curled completely past the left spine (zero pop!)
+    if (normCurlX <= -1.005f) {
+        return
+    }
+    // Clean flat laydown when page has unrolled completely to the right edge (zero pop!)
+    if (normCurlX >= 0.998f) {
+        drawPageContentOrSpread(canvas, topBmp, rightSpreadBmp, w, h, isDoubleSpread, bitmapPaint)
+        drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
+        return
+    }
+
     // 2. Resting corner C = (w, cornerY) and Spine-Constrained Touch Point T
     val cornerY = if (anchorNormY > 0.5f) h else 0f
     val cornerX = w
     val spineX = if (isDoubleSpread) w * 0.5f else 0f
     val pageSpanW = w - spineX
 
-    var tx = (normCurlX * w).coerceIn(spineX - pageSpanW * 0.96f, w * 0.992f)
-    var ty = (normCurlY * h).coerceIn(h * 0.02f, h * 0.98f)
+    var tx = (normCurlX * w).coerceIn(spineX - pageSpanW * 0.995f, w * 0.996f)
+    var ty = (normCurlY * h).coerceIn(h * 0.015f, h * 0.985f)
 
     // Spine binding radius constraint so the page never tears away from the spine
     val distFromSpine = hypot(tx - spineX, ty - cornerY)
@@ -653,8 +808,9 @@ private fun render3DPageCurlGeometry(
     val dx = cornerX - tx
     val dy = cornerY - ty
     val distTC = hypot(dx, dy)
-    if (distTC < 4f) {
+    if (distTC < 3.5f) {
         drawPageContentOrSpread(canvas, topBmp, rightSpreadBmp, w, h, isDoubleSpread, bitmapPaint)
+        drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
         return
     }
 
@@ -663,13 +819,18 @@ private fun render3DPageCurlGeometry(
     val nx = dx / distTC
     val ny = dy / distTC
 
+    // Smooth edge fade-out factor as the curled leaf finishes exiting past the spine or laying flat
+    val exitFade = ((normCurlX + 1.005f) / 0.14f).coerceIn(0f, 1f)
+    val flatFade = ((0.998f - normCurlX) / 0.08f).coerceIn(0f, 1f)
+    val shadowEnvelope = min(exitFade, flatFade)
+
     val flatPath = buildHalfPlanePolygon(w, h, mx, my, nx, ny, keepNegativeSide = true)
     val curledOriginPath = buildHalfPlanePolygon(w, h, mx, my, nx, ny, keepNegativeSide = false)
 
     // 3. Soft Multi-Stop Cast Shadow from the Lifted Leaf onto the Underlying Page
     val liftProgress = (distTC / (w * 1.4f)).coerceIn(0f, 1f)
-    val shadowWidth = (distTC * 0.34f).coerceIn(24f, w * 0.34f)
-    val shadowAlpha = (145 * (0.45f + 0.55f * (1f - liftProgress * 0.35f))).toInt()
+    val shadowWidth = (distTC * 0.34f).coerceIn(20f, w * 0.34f)
+    val shadowAlpha = (145 * (0.45f + 0.55f * (1f - liftProgress * 0.35f)) * shadowEnvelope).toInt().coerceIn(0, 255)
     val castShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
             mx, my,
@@ -695,15 +856,17 @@ private fun render3DPageCurlGeometry(
     drawPageContentOrSpread(canvas, topBmp, rightSpreadBmp, w, h, isDoubleSpread, bitmapPaint)
     drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
 
-    val creaseWidth = (distTC * 0.18f).coerceIn(14f, 74f)
+    val creaseWidth = (distTC * 0.18f).coerceIn(12f, 74f)
+    val creaseAlphaHigh = (62 * shadowEnvelope).toInt().coerceIn(0, 255)
+    val creaseAlphaLow = (22 * shadowEnvelope).toInt().coerceIn(0, 255)
     val innerCreasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
             mx - nx * creaseWidth, my - ny * creaseWidth,
             mx, my,
             intArrayOf(
                 android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.argb(22, 25, 18, 12),
-                android.graphics.Color.argb(62, 20, 14, 10)
+                android.graphics.Color.argb(creaseAlphaLow, 25, 18, 12),
+                android.graphics.Color.argb(creaseAlphaHigh, 20, 14, 10)
             ),
             floatArrayOf(0f, 0.6f, 1f),
             Shader.TileMode.CLAMP
@@ -749,11 +912,11 @@ private fun render3DPageCurlGeometry(
         mx, my,
         tx, ty,
         intArrayOf(
-            android.graphics.Color.argb(82, 32, 24, 16),     // Fold shadow
-            android.graphics.Color.argb(85, 255, 255, 255),  // Specular curved ridge sheen
-            android.graphics.Color.argb(18, 250, 245, 235),  // Soft illuminated belly
-            android.graphics.Color.argb(40, 120, 105, 88),   // Outer curvature shading
-            android.graphics.Color.argb(95, 38, 28, 20)      // Lifted tip shadow
+            android.graphics.Color.argb((84 * shadowEnvelope).toInt(), 32, 24, 16),     // Fold shadow
+            android.graphics.Color.argb((92 * shadowEnvelope).toInt(), 255, 255, 255),  // Specular curved ridge sheen
+            android.graphics.Color.argb((20 * shadowEnvelope).toInt(), 250, 245, 235),  // Soft illuminated belly
+            android.graphics.Color.argb((44 * shadowEnvelope).toInt(), 120, 105, 88),   // Outer curvature shading
+            android.graphics.Color.argb((96 * shadowEnvelope).toInt(), 38, 28, 20)      // Lifted tip shadow
         ),
         floatArrayOf(0f, 0.18f, 0.52f, 0.85f, 1f),
         Shader.TileMode.CLAMP
@@ -762,7 +925,7 @@ private fun render3DPageCurlGeometry(
     canvas.drawRect(-w, -h, w * 2f, h * 2f, cylinderPaint)
 
     val curlEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.argb(95, 130, 118, 104)
+        color = android.graphics.Color.argb((95 * shadowEnvelope).toInt(), 130, 118, 104)
         style = Paint.Style.STROKE
         strokeWidth = 1.6f
     }

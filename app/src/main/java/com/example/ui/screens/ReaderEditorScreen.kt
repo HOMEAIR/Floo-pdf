@@ -502,7 +502,7 @@ fun ReaderEditorScreen(
                 .padding(
                     top = if (showChromeBars && !isLandscape) 60.dp else 0.dp,
                     bottom = if (showChromeBars && !isLandscape) {
-                        if (isEditorDockExpanded) 190.dp else 94.dp
+                        if (isEditorDockExpanded) 158.dp else 58.dp
                     } else 0.dp
                 )
         ) {
@@ -735,15 +735,29 @@ fun ReaderEditorScreen(
                         canTurnPrev = currentPageIndex > 0,
                         colorFilterMode = settings.readerFilterMode,
                         onTurnNext = { isFast ->
+                            val nextIdx = (currentPageIndex + step).coerceAtMost(totalPages - 1)
+                            if (step == 1 && nextBmp != null) {
+                                prevBmp = currentBmp
+                                currentBmp = nextBmp
+                                nextBmp = null
+                                rightSpreadBmp = null
+                            }
                             viewModel.setCurrentPage(
-                                (currentPageIndex + step).coerceAtMost(totalPages - 1),
+                                nextIdx,
                                 playSound = true,
                                 isFastTurn = isFast
                             )
                         },
                         onTurnPrev = { isFast ->
+                            val prevIdx = (currentPageIndex - step).coerceAtLeast(0)
+                            if (step == 1 && prevBmp != null) {
+                                nextBmp = currentBmp
+                                rightSpreadBmp = currentBmp
+                                currentBmp = prevBmp
+                                prevBmp = null
+                            }
                             viewModel.setCurrentPage(
-                                (currentPageIndex - step).coerceAtLeast(0),
+                                prevIdx,
                                 playSound = true,
                                 isFastTurn = isFast
                             )
@@ -996,7 +1010,7 @@ fun ReaderEditorScreen(
                 )
             }
 
-            // Bottom Page Scrubber & Quick Actions Bar
+            // Sleek Single-Row Bottom Reader Utility Bar (No seek slider, Zoom moved cleanly into utility row)
             AnimatedVisibility(
                 visible = showChromeBars,
                 enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { it },
@@ -1007,163 +1021,103 @@ fun ReaderEditorScreen(
                     shadowElevation = 8.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Page Scrubber Row
+                        // Tappable Page Number Pill (opens Go To Page)
+                        Surface(
+                            onClick = { showGoToPageDialog = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.testTag("go_to_page_pill")
+                        ) {
+                            Text(
+                                text = "${currentPageIndex + 1}/$totalPages",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        // Zoom Out / Percentage Reset / Zoom In Controls
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            IconButton(
+                                onClick = {
+                                    val nextZ = (zoomScale - 0.35f).coerceAtLeast(1f)
+                                    zoomScale = nextZ
+                                    if (nextZ <= 1.02f) panOffset = Offset.Zero
+                                },
+                                enabled = zoomScale > 1.02f,
+                                modifier = Modifier.size(34.dp).testTag("zoom_out_button")
+                            ) {
+                                Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out", modifier = Modifier.size(19.dp))
+                            }
+
                             Surface(
-                                onClick = { showGoToPageDialog = true },
+                                onClick = {
+                                    zoomScale = if (zoomScale > 1.15f) 1f else 2.2f
+                                    panOffset = Offset.Zero
+                                },
                                 shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.testTag("go_to_page_pill")
+                                color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.testTag("zoom_reset_pill")
                             ) {
                                 Text(
-                                    text = "${currentPageIndex + 1}/$totalPages",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    text = "${(zoomScale * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
                                 )
                             }
 
-                            if (totalPages > 1) {
-                                Slider(
-                                    value = currentPageIndex.toFloat(),
-                                    onValueChange = { newVal ->
-                                        viewModel.setCurrentPage(newVal.toInt(), playSound = false)
-                                    },
-                                    valueRange = 0f..(totalPages - 1).toFloat(),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-
-                            // Crisp Zoom Control Pill (Tap to reset, +/- buttons nearby)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            IconButton(
+                                onClick = {
+                                    zoomScale = (zoomScale + 0.5f).coerceAtMost(5.0f)
+                                },
+                                modifier = Modifier.size(34.dp).testTag("zoom_in_button")
                             ) {
-                                IconButton(
-                                    onClick = {
-                                        val nextZ = (zoomScale - 0.35f).coerceAtLeast(1f)
-                                        zoomScale = nextZ
-                                        if (nextZ <= 1.02f) panOffset = Offset.Zero
-                                    },
-                                    enabled = zoomScale > 1.02f,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out", modifier = Modifier.size(18.dp))
-                                }
-
-                                Surface(
-                                    onClick = {
-                                        zoomScale = if (zoomScale > 1.15f) 1f else 2.2f
-                                        panOffset = Offset.Zero
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.testTag("zoom_reset_pill")
-                                ) {
-                                    Text(
-                                        text = "${(zoomScale * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (zoomScale > 1.05f) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        zoomScale = (zoomScale + 0.5f).coerceAtMost(5.0f)
-                                    },
-                                    modifier = Modifier.size(32.dp).testTag("zoom_in_button")
-                                ) {
-                                    Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in", modifier = Modifier.size(18.dp))
-                                }
+                                Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in", modifier = Modifier.size(19.dp))
                             }
                         }
 
-                        // Compact Non-Wrapping Quick Utility Row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        // Orientation Lock Cycle (Portrait / Landscape / Auto)
+                        IconButton(
+                            onClick = {
+                                val mode = viewModel.cycleOrientationLock()
+                                val act = context as? Activity
+                                act?.requestedOrientation = when (mode) {
+                                    1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                    2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                }
+                            },
+                            modifier = Modifier.size(36.dp).testTag("orientation_lock_button")
                         ) {
-                            TextButton(
-                                onClick = { showReflowReaderSheet = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.testTag("select_text_button")
-                            ) {
-                                Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Text", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                            }
+                            Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate screen", modifier = Modifier.size(20.dp))
+                        }
 
-                            // Quick Sound On / Off Toggle
-                            IconButton(
-                                onClick = { viewModel.updateMasterSound(!settings.masterSoundEnabled) },
-                                modifier = Modifier.size(38.dp).testTag("reader_sound_toggle_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (settings.masterSoundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.VolumeOff,
-                                    contentDescription = if (settings.masterSoundEnabled) "Mute sounds" else "Unmute sounds",
-                                    tint = if (settings.masterSoundEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            // Read Aloud TTS
-                            IconButton(
-                                onClick = { viewModel.toggleTextToSpeech() },
-                                modifier = Modifier.size(38.dp).testTag("tts_toggle_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isSpeakingTts) Icons.Default.StopCircle else Icons.Default.AutoStories,
-                                    contentDescription = if (isSpeakingTts) "Stop reading aloud" else "Read Aloud",
-                                    tint = if (isSpeakingTts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            // Orientation Lock Cycle (Portrait / Landscape / Auto)
-                            IconButton(
-                                onClick = {
-                                    val mode = viewModel.cycleOrientationLock()
-                                    val act = context as? Activity
-                                    act?.requestedOrientation = when (mode) {
-                                        1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                        2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                                    }
-                                },
-                                modifier = Modifier.size(38.dp).testTag("orientation_lock_button")
-                            ) {
-                                Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate screen", modifier = Modifier.size(20.dp))
-                            }
-
-                            // Save Copy Button (visible & handy anytime!)
-                            TextButton(
-                                onClick = { showFlattenDialog = true },
-                                enabled = annotations.isNotEmpty(),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.testTag("bottom_save_copy_button")
-                            ) {
-                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Save Copy", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                            }
+                        // Save Copy Button (compact & non-wrapping)
+                        TextButton(
+                            onClick = { showFlattenDialog = true },
+                            enabled = annotations.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("bottom_save_copy_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Save", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
