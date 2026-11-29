@@ -1751,23 +1751,28 @@ fun SaveAnnotatedCopyOnExitDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (annotationCount > 0) {
                     OutlinedTextField(
                         value = copyTitle,
                         onValueChange = { copyTitle = it },
                         label = { Text("New PDF Copy Name") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().testTag("exit_copy_title_input")
                     )
                     Button(
                         onClick = { onSaveAsNewCopy(copyTitle) },
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier.fillMaxWidth().testTag("exit_save_new_copy_button")
                     ) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Save as New PDF Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
@@ -1775,7 +1780,7 @@ fun SaveAnnotatedCopyOnExitDialog(
                 OutlinedButton(
                     onClick = onKeepDraftAndExit,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                     modifier = Modifier.fillMaxWidth().testTag("exit_keep_draft_button")
                 ) {
                     Text("Keep Draft & Exit", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
@@ -1784,7 +1789,7 @@ fun SaveAnnotatedCopyOnExitDialog(
                     OutlinedButton(
                         onClick = onOverwriteOriginal,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Overwrite Original PDF", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
@@ -1794,14 +1799,14 @@ fun SaveAnnotatedCopyOnExitDialog(
                     onClick = onDiscardChangesAndExit,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                     modifier = Modifier.fillMaxWidth().testTag("exit_discard_changes_button")
                 ) {
                     Icon(
                         Icons.Default.DeleteOutline,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(

@@ -1129,7 +1129,7 @@ fun ReaderEditorScreen(
                                 rulerAngleDeg = rulerAngleDeg,
                                 laserPointerEnabled = laserPointerEnabled,
                                 onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
-                                isDoublePageSpread = effectiveDoubleSpread && activeTool == AnnotationToolType.NONE,
+                                isDoublePageSpread = effectiveDoubleSpread,
                                 rightPageBitmap = rightSpreadBmp,
                                 rightPageIndex = if (currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1,
                                 rightAnnotations = nextPageAnnotations,

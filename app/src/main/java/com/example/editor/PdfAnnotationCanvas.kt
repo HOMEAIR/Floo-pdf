@@ -435,8 +435,46 @@ fun PdfAnnotationCanvas(
         com.example.core.performance.SilentPerformanceBoosterEngine.enableHardwareLowLatencyDrawing(hostView)
     }
 
+    val activeSpread = isDoublePageSpread && rightPageBitmap != null && !rightPageBitmap.isRecycled && rightPageIndex >= 0
+    val latestActiveSpread by rememberUpdatedState(activeSpread)
+    val latestRightPageIndex by rememberUpdatedState(rightPageIndex)
+
+    fun toSpreadDisplayAnnotation(ann: AnnotationEntity, spreadActive: Boolean, rightIdx: Int): AnnotationEntity {
+        if (!spreadActive) return ann
+        val isRight = rightIdx >= 0 && ann.pageIndex == rightIdx
+        val mappedPts = ann.getPoints().map { pt ->
+            pt.copy(x = if (isRight) 0.5f + pt.x * 0.5f else pt.x * 0.5f)
+        }
+        return ann.copy(pointsEncoded = NormalizedPoint.encodeList(mappedPts))
+    }
+
+    fun fromSpreadToPageAnnotation(ann: AnnotationEntity, spreadActive: Boolean, leftIdx: Int, rightIdx: Int): AnnotationEntity {
+        if (!spreadActive) return ann
+        val pts = ann.getPoints()
+        if (pts.isEmpty()) return ann
+        val avgX = pts.map { it.x }.average().toFloat()
+        val goesToRight = rightIdx >= 0 && avgX >= 0.5f
+        val targetPage = if (goesToRight) rightIdx else leftIdx
+        val localPts = pts.map { pt ->
+            val localX = if (goesToRight) (pt.x - 0.5f) * 2.0f else pt.x * 2.0f
+            pt.copy(x = localX)
+        }
+        return ann.copy(
+            pageIndex = targetPage,
+            pointsEncoded = NormalizedPoint.encodeList(localPts)
+        )
+    }
+
+    val combinedAnnotations = remember(annotations, rightAnnotations, activeSpread, rightPageIndex) {
+        if (activeSpread) {
+            (annotations + rightAnnotations).map { toSpreadDisplayAnnotation(it, true, rightPageIndex) }
+        } else {
+            annotations
+        }
+    }
+
     // Latest callback / state references so pointerInput NEVER restarts mid-pinch!
-    val latestAnnotations by rememberUpdatedState(annotations)
+    val latestAnnotations by rememberUpdatedState(combinedAnnotations)
     val latestPositionedLines by rememberUpdatedState(positionedTextLines)
     val latestSelectedAnnotationId by rememberUpdatedState(selectedAnnotationId)
     val latestOnZoomPanChange by rememberUpdatedState(onZoomPanChange)
@@ -488,9 +526,9 @@ fun PdfAnnotationCanvas(
     }
 
     // When a partial marquee selection splits a stroke into inside + outside fragments, auto-select the newly inserted inside fragment(s)!
-    LaunchedEffect(annotations) {
+    LaunchedEffect(combinedAnnotations) {
         if (pendingSelectLatestNewSplitCount > 0) {
-            val newlyAdded = annotations.filter { it.id > 0L && it.id !in knownIdsBeforeSplit }
+            val newlyAdded = combinedAnnotations.filter { it.id > 0L && it.id !in knownIdsBeforeSplit }
                 .sortedBy { it.id }
             if (newlyAdded.isNotEmpty()) {
                 val targetInside = newlyAdded.take(pendingSelectLatestNewSplitCount)
@@ -1002,7 +1040,7 @@ fun PdfAnnotationCanvas(
 
                 // Direct Drag-to-Move or 8-Handle Resize when an annotation is selected in NONE mode!
                 val currentSelIds = if (multiSelectedIds.isNotEmpty()) multiSelectedIds else setOfNotNull(latestSelectedAnnotationId)
-                if (currentSelIds.isNotEmpty() && !isDoublePageSpread) {
+                if (currentSelIds.isNotEmpty()) {
                     val startNorm = screenToNormalizedPage(startPos)
                     val selectedAnns = latestAnnotations.filter { it.id in currentSelIds }
                     val selBox = computeSelectionBoundsNorm(selectedAnns)
@@ -1049,7 +1087,9 @@ fun PdfAnnotationCanvas(
                             }
                         }
                         if (didDragSelected) {
-                            val committed = currentOverrides.values.toList()
+                            val committed = currentOverrides.values.map {
+                                fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                            }
                             liveTransformOverrides = emptyMap()
                             latestOnUpdateAnnotationsBatch(committed)
                             return@awaitEachGesture
@@ -1227,7 +1267,7 @@ fun PdfAnnotationCanvas(
                             pendingSingleTapJob = scope.launch {
                                 delay(240L)
                                 val norm = screenToNormalizedPage(startPos)
-                                val hit = if (!isDoublePageSpread) findHitAnnotation(norm, 0.038f) else null
+                                val hit = findHitAnnotation(norm, 0.038f)
                                 if (hit != null && hit.toolType in listOf(
                                         AnnotationToolType.STICKY_NOTE.name,
                                         AnnotationToolType.TEXT.name,
@@ -1445,7 +1485,9 @@ fun PdfAnnotationCanvas(
                         }
 
                         if (didResize) {
-                            val updatedList = currentOverrides.values.toList()
+                            val updatedList = currentOverrides.values.map {
+                                fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                            }
                             liveTransformOverrides = emptyMap()
                             latestOnUpdateAnnotationsBatch(updatedList)
                         }
@@ -1492,7 +1534,9 @@ fun PdfAnnotationCanvas(
                                 liveTransformOverrides = currentOverrides
                             }
                         }
-                        val committed = currentOverrides.values.toList()
+                        val committed = currentOverrides.values.map {
+                            fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                        }
                         liveTransformOverrides = emptyMap()
                         if (movedAny) {
                             latestOnUpdateAnnotationsBatch(committed)
@@ -1588,7 +1632,10 @@ fun PdfAnnotationCanvas(
                                 knownIdsBeforeSplit = latestAnnotations.map { it.id }.toSet()
                                 pendingSelectLatestNewSplitCount = insideFrags.size
                                 // Insert insideFrags FIRST so they receive the first N new Room IDs!
-                                latestOnPartialEraseBatch(removedIds, insideFrags + outsideFrags)
+                                val convertedFrags = (insideFrags + outsideFrags).map {
+                                    fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex).copy(id = 0L)
+                                }
+                                latestOnPartialEraseBatch(removedIds, convertedFrags)
                                 soundEngine.triggerHaptic(14L, 80)
                             } else if (fullyInsideIds.isNotEmpty()) {
                                 multiSelectedIds = fullyInsideIds
@@ -1791,7 +1838,9 @@ fun PdfAnnotationCanvas(
                     eraserRubVelocity = 0f
 
                     if (anyModified) {
-                        val newFragments = workingList.filter { it.id < 0L }.map { it.copy(id = 0L) }
+                        val newFragments = workingList.filter { it.id < 0L }.map {
+                            fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex).copy(id = 0L)
+                        }
                         latestOnPartialEraseBatch(removedOriginalIds.toList(), newFragments)
                     }
                     scope.launch {
@@ -2142,7 +2191,7 @@ fun PdfAnnotationCanvas(
                         }
                     }
 
-                    val newAnnotation = AnnotationEntity(
+                    val rawAnnotation = AnnotationEntity(
                         documentId = documentId,
                         pageIndex = pageIndex,
                         toolType = finalTool.name,
@@ -2150,6 +2199,12 @@ fun PdfAnnotationCanvas(
                         strokeWidth = finalStrokeWidth,
                         opacity = activeOpacity.coerceIn(0.01f, 1.0f),
                         pointsEncoded = NormalizedPoint.encodeList(finalPoints)
+                    )
+                    val newAnnotation = fromSpreadToPageAnnotation(
+                        rawAnnotation,
+                        latestActiveSpread,
+                        pageIndex,
+                        latestRightPageIndex
                     )
 
                     // 3. Auto-Clean Bangla+English Handwriting -> Typed Computer Font Pipeline!
@@ -2284,16 +2339,24 @@ fun PdfAnnotationCanvas(
                     }
                     canvas.drawRect(rightLeft - spineHalf, drawTop, rightLeft + spineHalf, drawTop + drawH, spinePaint)
 
-                    if (annotations.isNotEmpty()) {
+                    val baseSpreadAnns = erasingLiveAnnotations ?: combinedAnnotations
+                    val effectiveSpreadAnns = baseSpreadAnns
+                        .filter { it.id != draggingId }
+                        .map { liveTransformOverrides[it.id] ?: it }
+                        .map { fromSpreadToPageAnnotation(it, true, pageIndex, rightPageIndex) }
+                    val leftPageAnns = effectiveSpreadAnns.filter { it.pageIndex == pageIndex }
+                    val rightPageAnns = effectiveSpreadAnns.filter { it.pageIndex == rightPageIndex }
+
+                    if (leftPageAnns.isNotEmpty()) {
                         canvas.save()
                         canvas.translate(drawLeft, drawTop)
-                        pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, annotations)
+                        pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, leftPageAnns)
                         canvas.restore()
                     }
-                    if (rightAnnotations.isNotEmpty()) {
+                    if (rightPageAnns.isNotEmpty()) {
                         canvas.save()
                         canvas.translate(rightLeft, drawTop)
-                        pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, rightAnnotations)
+                        pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, rightPageAnns)
                         canvas.restore()
                     }
                 } else {
@@ -2471,7 +2534,7 @@ fun PdfAnnotationCanvas(
             }
 
             // LAYER 2 (120Hz/240Hz ULTRA-FAST LIVE OVERLAY LAYER): Zero-Alloc Active Stroke, Glass Ball Eraser, Google Keep 8-Handle Selection Box
-            if (!activeSpread) {
+            run {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val canvas = drawContext.canvas.nativeCanvas
                     val currentLiveScale = scaleAnim.value.coerceAtLeast(0.15f)
@@ -2497,13 +2560,18 @@ fun PdfAnnotationCanvas(
                     // 2. Single Live Active Stroke while drawing — ZERO String encoding/decoding, + 1-Frame Hardware Predicted Tip!
                     if (isDrawingLive && livePoints.isNotEmpty()) {
                         val effTool = liveToolOverride ?: activeTool
+                        val spreadStrokeScale = if (activeSpread) {
+                            min(drawW * 0.5f, drawH) / min(drawW, drawH).coerceAtLeast(1f)
+                        } else {
+                            1f
+                        }
                         pdfEngine.drawLiveStrokeDirectOnCanvas(
                             canvas = canvas,
                             width = drawW,
                             height = drawH,
                             tool = effTool,
                             colorArgb = activeColorArgb,
-                            strokeWidth = activeStrokeWidth,
+                            strokeWidth = activeStrokeWidth * spreadStrokeScale,
                             opacity = activeOpacity.coerceIn(0.01f, 1.0f),
                             points = livePoints,
                             predictedTip = predictedLiveTipNorm
@@ -2797,7 +2865,7 @@ fun PdfAnnotationCanvas(
                         setOfNotNull(selectedAnnotationId)
                     }
                     if (activeSelIds.isNotEmpty()) {
-                        val selectedAnns = annotations
+                        val selectedAnns = combinedAnnotations
                             .filter { it.id in activeSelIds }
                             .map { liveTransformOverrides[it.id] ?: (draggingAnnotation?.takeIf { d -> d.id == it.id } ?: it) }
                         val normBox = computeSelectionBoundsNorm(selectedAnns)
