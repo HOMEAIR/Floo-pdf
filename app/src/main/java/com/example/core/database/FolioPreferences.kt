@@ -57,9 +57,9 @@ enum class RefreshRateMode(val displayName: String, val shortLabel: String) {
 }
 
 data class UserSettingsState(
-    val themeMode: FolioThemeMode = FolioThemeMode.PREMIUM_ORANGE_LIGHT,
+    val themeMode: FolioThemeMode = FolioThemeMode.MIDNIGHT_NEON,
     val followSystemDark: Boolean = false,
-    val isGridView: Boolean = true,
+    val isGridView: Boolean = false,
     val documentSortOrder: DocumentSortOrder = DocumentSortOrder.RECENT,
     val defaultReadingLayout: ReadingLayoutMode = ReadingLayoutMode.BOOK_CURL,
     val landscapeTwoPageSpread: Boolean = true,
@@ -108,7 +108,7 @@ class FolioPreferences(private val context: Context) {
     val settingsFlow: Flow<UserSettingsState> = context.dataStore.data.map { prefs ->
         val theme = prefs[Keys.THEME_MODE]?.let {
             runCatching { FolioThemeMode.valueOf(it) }.getOrNull()
-        } ?: FolioThemeMode.PREMIUM_ORANGE_LIGHT
+        } ?: FolioThemeMode.MIDNIGHT_NEON
 
         val layout = prefs[Keys.READING_LAYOUT]?.let {
             runCatching { ReadingLayoutMode.valueOf(it) }.getOrNull()
@@ -137,7 +137,7 @@ class FolioPreferences(private val context: Context) {
         UserSettingsState(
             themeMode = theme,
             followSystemDark = prefs[Keys.FOLLOW_SYSTEM_DARK] ?: false,
-            isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
+            isGridView = prefs[Keys.IS_GRID_VIEW] ?: false,
             documentSortOrder = sort,
             defaultReadingLayout = layout,
             landscapeTwoPageSpread = prefs[Keys.LANDSCAPE_TWO_PAGE] ?: true,

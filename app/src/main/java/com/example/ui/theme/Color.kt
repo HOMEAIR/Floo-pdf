@@ -10,6 +10,26 @@ val FolioEmberOrange = Color(0xFFF97316)
 val FolioAmberOrange = Color(0xFFFB923C)
 val FolioTerracotta = Color(0xFFD95D1E)
 
+// 0. Midnight Neon Cosmic (Signature Default Theme)
+val MidnightNeonBackground = Color(0xFF050A1B)
+val MidnightNeonSurface = Color(0xFF0E1B3D)
+val MidnightNeonSurfaceVariant = Color(0xFF162856)
+val MidnightNeonPrimary = Color(0xFF22E3D0)
+val MidnightNeonPrimaryContainer = Color(0xFF0B3B4E)
+val MidnightNeonSecondary = Color(0xFFA855F7)
+val MidnightNeonOnBackground = Color(0xFFF1F6FF)
+val MidnightNeonOnSurfaceVariant = Color(0xFF9CB4DC)
+val MidnightNeonOutline = Color(0xFF284682)
+
+// Vibrant Neon Ribbon Accents
+val NeonElectricCyan = Color(0xFF00F0FF)
+val NeonAquaMint = Color(0xFF22E3D0)
+val NeonRoyalBlue = Color(0xFF2563EB)
+val NeonElectricViolet = Color(0xFFA855F7)
+val NeonHotMagenta = Color(0xFFEC4899)
+val NeonCoralOrange = Color(0xFFFF6B2C)
+val NeonEmerald = Color(0xFF10B981)
+
 // 1. Premium Orange Light
 val OrangeLightBackground = Color(0xFFFAF8F5)
 val OrangeLightSurface = Color(0xFFFFFFFF)

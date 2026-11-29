@@ -107,6 +107,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import com.example.R
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
@@ -117,10 +129,14 @@ import com.example.core.database.TextEditAlignment
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
+import com.example.editor.AssetKind
+import com.example.editor.TransparentAssetProcessor
 import com.example.pdf.engine.PositionedTextLine
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.min
 
 data class PendingTextLineEdit(
     val existingAnnotationId: Long? = null,
@@ -811,36 +827,202 @@ fun PageTextLinesPickerSheet(
     }
 }
 
+@Composable
+private fun MiniCheckerboardBackground(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val cell = 7.dp.toPx()
+        val light = Color(0xFFF3F4F6)
+        val dark = Color(0xFFDCE0E6)
+        drawRect(light)
+        var row = 0
+        var y = 0f
+        while (y < size.height) {
+            var x = (row % 2) * cell
+            while (x < size.width) {
+                drawRect(
+                    color = dark,
+                    topLeft = Offset(x, y),
+                    size = Size(min(cell, size.width - x), min(cell, size.height - y))
+                )
+                x += cell * 2f
+            }
+            y += cell
+            row++
+        }
+    }
+}
+
 /**
- * WPS Office-style Rubber Stamp Configurator Dialog.
+ * WPS Office-style Rubber Stamp Configurator + Custom Uploaded Transparent PNG Stamp Studio.
  */
 @Composable
 fun StampPickerDialog(
     initialStyle: StampStyle,
     initialLabel: String,
     initialIncludeDate: Boolean,
+    customStampFiles: List<File> = emptyList(),
+    activeCustomStampPath: String? = null,
     onApplyStampConfig: (StampStyle, String, Boolean) -> Unit,
+    onSelectCustomStamp: (String) -> Unit = {},
+    onSaveCustomStamp: (File, String) -> Unit = { _, _ -> },
+    onDeleteCustomStamp: (File) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var selectedStyle by remember { mutableStateOf(initialStyle) }
     var customLabel by remember { mutableStateOf(initialLabel) }
     var includeDate by remember { mutableStateOf(initialIncludeDate) }
+    var pendingUploadUri by remember { mutableStateOf<Uri?>(null) }
+
+    val pickStampImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingUploadUri = uri
+        }
+    }
 
     val dateStr = remember { SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("WPS Rubber Stamp", maxLines = 1, softWrap = false) },
+        title = { Text("Stamp & Seal Studio", maxLines = 1, softWrap = false) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Live Stamp Preview Box
+                // Prominent Manual Stamp Image Upload + Auto Transparent BG Remover Studio
+                Surface(
+                    onClick = {
+                        pickStampImageLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .testTag("upload_custom_stamp_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Upload stamp image",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Upload Custom Stamp",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "Auto transparent BG remover & brush refine",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.AutoFixHigh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Saved Uploaded Transparent Stamps Strip
+                if (customStampFiles.isNotEmpty()) {
+                    Text(
+                        text = "Uploaded Stamps (Tap to Place)",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(customStampFiles, key = { it.absolutePath }) { stampFile ->
+                            val isSelected = activeCustomStampPath == stampFile.absolutePath
+                            val thumbBmp = remember(stampFile.absolutePath, stampFile.lastModified()) {
+                                runCatching {
+                                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                    BitmapFactory.decodeFile(stampFile.absolutePath, opts)
+                                }.getOrNull()
+                            }
+                            Surface(
+                                onClick = {
+                                    onSelectCustomStamp(stampFile.absolutePath)
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .size(86.dp, 72.dp)
+                                    .border(
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    MiniCheckerboardBackground(modifier = Modifier.fillMaxSize())
+                                    if (thumbBmp != null && !thumbBmp.isRecycled) {
+                                        Image(
+                                            bitmap = thumbBmp.asImageBitmap(),
+                                            contentDescription = "Uploaded stamp",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(6.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteCustomStamp(stampFile) },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(24.dp)
+                                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete stamp",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+
+                // Live Built-In Rubber Stamp Preview Box
+                Text("Built-In Rubber Stamp", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(84.dp)
+                        .height(78.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
                     contentAlignment = Alignment.Center
@@ -940,10 +1122,24 @@ fun StampPickerDialog(
             }
         }
     )
+
+    // Full-Screen Transparent Background Remover & Refine Studio for Uploaded Stamp
+    pendingUploadUri?.let { uri ->
+        TransparentAssetEditorDialog(
+            imageUri = uri,
+            kind = AssetKind.STAMP,
+            onSavedTransparentPng = { file, label ->
+                pendingUploadUri = null
+                onSaveCustomStamp(file, label)
+                onDismiss()
+            },
+            onDismiss = { pendingUploadUri = null }
+        )
+    }
 }
 
 /**
- * Handwritten Signature Pad & Reusable Signature Library Dialog.
+ * Handwritten Signature Pad, Reusable Signature Library & Uploaded Transparent Signature Studio.
  */
 @Composable
 fun SignaturePadAndLibraryDialog(
@@ -951,6 +1147,7 @@ fun SignaturePadAndLibraryDialog(
     activeSignatureId: Long?,
     onSelectSignature: (Long) -> Unit,
     onSaveNewSignature: (label: String, strokes: List<List<NormalizedPoint>>, colorArgb: Int) -> Unit,
+    onSaveUploadedImageSignature: (label: String, file: File) -> Unit = { _, _ -> },
     onDeleteSignature: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -958,6 +1155,15 @@ fun SignaturePadAndLibraryDialog(
     var inkColorArgb by remember { mutableIntStateOf(0xFF111827.toInt()) }
     val strokes = remember { mutableStateListOf<List<NormalizedPoint>>() }
     val liveStroke = remember { mutableStateListOf<NormalizedPoint>() }
+    var pendingUploadUri by remember { mutableStateOf<Uri?>(null) }
+
+    val pickSignatureImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingUploadUri = uri
+        }
+    }
 
     val sigColors = listOf(
         0xFF111827.toInt(),
@@ -968,30 +1174,89 @@ fun SignaturePadAndLibraryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Handwritten Signature", maxLines = 1, softWrap = false) },
+        title = { Text("Signature Studio", maxLines = 1, softWrap = false) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Saved Reusable Signatures Strip
+                // Prominent Manual Signature Image Upload + Auto Transparent BG Remover Studio
+                Surface(
+                    onClick = {
+                        pickSignatureImageLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .testTag("upload_custom_signature_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Upload signature image",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Upload Signature Photo",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "Auto paper BG removal, ink color & brush refine",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.AutoFixHigh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Saved Reusable Signatures Strip (Supports BOTH Drawn Vectors AND Uploaded Transparent PNGs!)
                 if (savedSignatures.isNotEmpty()) {
                     Text("Saved Signatures (Tap to Use)", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(savedSignatures, key = { it.id }) { sig ->
                             val isSelected = activeSignatureId == sig.id
-                            val parsed = remember(sig.strokesEncoded) {
-                                NormalizedPoint.decodeMultiStrokes(sig.strokesEncoded)
-                            }
+                            val isImageSig = TransparentAssetProcessor.isImageEncoded(sig.strokesEncoded)
                             Surface(
                                 onClick = {
                                     onSelectSignature(sig.id)
                                     onDismiss()
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color.White,
+                                color = if (isImageSig) Color.Transparent else Color.White,
                                 modifier = Modifier
-                                    .size(116.dp, 64.dp)
+                                    .size(118.dp, 66.dp)
                                     .border(
                                         width = if (isSelected) 2.5.dp else 1.dp,
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
@@ -999,33 +1264,60 @@ fun SignaturePadAndLibraryDialog(
                                     )
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
-                                    Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-                                        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                            color = sig.colorArgb
-                                            style = Paint.Style.STROKE
-                                            strokeWidth = 3.2f
-                                            strokeCap = Paint.Cap.ROUND
-                                            strokeJoin = Paint.Join.ROUND
+                                    if (isImageSig) {
+                                        val imgPath = TransparentAssetProcessor.extractImagePath(sig.strokesEncoded)
+                                        val thumbBmp = remember(imgPath) {
+                                            runCatching {
+                                                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                                BitmapFactory.decodeFile(imgPath, opts)
+                                            }.getOrNull()
                                         }
-                                        for (st in parsed) {
-                                            if (st.size < 2) continue
-                                            val p = Path()
-                                            p.moveTo(st.first().x * size.width, st.first().y * size.height)
-                                            for (i in 1 until st.size) {
-                                                p.lineTo(st[i].x * size.width, st[i].y * size.height)
+                                        MiniCheckerboardBackground(modifier = Modifier.fillMaxSize())
+                                        if (thumbBmp != null && !thumbBmp.isRecycled) {
+                                            Image(
+                                                bitmap = thumbBmp.asImageBitmap(),
+                                                contentDescription = sig.label,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(6.dp)
+                                            )
+                                        }
+                                    } else {
+                                        val parsed = remember(sig.strokesEncoded) {
+                                            NormalizedPoint.decodeMultiStrokes(sig.strokesEncoded)
+                                        }
+                                        Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                                            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                                color = sig.colorArgb
+                                                style = Paint.Style.STROKE
+                                                strokeWidth = 3.2f
+                                                strokeCap = Paint.Cap.ROUND
+                                                strokeJoin = Paint.Join.ROUND
                                             }
-                                            drawContext.canvas.nativeCanvas.drawPath(p, paint)
+                                            for (st in parsed) {
+                                                if (st.size < 2) continue
+                                                val p = Path()
+                                                p.moveTo(st.first().x * size.width, st.first().y * size.height)
+                                                for (i in 1 until st.size) {
+                                                    p.lineTo(st[i].x * size.width, st[i].y * size.height)
+                                                }
+                                                drawContext.canvas.nativeCanvas.drawPath(p, paint)
+                                            }
                                         }
                                     }
                                     IconButton(
                                         onClick = { onDeleteSignature(sig.id) },
-                                        modifier = Modifier.align(Alignment.TopEnd).size(24.dp)
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(24.dp)
+                                            .background(Color.Black.copy(alpha = 0.42f), CircleShape)
                                     ) {
                                         Icon(
                                             Icons.Default.DeleteOutline,
                                             contentDescription = "Delete signature",
-                                            tint = Color.Gray,
-                                            modifier = Modifier.size(14.dp)
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
                                 }
@@ -1041,7 +1333,7 @@ fun SignaturePadAndLibraryDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Sign Below", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    Text("Or Sign Below", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         sigColors.forEach { col ->
                             Box(
@@ -1072,7 +1364,7 @@ fun SignaturePadAndLibraryDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(155.dp)
+                        .height(148.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFFFFDF9))
                         .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
@@ -1102,12 +1394,11 @@ fun SignaturePadAndLibraryDialog(
                         .testTag("signature_draw_pad")
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        // Subtle signature baseline
                         val baseY = size.height * 0.78f
                         drawLine(
                             color = Color.LightGray,
-                            start = androidx.compose.ui.geometry.Offset(24f, baseY),
-                            end = androidx.compose.ui.geometry.Offset(size.width - 24f, baseY),
+                            start = Offset(24f, baseY),
+                            end = Offset(size.width - 24f, baseY),
                             strokeWidth = 1.5f
                         )
 
@@ -1168,6 +1459,20 @@ fun SignaturePadAndLibraryDialog(
             }
         }
     )
+
+    // Full-Screen Transparent Background Remover & Refine Studio for Uploaded Signature
+    pendingUploadUri?.let { uri ->
+        TransparentAssetEditorDialog(
+            imageUri = uri,
+            kind = AssetKind.SIGNATURE,
+            onSavedTransparentPng = { file, label ->
+                pendingUploadUri = null
+                onSaveUploadedImageSignature(label, file)
+                onDismiss()
+            },
+            onDismiss = { pendingUploadUri = null }
+        )
+    }
 }
 
 /**

@@ -3,6 +3,7 @@ package com.example.pdf.engine
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -14,6 +15,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -38,6 +40,7 @@ import com.example.core.database.StampPayload
 import com.example.core.database.TextEditAlignment
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
+import com.example.editor.TransparentAssetProcessor
 import java.text.Normalizer
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
@@ -61,6 +64,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -113,13 +117,47 @@ enum class PdfReorgColorMode(val displayName: String) {
 class PdfEngine(private val context: Context) {
     private val renderMutex = Mutex()
 
-    // Generous memory-aware Bitmap LRU cache for crisp HD/4K page caching
+    // Expanded L1 RAM Bitmap LRU cache (up to 160 MB with largeHeap) for instant zero-reload page display
     private val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
-    private val cacheSizeKb = (maxMemoryKb / 4).coerceIn(24 * 1024, 96 * 1024)
+    private val cacheSizeKb = (maxMemoryKb / 3).coerceIn(48 * 1024, 160 * 1024)
     private val bitmapCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return value.byteCount / 1024
         }
+    }
+
+    // L2 Persistent Disk Page Cache inside filesDir (up to 250 MB LRU — survives OS background sweeps & process death!)
+    private val diskCacheDir: File by lazy {
+        File(context.applicationContext.filesDir, "persistent_page_cache").apply { mkdirs() }
+    }
+    private val maxDiskCacheBytes = 250L * 1024L * 1024L
+
+    // Fast in-memory LRU cache for uploaded transparent Stamp & Signature PNG bitmaps
+    private val overlayAssetCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    }
+
+    fun loadOverlayBitmap(filePath: String): Bitmap? {
+        if (filePath.isBlank()) return null
+        overlayAssetCache.get(filePath)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
+        val file = File(filePath)
+        if (!file.exists()) return null
+        val decoded = runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }.getOrNull()
+        if (decoded != null && !decoded.isRecycled) {
+            overlayAssetCache.put(filePath, decoded)
+        }
+        return decoded
+    }
+
+    fun evictOverlayBitmap(filePath: String) {
+        overlayAssetCache.remove(filePath)
     }
 
     // Lazily cached Typefaces (including Unicode Bengali HarfBuzz fonts)
@@ -148,11 +186,56 @@ class PdfEngine(private val context: Context) {
         PDFBoxResourceLoader.init(context.applicationContext)
     }
 
+    private fun shortHash(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(10).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun diskCacheFileFor(filePath: String, fileLastMod: Long, pageIndex: Int, widthPx: Int, annHash: Int): File {
+        val fileTag = shortHash(filePath)
+        val entryTag = shortHash("$fileLastMod#$pageIndex#$widthPx#$annHash")
+        return File(diskCacheDir, "${fileTag}_${entryTag}.webp")
+    }
+
+    /**
+     * Instant synchronous L1 RAM cache lookup so Compose displays cached pages on Frame 0 with zero flicker.
+     */
+    fun getCachedPageSync(
+        filePath: String,
+        pageIndex: Int,
+        targetWidthPx: Int = 2160,
+        annotations: List<AnnotationEntity> = emptyList()
+    ): Bitmap? {
+        val clampedWidth = targetWidthPx.coerceIn(220, 3400)
+        val cacheKey = "$filePath#p$pageIndex#w$clampedWidth#a${annotations.hashCode()}"
+        return bitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+    }
+
+    private fun trimDiskCacheIfNeeded() {
+        runCatching {
+            val files = diskCacheDir.listFiles() ?: return
+            var totalBytes = files.sumOf { it.length() }
+            if (totalBytes <= maxDiskCacheBytes) return
+            val targetBytes = (maxDiskCacheBytes * 0.80).toLong()
+            files.sortedBy { it.lastModified() }.forEach { f ->
+                if (totalBytes <= targetBytes) return
+                val len = f.length()
+                if (f.delete()) totalBytes -= len
+            }
+        }
+    }
+
     fun clearCacheForFile(filePath: String) {
         val snapshot = bitmapCache.snapshot()
         for (key in snapshot.keys) {
             if (key.startsWith(filePath)) {
                 bitmapCache.remove(key)
+            }
+        }
+        val fileTag = "${shortHash(filePath)}_"
+        runCatching {
+            diskCacheDir.listFiles()?.forEach { f ->
+                if (f.name.startsWith(fileTag)) f.delete()
             }
         }
     }
@@ -262,10 +345,33 @@ class PdfEngine(private val context: Context) {
         useCache: Boolean = true
     ): Bitmap = withContext(Dispatchers.IO) {
         val clampedWidth = targetWidthPx.coerceIn(220, 3400)
-        val cacheKey = "$filePath#p$pageIndex#w$clampedWidth#a${annotations.hashCode()}"
+        val annHash = annotations.hashCode()
+        val cacheKey = "$filePath#p$pageIndex#w$clampedWidth#a$annHash"
         if (useCache) {
             bitmapCache.get(cacheKey)?.let { cached ->
                 if (!cached.isRecycled) return@withContext cached
+            }
+        }
+
+        val file = File(filePath)
+        val fileLastMod = if (file.exists()) file.lastModified() else 0L
+        val diskFile = if (useCache && file.exists()) {
+            diskCacheFileFor(filePath, fileLastMod, pageIndex, clampedWidth, annHash)
+        } else null
+
+        // L2 Persistent Disk Cache lookup (survives OS process kills & multi-app switching!)
+        if (diskFile != null && diskFile.exists() && diskFile.length() > 128L) {
+            val decoded = runCatching {
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inMutable = true
+                }
+                BitmapFactory.decodeFile(diskFile.absolutePath, opts)
+            }.getOrNull()
+            if (decoded != null && !decoded.isRecycled) {
+                runCatching { diskFile.setLastModified(System.currentTimeMillis()) }
+                bitmapCache.put(cacheKey, decoded)
+                return@withContext decoded
             }
         }
 
@@ -276,7 +382,6 @@ class PdfEngine(private val context: Context) {
                 }
             }
 
-            val file = File(filePath)
             val bitmap = if (file.exists()) {
                 try {
                     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
@@ -321,6 +426,20 @@ class PdfEngine(private val context: Context) {
 
             if (useCache) {
                 bitmapCache.put(cacheKey, bitmap)
+                if (diskFile != null) {
+                    runCatching {
+                        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            Bitmap.CompressFormat.WEBP_LOSSY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            Bitmap.CompressFormat.WEBP
+                        }
+                        FileOutputStream(diskFile).use { fos ->
+                            bitmap.compress(format, 92, fos)
+                        }
+                        trimDiskCacheIfNeeded()
+                    }
+                }
             }
             bitmap
         }
@@ -854,11 +973,42 @@ class PdfEngine(private val context: Context) {
                     canvas.restore()
                 }
                 AnnotationToolType.STAMP -> {
-                    // WPS Office-style crisp double-bordered vector rubber stamp
-                    val payload = StampPayload.decode(ann.textContent)
                     val anchor = points.first()
                     val cx = anchor.x * width
                     val cy = anchor.y * height
+
+                    // Uploaded Transparent PNG Custom Stamp / Official Seal
+                    if (TransparentAssetProcessor.isImageEncoded(ann.textContent)) {
+                        val imgPath = TransparentAssetProcessor.extractImagePath(ann.textContent)
+                        val stampBmp = loadOverlayBitmap(imgPath)
+                        if (stampBmp != null && !stampBmp.isRecycled) {
+                            val bmpAspect = stampBmp.width.toFloat() / stampBmp.height.toFloat().coerceAtLeast(1f)
+                            val maxDim = width * 0.30f * ann.scaleFactor
+                            val drawW: Float
+                            val drawH: Float
+                            if (bmpAspect >= 1f) {
+                                drawW = maxDim
+                                drawH = maxDim / bmpAspect
+                            } else {
+                                drawH = maxDim
+                                drawW = maxDim * bmpAspect
+                            }
+                            val dstRect = RectF(
+                                cx - drawW * 0.5f,
+                                cy - drawH * 0.5f,
+                                cx + drawW * 0.5f,
+                                cy + drawH * 0.5f
+                            )
+                            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                                alpha = (ann.opacity * 255).toInt().coerceIn(40, 255)
+                            }
+                            canvas.drawBitmap(stampBmp, null, dstRect, bmpPaint)
+                        }
+                        continue
+                    }
+
+                    // WPS Office-style crisp double-bordered vector rubber stamp
+                    val payload = StampPayload.decode(ann.textContent)
                     val stampW = width * 0.30f * ann.scaleFactor
                     val stampH = stampW * (if (payload.subLabel.isNotBlank()) 0.38f else 0.30f)
 
@@ -965,8 +1115,38 @@ class PdfEngine(private val context: Context) {
         height: Float,
         ann: AnnotationEntity
     ) {
-        // pointsEncoded stores anchor center (first point); textContent stores normalized multi-strokes in [0..1] signature pad space
+        // pointsEncoded stores anchor center (first point); textContent stores either IMG:<pngPath> or normalized vector multi-strokes
         val anchor = ann.getPoints().firstOrNull() ?: NormalizedPoint(0.5f, 0.75f, 1f)
+
+        // Uploaded Transparent PNG Custom Signature
+        if (TransparentAssetProcessor.isImageEncoded(ann.textContent)) {
+            val imgPath = TransparentAssetProcessor.extractImagePath(ann.textContent)
+            val sigBmp = loadOverlayBitmap(imgPath) ?: return
+            if (sigBmp.isRecycled) return
+            val bmpAspect = sigBmp.width.toFloat() / sigBmp.height.toFloat().coerceAtLeast(1f)
+            val maxW = width * 0.36f * ann.scaleFactor
+            val maxH = width * 0.22f * ann.scaleFactor
+            var drawW = maxW
+            var drawH = drawW / bmpAspect
+            if (drawH > maxH) {
+                drawH = maxH
+                drawW = drawH * bmpAspect
+            }
+            val cx = anchor.x * width
+            val cy = anchor.y * height
+            val dstRect = RectF(
+                cx - drawW * 0.5f,
+                cy - drawH * 0.5f,
+                cx + drawW * 0.5f,
+                cy + drawH * 0.5f
+            )
+            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (ann.opacity * 255).toInt().coerceIn(50, 255)
+            }
+            canvas.drawBitmap(sigBmp, null, dstRect, bmpPaint)
+            return
+        }
+
         val strokes = NormalizedPoint.decodeMultiStrokes(ann.textContent)
         if (strokes.isEmpty()) return
 

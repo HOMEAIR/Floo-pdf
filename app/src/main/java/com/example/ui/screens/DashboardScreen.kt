@@ -195,7 +195,7 @@ fun DashboardScreen(
 
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = Color.Transparent,
             bottomBar = {
                 if (!isExpandedScreen) {
                     DashboardBottomBar(
@@ -244,67 +244,61 @@ fun DashboardScreen(
                         onOpenThemeSheet = { showThemeSettingsSheet = true }
                     )
 
-                    // Colorful Classic Studio Action Strip
-                    StudioQuickActionsRow(
-                        onOpenPdf = onRequestOpenPdfPicker,
-                        onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
-                        onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
-                        onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
-                        onDocToPdf = { viewModel.navigateToScreen(AppScreen.DOC_TO_PDF) },
-                        onPdfTools = {
-                            documents.firstOrNull()?.let { firstDoc ->
-                                viewModel.openDocument(firstDoc.id, openInManagementStudio = true)
-                            } ?: onRequestOpenPdfPicker()
-                        }
-                    )
-
-                    // Continue Reading Spotlight Card (clean, classic focal hero on Recent/All when not searching)
+                    // Everything below the slim top Header scrolls smoothly upward with the library!
                     val latestDoc = documents.firstOrNull()
-                    if (latestDoc != null &&
-                        searchQuery.isBlank() &&
-                        (currentSection == DashboardSection.RECENT || currentSection == DashboardSection.ALL_PDFS)
-                    ) {
-                        ContinueReadingSpotlightCard(
-                            doc = latestDoc,
-                            pdfEngine = viewModel.pdfEngine,
-                            onResume = { viewModel.openDocument(latestDoc.id) }
-                        )
-                    }
-
-                    // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
-                    if (currentSection != DashboardSection.HISTORY) {
-                        DocumentSortBar(
-                            currentSort = settings.documentSortOrder,
-                            onSelectSort = { viewModel.updateDocumentSortOrder(it) }
-                        )
-                    }
-
-                    // Section Content
-                    when (currentSection) {
-                        DashboardSection.FOLDERS -> {
-                            FoldersSectionBar(
-                                folders = allFolders,
-                                selectedFolder = selectedFolder,
-                                onSelectFolder = { viewModel.selectFolderFilter(it) }
+                    val scrollableSubHeader: @Composable () -> Unit = {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Colorful Classic Studio Action Strip
+                            StudioQuickActionsRow(
+                                onOpenPdf = onRequestOpenPdfPicker,
+                                onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
+                                onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
+                                onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
+                                onDocToPdf = { viewModel.navigateToScreen(AppScreen.DOC_TO_PDF) },
+                                onPdfTools = {
+                                    documents.firstOrNull()?.let { firstDoc ->
+                                        viewModel.openDocument(firstDoc.id, openInManagementStudio = true)
+                                    } ?: onRequestOpenPdfPicker()
+                                }
                             )
-                            DocumentCollectionView(
-                                documents = filteredDocuments,
-                                isGridView = settings.isGridView,
-                                isExpandedScreen = isExpandedScreen,
-                                pdfEngine = viewModel.pdfEngine,
-                                onOpenDoc = { viewModel.openDocument(it.id) },
-                                onOpenStudioTools = { viewModel.openDocument(it.id, openInManagementStudio = true) },
-                                onToggleStar = { viewModel.toggleStarDocument(it) },
-                                onRename = { documentToRename = it },
-                                onShare = { viewModel.shareDocument(it) },
-                                onPrint = { viewModel.printDocument(context, it) },
-                                onDelete = { viewModel.deleteDocument(it) },
-                                onOpenPdfPicker = onRequestOpenPdfPicker
-                            )
+
+                            // Continue Reading Spotlight Card (clean, classic focal hero on Recent/All when not searching)
+                            if (latestDoc != null &&
+                                searchQuery.isBlank() &&
+                                (currentSection == DashboardSection.RECENT || currentSection == DashboardSection.ALL_PDFS)
+                            ) {
+                                ContinueReadingSpotlightCard(
+                                    doc = latestDoc,
+                                    pdfEngine = viewModel.pdfEngine,
+                                    onResume = { viewModel.openDocument(latestDoc.id) }
+                                )
+                            }
+
+                            // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
+                            if (currentSection != DashboardSection.HISTORY) {
+                                DocumentSortBar(
+                                    currentSort = settings.documentSortOrder,
+                                    onSelectSort = { viewModel.updateDocumentSortOrder(it) }
+                                )
+                            }
+
+                            // Folders filter bar when inside Folders tab
+                            if (currentSection == DashboardSection.FOLDERS) {
+                                FoldersSectionBar(
+                                    folders = allFolders,
+                                    selectedFolder = selectedFolder,
+                                    onSelectFolder = { viewModel.selectFolderFilter(it) }
+                                )
+                            }
                         }
+                    }
+
+                    // Section Content (Header sub-sections scroll seamlessly with items!)
+                    when (currentSection) {
                         DashboardSection.HISTORY -> {
                             HistorySectionView(
                                 historyEntries = historyEntries,
+                                headerContent = scrollableSubHeader,
                                 onOpenDocId = { docId -> viewModel.openDocument(docId) },
                                 onClearHistory = { viewModel.clearReadingHistory() }
                             )
@@ -315,6 +309,7 @@ fun DashboardScreen(
                                 isGridView = settings.isGridView,
                                 isExpandedScreen = isExpandedScreen,
                                 pdfEngine = viewModel.pdfEngine,
+                                headerContent = scrollableSubHeader,
                                 onOpenDoc = { viewModel.openDocument(it.id) },
                                 onOpenStudioTools = { viewModel.openDocument(it.id, openInManagementStudio = true) },
                                 onToggleStar = { viewModel.toggleStarDocument(it) },
@@ -413,7 +408,7 @@ private fun DashboardTopBar(
     onOpenThemeSheet: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.background,
+        color = Color.Transparent,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -432,23 +427,34 @@ private fun DashboardTopBar(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    // Classic Warm Editorial Book Emblem
+                    // Official 1:1 Folio PDF App Logo Emblem
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFFEA580C), Color(0xFFF59E0B))
-                                )
+                            .size(42.dp)
+                            .shadow(
+                                elevation = 8.dp,
+                                shape = RoundedCornerShape(12.dp),
+                                ambientColor = Color(0xFF00F0FF),
+                                spotColor = Color(0xFF2563EB)
+                            )
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(
+                                width = 1.2.dp,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF00F0FF).copy(alpha = 0.85f),
+                                        Color(0xFFA855F7).copy(alpha = 0.65f)
+                                    )
+                                ),
+                                shape = RoundedCornerShape(12.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoStories,
-                            contentDescription = "Folio emblem",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_folio_logo_main),
+                            contentDescription = "Folio PDF logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -462,7 +468,7 @@ private fun DashboardTopBar(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (documentCount == 1) "1 Document in Library" else "$documentCount Documents in Library",
+                            text = if (documentCount == 1) "1 PDF in Library" else "$documentCount PDFs",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -552,14 +558,19 @@ private fun ContinueReadingSpotlightCard(
     pdfEngine: PdfEngine,
     onResume: () -> Unit
 ) {
-    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) { mutableStateOf<Bitmap?>(null) }
+    val targetPage = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
+    var coverBitmap by remember(doc.filePath, targetPage, doc.lastOpenedAt) {
+        mutableStateOf(
+            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, targetPage, 220) else null
+        )
+    }
     val interactionSource = remember { MutableInteractionSource() }
 
-    LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected) {
-        if (!doc.isPasswordProtected) {
+    LaunchedEffect(doc.filePath, targetPage, doc.lastOpenedAt, doc.isPasswordProtected) {
+        if (!doc.isPasswordProtected && coverBitmap == null) {
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
-                pageIndex = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0)),
+                pageIndex = targetPage,
                 targetWidthPx = 220
             )
         }
@@ -568,23 +579,23 @@ private fun ContinueReadingSpotlightCard(
     Surface(
         onClick = onResume,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 6.dp)
             .smoothPressScale(interactionSource)
             .border(
-                width = 1.dp,
+                width = 1.2.dp,
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        Color(0xFFF59E0B).copy(alpha = 0.30f),
-                        MaterialTheme.colorScheme.outline
+                        Color(0xFF00F0FF).copy(alpha = 0.65f),
+                        Color(0xFF3B82F6).copy(alpha = 0.55f),
+                        Color(0xFFA855F7).copy(alpha = 0.50f)
                     )
                 ),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(18.dp)
             )
             .testTag("continue_reading_card")
     ) {
@@ -594,8 +605,9 @@ private fun ContinueReadingSpotlightCard(
                 .background(
                     Brush.horizontalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                            Color.Transparent
+                            Color(0xFF00F0FF).copy(alpha = 0.12f),
+                            Color(0xFF2563EB).copy(alpha = 0.08f),
+                            Color(0xFFA855F7).copy(alpha = 0.10f)
                         )
                     )
                 )
@@ -646,7 +658,8 @@ private fun ContinueReadingSpotlightCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
+                    softWrap = true,
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
@@ -813,9 +826,13 @@ private fun QuickActionChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val bg = if (isPrimary) accentColor else MaterialTheme.colorScheme.surface
+    val bg = if (isPrimary) accentColor else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
     val fg = if (isPrimary) Color.White else MaterialTheme.colorScheme.onSurface
-    val borderColor = if (isPrimary) accentColor else accentColor.copy(alpha = 0.28f)
+    val borderBrush = if (isPrimary) {
+        Brush.horizontalGradient(listOf(Color(0xFFFFA94D), accentColor, Color(0xFFFF5E3A)))
+    } else {
+        Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.65f), Color(0xFF3B82F6).copy(alpha = 0.38f)))
+    }
     val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
@@ -823,11 +840,11 @@ private fun QuickActionChip(
         interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
         color = bg,
-        tonalElevation = if (isPrimary) 4.dp else 1.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .smoothPressScale(interactionSource)
             .minimumInteractiveComponentSize()
-            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .border(1.1.dp, borderBrush, RoundedCornerShape(14.dp))
             .testTag(testTag)
     ) {
         Row(
@@ -908,6 +925,7 @@ private fun DocumentCollectionView(
     isGridView: Boolean,
     isExpandedScreen: Boolean,
     pdfEngine: PdfEngine,
+    headerContent: @Composable () -> Unit,
     onOpenDoc: (DocumentEntity) -> Unit,
     onOpenStudioTools: (DocumentEntity) -> Unit,
     onToggleStar: (DocumentEntity) -> Unit,
@@ -917,69 +935,90 @@ private fun DocumentCollectionView(
     onDelete: (DocumentEntity) -> Unit,
     onOpenPdfPicker: () -> Unit
 ) {
-    if (documents.isEmpty()) {
-        EmptyLibraryView(onOpenPdfPicker = onOpenPdfPicker)
-        return
-    }
-
     val boostRefreshRate = LocalRefreshRateBooster.current
 
-    if (isGridView) {
-        val gridState = rememberLazyGridState()
-        LaunchedEffect(gridState.isScrollInProgress) {
-            if (gridState.isScrollInProgress) boostRefreshRate()
-        }
-        val minCellSize = if (isExpandedScreen) 195.dp else 156.dp
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Adaptive(minSize = minCellSize),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            flingBehavior = rememberSilkyFlingBehavior(),
-            modifier = Modifier.fillMaxSize().testTag("documents_grid")
-        ) {
-            items(documents, key = { it.id }) { doc ->
-                Box(modifier = Modifier.animateItem()) {
-                    DocumentBookCoverGridItem(
-                        doc = doc,
-                        pdfEngine = pdfEngine,
-                        onOpen = { onOpenDoc(doc) },
-                        onOpenStudioTools = { onOpenStudioTools(doc) },
-                        onToggleStar = { onToggleStar(doc) },
-                        onRename = { onRename(doc) },
-                        onShare = { onShare(doc) },
-                        onPrint = { onPrint(doc) },
-                        onDelete = { onDelete(doc) }
-                    )
-                }
-            }
-        }
-    } else {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val listState = rememberLazyListState()
         LaunchedEffect(listState.isScrollInProgress) {
             if (listState.isScrollInProgress) boostRefreshRate()
         }
+
+        val minCellWidth = if (isExpandedScreen) 195.dp else 156.dp
+        val columnCount = ((maxWidth - 36.dp) / minCellWidth).toInt().coerceAtLeast(2)
+        val gridRows = remember(documents, columnCount, isGridView) {
+            if (isGridView) documents.chunked(columnCount) else emptyList()
+        }
+
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isGridView) 16.dp else 10.dp),
             flingBehavior = rememberSilkyFlingBehavior(),
-            modifier = Modifier.fillMaxSize().testTag("documents_list")
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(if (isGridView) "documents_grid" else "documents_list")
         ) {
-            items(documents, key = { it.id }) { doc ->
-                Box(modifier = Modifier.animateItem()) {
-                    DocumentRowListItem(
-                        doc = doc,
-                        pdfEngine = pdfEngine,
-                        onOpen = { onOpenDoc(doc) },
-                        onOpenStudioTools = { onOpenStudioTools(doc) },
-                        onToggleStar = { onToggleStar(doc) },
-                        onRename = { onRename(doc) },
-                        onShare = { onShare(doc) },
-                        onPrint = { onPrint(doc) },
-                        onDelete = { onDelete(doc) }
-                    )
+            // Scrollable sub-header (Quick Actions, Continue Reading, Sort & Category tabs)
+            item(key = "dashboard_scrollable_subheader") {
+                headerContent()
+            }
+
+            if (documents.isEmpty()) {
+                item(key = "dashboard_empty_library") {
+                    EmptyLibraryView(onOpenPdfPicker = onOpenPdfPicker)
+                }
+            } else if (isGridView) {
+                items(
+                    items = gridRows,
+                    key = { rowDocs -> "row_${rowDocs.joinToString("_") { it.id.toString() }}" }
+                ) { rowDocs ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp)
+                            .animateItem(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        rowDocs.forEach { doc ->
+                            Box(modifier = Modifier.weight(1f)) {
+                                DocumentBookCoverGridItem(
+                                    doc = doc,
+                                    pdfEngine = pdfEngine,
+                                    onOpen = { onOpenDoc(doc) },
+                                    onOpenStudioTools = { onOpenStudioTools(doc) },
+                                    onToggleStar = { onToggleStar(doc) },
+                                    onRename = { onRename(doc) },
+                                    onShare = { onShare(doc) },
+                                    onPrint = { onPrint(doc) },
+                                    onDelete = { onDelete(doc) }
+                                )
+                            }
+                        }
+                        repeat(columnCount - rowDocs.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                items(documents, key = { it.id }) { doc ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp)
+                            .animateItem()
+                    ) {
+                        DocumentRowListItem(
+                            doc = doc,
+                            pdfEngine = pdfEngine,
+                            onOpen = { onOpenDoc(doc) },
+                            onOpenStudioTools = { onOpenStudioTools(doc) },
+                            onToggleStar = { onToggleStar(doc) },
+                            onRename = { onRename(doc) },
+                            onShare = { onShare(doc) },
+                            onPrint = { onPrint(doc) },
+                            onDelete = { onDelete(doc) }
+                        )
+                    }
                 }
             }
         }
@@ -998,11 +1037,15 @@ private fun DocumentBookCoverGridItem(
     onPrint: () -> Unit,
     onDelete: () -> Unit
 ) {
-    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) { mutableStateOf<Bitmap?>(null) }
+    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) {
+        mutableStateOf(
+            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, 0, 420) else null
+        )
+    }
     var showMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected) {
-        if (!doc.isPasswordProtected) {
+        if (!doc.isPasswordProtected && coverBitmap == null) {
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
                 pageIndex = 0,
@@ -1130,15 +1173,18 @@ private fun DocumentBookCoverGridItem(
                 Text(
                     text = doc.title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = 2,
+                    softWrap = true,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${formatShortTime(doc.lastOpenedAt)}  •  ${(doc.readingProgress * 100).toInt()}%",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1181,11 +1227,15 @@ private fun DocumentRowListItem(
     onPrint: () -> Unit,
     onDelete: () -> Unit
 ) {
-    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) { mutableStateOf<Bitmap?>(null) }
+    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) {
+        mutableStateOf(
+            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, 0, 220) else null
+        )
+    }
     var showMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected) {
-        if (!doc.isPasswordProtected) {
+        if (!doc.isPasswordProtected && coverBitmap == null) {
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
                 pageIndex = 0,
@@ -1196,20 +1246,30 @@ private fun DocumentRowListItem(
 
     Surface(
         onClick = onOpen,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.74f),
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+            .border(
+                width = 1.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFF38BDF8).copy(alpha = 0.42f),
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                        Color(0xFFA855F7).copy(alpha = 0.38f)
+                    )
+                ),
+                shape = RoundedCornerShape(16.dp)
+            )
             .testTag("doc_list_item_${doc.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(start = 12.dp, top = 11.dp, bottom = 11.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Mini Book Cover Thumbnail
             Box(
@@ -1244,53 +1304,70 @@ private fun DocumentRowListItem(
                 Text(
                     text = doc.title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 3,
+                    softWrap = true,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${doc.folderName}  •  ${doc.currentPage + 1}/${doc.pageCount} pages  •  ${formatShortTime(doc.lastOpenedAt)}",
+                    text = "${doc.folderName} • ${doc.currentPage + 1}/${doc.pageCount}P • ${formatShortTime(doc.lastOpenedAt)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 LinearProgressIndicator(
-                    progress = { doc.readingProgress },
+                    progress = { doc.readingProgress.coerceIn(0.03f, 1f) },
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier
-                        .fillMaxWidth(0.65f)
-                        .height(3.dp)
+                        .fillMaxWidth(0.72f)
+                        .height(3.5.dp)
                         .clip(CircleShape)
                 )
             }
 
-            IconButton(onClick = onToggleStar) {
-                Icon(
-                    imageVector = if (doc.isStarred) Icons.Default.Star else Icons.Outlined.StarBorder,
-                    contentDescription = "Favorite",
-                    tint = if (doc.isStarred) Color(0xFFFACC15) else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Box {
-                IconButton(onClick = { showMenu = true }) {
+            // Vertically stacked Star & Menu buttons keep 48dp extra horizontal space so full PDF titles never clip
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = onToggleStar,
+                    modifier = Modifier.size(36.dp)
+                ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Options",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        imageVector = if (doc.isStarred) Icons.Default.Star else Icons.Outlined.StarBorder,
+                        contentDescription = "Favorite",
+                        tint = if (doc.isStarred) Color(0xFFFACC15) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                DocumentContextMenu(
-                    expanded = showMenu,
-                    onDismiss = { showMenu = false },
-                    onOpen = onOpen,
-                    onOpenStudioTools = onOpenStudioTools,
-                    onRename = onRename,
-                    onShare = onShare,
-                    onPrint = onPrint,
-                    onDelete = onDelete
-                )
+
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(36.dp).testTag("doc_list_menu_${doc.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DocumentContextMenu(
+                        expanded = showMenu,
+                        onDismiss = { showMenu = false },
+                        onOpen = onOpen,
+                        onOpenStudioTools = onOpenStudioTools,
+                        onRename = onRename,
+                        onShare = onShare,
+                        onPrint = onPrint,
+                        onDelete = onDelete
+                    )
+                }
             }
         }
     }
@@ -1372,43 +1449,61 @@ private fun DocumentContextMenu(
 @Composable
 private fun HistorySectionView(
     historyEntries: List<HistoryEntity>,
+    headerContent: @Composable () -> Unit,
     onOpenDocId: (Long) -> Unit,
     onClearHistory: () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        flingBehavior = rememberSilkyFlingBehavior(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item(key = "history_scrollable_subheader") {
+            headerContent()
+        }
+
         if (historyEntries.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${historyEntries.size} recent sessions",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(onClick = onClearHistory) {
-                    Text("Clear History")
+            item(key = "history_count_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${historyEntries.size} recent sessions",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = onClearHistory) {
+                        Text("Clear History")
+                    }
                 }
             }
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(historyEntries, key = { it.id }) { item ->
-                Surface(
-                    onClick = { onOpenDocId(item.documentId) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                ) {
+        items(historyEntries, key = { it.id }) { item ->
+            Surface(
+                onClick = { onOpenDocId(item.documentId) },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.74f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFF38BDF8).copy(alpha = 0.38f),
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                Color(0xFFA855F7).copy(alpha = 0.32f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+            ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1448,14 +1543,13 @@ private fun HistorySectionView(
             }
         }
     }
-}
 
 @Composable
 private fun EmptyLibraryView(onOpenPdfPicker: () -> Unit) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -1491,39 +1585,57 @@ private fun DashboardBottomBar(
     currentSection: DashboardSection,
     onSelectSection: (DashboardSection) -> Unit
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp
-    ) {
-        DashboardSection.entries.forEach { section ->
-            val selected = currentSection == section
-            val icon = when (section) {
-                DashboardSection.RECENT -> if (selected) Icons.Default.AutoStories else Icons.Outlined.PictureAsPdf
-                DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
-                DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
-                DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
-                DashboardSection.HISTORY -> if (selected) Icons.Default.History else Icons.Outlined.History
-            }
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectSection(section) },
-                icon = { Icon(icon, contentDescription = section.title) },
-                label = {
-                    Text(
-                        text = section.title,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Luminous neon hairline separating bottom wave glow from the frosted glass nav bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.2.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(0xFF00F0FF).copy(alpha = 0.70f),
+                            Color(0xFF3B82F6).copy(alpha = 0.65f),
+                            Color(0xFFA855F7).copy(alpha = 0.70f),
+                            Color(0xFFEC4899).copy(alpha = 0.65f)
+                        )
                     )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                ),
-                modifier = Modifier.testTag("nav_tab_${section.name.lowercase()}")
-            )
+                )
+        )
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+            tonalElevation = 0.dp
+        ) {
+            DashboardSection.entries.forEach { section ->
+                val selected = currentSection == section
+                val icon = when (section) {
+                    DashboardSection.RECENT -> if (selected) Icons.Default.AutoStories else Icons.Outlined.PictureAsPdf
+                    DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
+                    DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
+                    DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
+                    DashboardSection.HISTORY -> if (selected) Icons.Default.History else Icons.Outlined.History
+                }
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectSection(section) },
+                    icon = { Icon(icon, contentDescription = section.title) },
+                    label = {
+                        Text(
+                            text = section.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                    ),
+                    modifier = Modifier.testTag("nav_tab_${section.name.lowercase()}")
+                )
+            }
         }
     }
 }
@@ -1534,7 +1646,7 @@ private fun DashboardNavigationRail(
     onSelectSection: (DashboardSection) -> Unit
 ) {
     NavigationRail(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
         modifier = Modifier.fillMaxHeight()
     ) {
         Spacer(modifier = Modifier.height(16.dp))

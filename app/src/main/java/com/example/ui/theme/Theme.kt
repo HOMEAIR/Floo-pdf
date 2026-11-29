@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 enum class FolioThemeMode(val displayName: String, val isDark: Boolean, val previewBg: Color, val previewAccent: Color) {
+    MIDNIGHT_NEON("Midnight Neon", true, MidnightNeonBackground, MidnightNeonPrimary),
     PREMIUM_ORANGE_LIGHT("Premium Orange", false, OrangeLightBackground, FolioOrangePrimary),
     SOFT_VANILLA_CREAM("Soft Vanilla", false, VanillaSurface, FolioTerracotta),
     EYE_RELAX_SAGE("Eye-Care Sage", false, EyeSageBackground, EyeSagePrimary),
@@ -18,6 +19,26 @@ enum class FolioThemeMode(val displayName: String, val isDark: Boolean, val prev
     PURE_DARK("Pure Dark", true, PureDarkBackground, FolioAmberOrange),
     MINIMAL_WHITE("Minimal White", false, MinimalWhiteBackground, FolioOrangePrimary)
 }
+
+private val MidnightNeonScheme = darkColorScheme(
+    primary = MidnightNeonPrimary,
+    onPrimary = Color(0xFF04222B),
+    primaryContainer = MidnightNeonPrimaryContainer,
+    onPrimaryContainer = Color(0xFFCFFAFE),
+    secondary = MidnightNeonSecondary,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFF2B1B5E),
+    onSecondaryContainer = Color(0xFFE9D5FF),
+    tertiary = NeonHotMagenta,
+    onTertiary = Color.White,
+    background = MidnightNeonBackground,
+    onBackground = MidnightNeonOnBackground,
+    surface = MidnightNeonSurface,
+    onSurface = MidnightNeonOnBackground,
+    surfaceVariant = MidnightNeonSurfaceVariant,
+    onSurfaceVariant = MidnightNeonOnSurfaceVariant,
+    outline = MidnightNeonOutline
+)
 
 private val PremiumOrangeLightScheme = lightColorScheme(
     primary = FolioOrangePrimary,
@@ -165,6 +186,7 @@ private val MinimalWhiteScheme = lightColorScheme(
 
 fun getColorSchemeForMode(mode: FolioThemeMode): ColorScheme {
     return when (mode) {
+        FolioThemeMode.MIDNIGHT_NEON -> MidnightNeonScheme
         FolioThemeMode.PREMIUM_ORANGE_LIGHT -> PremiumOrangeLightScheme
         FolioThemeMode.SOFT_VANILLA_CREAM -> SoftVanillaCreamScheme
         FolioThemeMode.EYE_RELAX_SAGE -> EyeRelaxSageScheme
@@ -178,13 +200,13 @@ fun getColorSchemeForMode(mode: FolioThemeMode): ColorScheme {
 
 @Composable
 fun FolioTheme(
-    themeMode: FolioThemeMode = FolioThemeMode.PREMIUM_ORANGE_LIGHT,
+    themeMode: FolioThemeMode = FolioThemeMode.MIDNIGHT_NEON,
     followSystemDark: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val effectiveMode = if (followSystemDark) {
-        if (systemDark) FolioThemeMode.DARK_GREY else FolioThemeMode.PREMIUM_ORANGE_LIGHT
+        if (systemDark) FolioThemeMode.MIDNIGHT_NEON else FolioThemeMode.PREMIUM_ORANGE_LIGHT
     } else {
         themeMode
     }

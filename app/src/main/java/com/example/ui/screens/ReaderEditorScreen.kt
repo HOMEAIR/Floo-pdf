@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -83,6 +84,7 @@ import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PanoramaFishEye
@@ -100,6 +102,7 @@ import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -134,13 +137,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -150,6 +156,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
 import com.example.core.database.AnnotationEntity
 import com.example.core.database.AnnotationToolType
 import com.example.core.database.BookmarkEntity
@@ -168,6 +176,7 @@ import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
 import com.example.core.display.LocalRefreshRateBooster
 import com.example.editor.PdfAnnotationCanvas
+import com.example.editor.TransparentAssetProcessor
 import com.example.editor.rubberBandResistance
 import com.example.pdf.engine.PdfEngine
 import com.example.pdf.engine.PdfMetadataInfo
@@ -228,11 +237,36 @@ fun ReaderEditorScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val density = LocalDensity.current
+    val readerScope = rememberCoroutineScope()
 
-    // Immersive HUD Chrome visibility
-    var showChromeBars by remember { mutableStateOf(true) }
+    // Immersive HUD Chrome visibility + Persisted 4-Second Touch & Hold Full-Screen Lock System
+    val isFullScreenLocked by viewModel.isFullScreenLocked.collectAsStateWithLifecycle()
+    val activeCustomStampImagePath by viewModel.activeCustomStampImagePath.collectAsStateWithLifecycle()
+    val customStampFiles by viewModel.customStampFiles.collectAsStateWithLifecycle()
+    var showChromeBars by remember { mutableStateOf(!isFullScreenLocked) }
+    var isHoldingForFullScreen by remember { mutableStateOf(false) }
+    var holdLockProgress by remember { mutableFloatStateOf(0f) }
+    var holdRemainingSeconds by remember { mutableIntStateOf(4) }
+    var fullScreenStatusToast by remember { mutableStateOf<String?>(null) }
+    var lastFullScreenToggleAtMs by remember { mutableLongStateOf(0L) }
     var isEditorDockExpanded by remember { mutableStateOf(document?.category == DocumentCategory.NOTEBOOK.name) }
     var showStrokeSliders by remember { mutableStateOf(false) }
+
+    val effectiveShowChrome = showChromeBars && !isFullScreenLocked
+
+    LaunchedEffect(fullScreenStatusToast) {
+        if (fullScreenStatusToast != null) {
+            delay(1800L)
+            fullScreenStatusToast = null
+        }
+    }
+
+    fun onStageCenterTap() {
+        if (System.currentTimeMillis() - lastFullScreenToggleAtMs < 650L) return
+        if (isFullScreenLocked) return // Full-screen lock active: only 4-second hold unlocks!
+        showChromeBars = !showChromeBars
+    }
 
     // Exit Save Annotated Copy Prompt State
     var showExitSaveCopyDialog by remember { mutableStateOf(false) }
@@ -251,15 +285,15 @@ fun ReaderEditorScreen(
 
     BackHandler { requestExitReader() }
 
-    // True Immersive System Bar Management: hides status/nav bar when chrome is hidden,
-    // restores them cleanly on chrome show or exit so they NEVER overlap PDF content!
-    DisposableEffect(view, showChromeBars) {
+    // True Immersive System Bar Management: hides status/nav bars completely when locked or chrome hidden,
+    // restores them cleanly on unlock or exit so they NEVER overlap PDF content!
+    DisposableEffect(view, effectiveShowChrome, isFullScreenLocked) {
         val window = (context as? Activity)?.window
         if (window != null) {
             val controller = WindowCompat.getInsetsController(window, view)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (!showChromeBars) {
+            if (!effectiveShowChrome || isFullScreenLocked) {
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
                 controller.show(WindowInsetsCompat.Type.systemBars())
@@ -315,11 +349,39 @@ fun ReaderEditorScreen(
     var pendingTextLineEdit by remember { mutableStateOf<PendingTextLineEdit?>(null) }
     var autoScrollActive by remember { mutableStateOf(false) }
 
-    // Pre-rendered High-DPI Bitmaps
-    var currentBmp by remember { mutableStateOf<Bitmap?>(null) }
-    var nextBmp by remember { mutableStateOf<Bitmap?>(null) }
-    var prevBmp by remember { mutableStateOf<Bitmap?>(null) }
-    var rightSpreadBmp by remember { mutableStateOf<Bitmap?>(null) }
+    // Pre-rendered High-DPI Bitmaps (seeded synchronously from L1 RAM cache on Frame 0 so Recents resume has ZERO flash!)
+    var currentBmp by remember(effectiveFilePath, currentPageIndex) {
+        mutableStateOf(
+            viewModel.pdfEngine.getCachedPageSync(
+                filePath = effectiveFilePath,
+                pageIndex = currentPageIndex,
+                targetWidthPx = settings.pdfRenderQuality.baseWidthPx
+            )
+        )
+    }
+    var nextBmp by remember(effectiveFilePath, currentPageIndex) {
+        mutableStateOf(
+            if (currentPageIndex + 1 < totalPages) {
+                viewModel.pdfEngine.getCachedPageSync(
+                    filePath = effectiveFilePath,
+                    pageIndex = currentPageIndex + 1,
+                    targetWidthPx = settings.pdfRenderQuality.baseWidthPx
+                )
+            } else null
+        )
+    }
+    var prevBmp by remember(effectiveFilePath, currentPageIndex) {
+        mutableStateOf(
+            if (currentPageIndex - 1 >= 0) {
+                viewModel.pdfEngine.getCachedPageSync(
+                    filePath = effectiveFilePath,
+                    pageIndex = currentPageIndex - 1,
+                    targetWidthPx = settings.pdfRenderQuality.baseWidthPx
+                )
+            } else null
+        )
+    }
+    var rightSpreadBmp by remember(effectiveFilePath, currentPageIndex) { mutableStateOf(nextBmp) }
 
     val pageAnnotations = remember(annotations, currentPageIndex) {
         annotations.filter { it.pageIndex == currentPageIndex }
@@ -468,8 +530,28 @@ fun ReaderEditorScreen(
         )
     }
 
-    // Helper: place active WPS Stamp at tapped normalized coordinate
+    // Helper: place active WPS Rubber Stamp OR Uploaded Transparent PNG Stamp at tapped normalized coordinate
     fun placeActiveStamp(pt: NormalizedPoint) {
+        val customImgPath = activeCustomStampImagePath
+        if (!customImgPath.isNullOrBlank()) {
+            viewModel.commitAnnotation(
+                AnnotationEntity(
+                    documentId = document.id,
+                    pageIndex = currentPageIndex,
+                    toolType = AnnotationToolType.STAMP.name,
+                    colorArgb = 0xFF111827.toInt(),
+                    strokeWidth = 3.5f,
+                    opacity = 1.0f,
+                    pointsEncoded = NormalizedPoint.encodeList(listOf(pt)),
+                    textContent = "${TransparentAssetProcessor.IMAGE_PREFIX}$customImgPath",
+                    scaleFactor = 1.0f
+                )
+            )
+            viewModel.soundEngine.triggerHaptic(14L, 80)
+            viewModel.showBanner("Placed transparent stamp")
+            return
+        }
+
         val dateStr = if (activeStampIncludeDate) {
             SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
         } else ""
@@ -520,10 +602,97 @@ fun ReaderEditorScreen(
         viewModel.showBanner("Placed signature '${sig.label}'")
     }
 
+    val anyModalOpen = showTocBookmarksSheet || showInPdfSearchSheet || showReadingDisplaySheet ||
+        showWpsToolsSheet || showReflowReaderSheet || showGoToPageDialog || showDocInfoDialog ||
+        showFlattenDialog || showPageLinesPickerSheet || showStampConfigDialog ||
+        showSignatureDialog || pendingTextOrStickyInsert != null || pendingTextLineEdit != null ||
+        showExitSaveCopyDialog
+    val latestAnyModalOpen by rememberUpdatedState(anyModalOpen)
+    val latestIsLocked by rememberUpdatedState(isFullScreenLocked)
+    val holdMoveSlopPx = remember(density) { with(density) { 22.dp.toPx() } }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(readerBgColor)
+            .pointerInput(holdMoveSlopPx) {
+                val holdTotalMs = 4000L
+                val indicatorDelayMs = 400L
+                awaitPointerEventScope {
+                    var holdJob: Job? = null
+                    while (true) {
+                        val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressedNow = firstEvent.changes.filter { it.pressed }
+                        if (pressedNow.size != 1 || latestAnyModalOpen) continue
+
+                        val downChange = pressedNow.first()
+                        val downPos = downChange.position
+                        val downTimeMs = System.currentTimeMillis()
+                        var gestureCancelled = false
+
+                        holdJob?.cancel()
+                        holdJob = readerScope.launch {
+                            while (true) {
+                                delay(16L)
+                                val elapsed = System.currentTimeMillis() - downTimeMs
+                                if (elapsed >= indicatorDelayMs) {
+                                    isHoldingForFullScreen = true
+                                    holdLockProgress = ((elapsed - indicatorDelayMs).toFloat() /
+                                        (holdTotalMs - indicatorDelayMs).toFloat()).coerceIn(0f, 1f)
+                                    val remSec = (((holdTotalMs - elapsed) + 999L) / 1000L).toInt().coerceIn(1, 4)
+                                    holdRemainingSeconds = remSec
+                                }
+                                if (elapsed >= holdTotalMs) {
+                                    val nextLocked = !latestIsLocked
+                                    viewModel.setFullScreenLocked(nextLocked)
+                                    lastFullScreenToggleAtMs = System.currentTimeMillis()
+                                    if (nextLocked) {
+                                        showChromeBars = false
+                                        isEditorDockExpanded = false
+                                        viewModel.setActiveTool(AnnotationToolType.NONE)
+                                        fullScreenStatusToast = "Fullscreen Locked • Hold 4s to exit"
+                                    } else {
+                                        showChromeBars = true
+                                        fullScreenStatusToast = "Fullscreen Normal"
+                                    }
+                                    viewModel.soundEngine.triggerHaptic(32L, 140)
+                                    isHoldingForFullScreen = false
+                                    holdLockProgress = 0f
+                                    break
+                                }
+                            }
+                        }
+
+                        while (true) {
+                            val nextEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            val currentPressed = nextEvent.changes.filter { it.pressed }
+                            if (currentPressed.isEmpty()) {
+                                holdJob?.cancel()
+                                isHoldingForFullScreen = false
+                                holdLockProgress = 0f
+                                break
+                            }
+                            if (!gestureCancelled) {
+                                if (currentPressed.size != 1 || latestAnyModalOpen) {
+                                    gestureCancelled = true
+                                    holdJob?.cancel()
+                                    isHoldingForFullScreen = false
+                                    holdLockProgress = 0f
+                                } else {
+                                    val pos = currentPressed.first().position
+                                    val dist = hypot(pos.x - downPos.x, pos.y - downPos.y)
+                                    if (dist > holdMoveSlopPx) {
+                                        gestureCancelled = true
+                                        holdJob?.cancel()
+                                        isHoldingForFullScreen = false
+                                        holdLockProgress = 0f
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         val isLandscape = maxWidth > maxHeight
         // User-selectable Landscape 1-Page vs 2-Page Spread!
@@ -538,14 +707,15 @@ fun ReaderEditorScreen(
             settings.defaultReadingLayout == ReadingLayoutMode.SINGLE_VERTICAL
 
         // ==================== MAIN READING & EDITING STAGE ====================
-        // Safe insets padding prevents top status bar & bottom navigation bar from EVER overlapping PDF pages!
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(
+                    if (effectiveShowChrome) WindowInsets.safeDrawing else WindowInsets.displayCutout
+                )
                 .padding(
-                    top = if (showChromeBars && !isLandscape) 60.dp else 0.dp,
-                    bottom = if (showChromeBars && !isLandscape) {
+                    top = if (effectiveShowChrome && !isLandscape) 60.dp else 0.dp,
+                    bottom = if (effectiveShowChrome && !isLandscape) {
                         if (isEditorDockExpanded) 158.dp else 58.dp
                     } else 0.dp
                 )
@@ -566,7 +736,7 @@ fun ReaderEditorScreen(
                         onZoomChange = { newZ -> zoomScale = newZ.coerceIn(1f, 4.5f) },
                         pdfEngine = viewModel.pdfEngine,
                         onVisiblePageChanged = { idx -> viewModel.setCurrentPage(idx, playSound = false) },
-                        onTapStage = { showChromeBars = !showChromeBars }
+                        onTapStage = { onStageCenterTap() }
                     )
                 }
 
@@ -642,7 +812,7 @@ fun ReaderEditorScreen(
                                     },
                                     onPlaceStampAt = { pt -> placeActiveStamp(pt) },
                                     onPlaceSignatureAt = { pt -> placeActiveSignature(pt) },
-                                    onCenterTap = { showChromeBars = !showChromeBars },
+                                    onCenterTap = { onStageCenterTap() },
                                     pdfEngine = viewModel.pdfEngine,
                                     soundEngine = viewModel.soundEngine
                                 )
@@ -702,7 +872,7 @@ fun ReaderEditorScreen(
                                     onTapTextLineToEdit = { line -> openTextLineEditor(line) },
                                     onPlaceStampAt = { pt -> placeActiveStamp(pt) },
                                     onPlaceSignatureAt = { pt -> placeActiveSignature(pt) },
-                                    onCenterTap = { showChromeBars = !showChromeBars },
+                                    onCenterTap = { onStageCenterTap() },
                                     pdfEngine = viewModel.pdfEngine,
                                     soundEngine = viewModel.soundEngine
                                 )
@@ -754,7 +924,7 @@ fun ReaderEditorScreen(
                                 onPlaceSignatureAt = { pt -> placeActiveSignature(pt) },
                                 onCenterTap = {
                                     if (activeTool == AnnotationToolType.NONE) {
-                                        showChromeBars = !showChromeBars
+                                        onStageCenterTap()
                                     }
                                 },
                                 pdfEngine = viewModel.pdfEngine,
@@ -810,7 +980,7 @@ fun ReaderEditorScreen(
                             zoomScale = requestedScale.coerceIn(1.15f, 5.0f)
                             panOffset = requestedOffset
                         },
-                        onCenterTap = { showChromeBars = !showChromeBars }
+                        onCenterTap = { onStageCenterTap() }
                     )
                 }
             }
@@ -825,9 +995,99 @@ fun ReaderEditorScreen(
             )
         }
 
+        // ==================== 4-SECOND FULL-SCREEN LOCK HOLD RING ====================
+        AnimatedVisibility(
+            visible = isHoldingForFullScreen,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .testTag("fullscreen_hold_ring")
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xD9111827),
+                shadowElevation = 10.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            progress = { holdLockProgress },
+                            modifier = Modifier.size(64.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.White.copy(alpha = 0.22f),
+                            strokeWidth = 4.5.dp,
+                            strokeCap = StrokeCap.Round
+                        )
+                        Icon(
+                            imageVector = if (isFullScreenLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                            contentDescription = if (isFullScreenLocked) "Unlock Fullscreen" else "Lock Fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Text(
+                        text = if (isFullScreenLocked) {
+                            "Hold to Exit Fullscreen · ${holdRemainingSeconds}s"
+                        } else {
+                            "Hold for Fullscreen Lock · ${holdRemainingSeconds}s"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        // ==================== BRIEF FULL-SCREEN LOCK / UNLOCK CONFIRMATION PILL ====================
+        AnimatedVisibility(
+            visible = fullScreenStatusToast != null && !isHoldingForFullScreen,
+            enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { -it / 2 },
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = 18.dp)
+                .testTag("fullscreen_status_pill")
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xCC111827),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFullScreenLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = fullScreenStatusToast ?: "",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
         // ==================== FLOATING TOP READER BAR ====================
         AnimatedVisibility(
-            visible = showChromeBars,
+            visible = effectiveShowChrome,
             enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { -it },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { -it },
             modifier = Modifier.align(Alignment.TopCenter)
@@ -973,7 +1233,7 @@ fun ReaderEditorScreen(
         ) {
             // Selected Annotation Quick Action Pill (Resize / Delete when Move tool selected)
             AnimatedVisibility(
-                visible = selectedAnnotationId != null && showChromeBars,
+                visible = selectedAnnotationId != null && effectiveShowChrome,
                 enter = fadeIn(tween(150)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it },
                 exit = fadeOut(tween(120)) + slideOutVertically { it },
                 modifier = Modifier
@@ -1008,7 +1268,7 @@ fun ReaderEditorScreen(
 
             // Ultra-Clean Non-Wrapping Annotation & WPS Editor Dock
             AnimatedVisibility(
-                visible = isEditorDockExpanded && showChromeBars,
+                visible = isEditorDockExpanded && effectiveShowChrome,
                 enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { it },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { it }
             ) {
@@ -1026,14 +1286,7 @@ fun ReaderEditorScreen(
                         viewModel.setActiveTool(tool)
                         when (tool) {
                             AnnotationToolType.STAMP -> showStampConfigDialog = true
-                            AnnotationToolType.SIGNATURE -> {
-                                if (savedSignatures.isEmpty() || activeTool == AnnotationToolType.SIGNATURE) {
-                                    showSignatureDialog = true
-                                } else if (activeSignatureId == null) {
-                                    viewModel.selectActiveSignature(savedSignatures.first().id)
-                                    viewModel.showBanner("Tap page to place signature. Tap Sign again to draw new.")
-                                }
-                            }
+                            AnnotationToolType.SIGNATURE -> showSignatureDialog = true
                             AnnotationToolType.TEXT_EDIT -> {
                                 viewModel.showBanner("Tap any Bangla/English line on page to edit words, or tap 'Lines'.")
                             }
@@ -1056,7 +1309,7 @@ fun ReaderEditorScreen(
 
             // Sleek Single-Row Bottom Reader Utility Bar (No seek slider, Zoom moved cleanly into utility row)
             AnimatedVisibility(
-                visible = showChromeBars,
+                visible = effectiveShowChrome,
                 enter = fadeIn(tween(180)) + slideInVertically(FolioMotion.silkySpring()) { it },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { it }
             ) {
@@ -1230,22 +1483,33 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 3. WPS Stamp Picker Dialog
+    // 3. WPS Rubber Stamp + Custom Uploaded Transparent Stamp Studio Dialog
     if (showStampConfigDialog) {
         StampPickerDialog(
             initialStyle = activeStampStyle,
             initialLabel = activeStampLabel,
             initialIncludeDate = activeStampIncludeDate,
+            customStampFiles = customStampFiles,
+            activeCustomStampPath = activeCustomStampImagePath,
             onApplyStampConfig = { style, label, includeDate ->
                 viewModel.updateActiveStampConfig(style, label, includeDate)
                 viewModel.setActiveTool(AnnotationToolType.STAMP)
                 viewModel.showBanner("Tap anywhere on page to stamp '${label.ifBlank { style.defaultText }}'")
             },
+            onSelectCustomStamp = { path ->
+                viewModel.selectCustomImageStamp(path)
+            },
+            onSaveCustomStamp = { file, label ->
+                viewModel.onCustomStampImageSaved(file, label)
+            },
+            onDeleteCustomStamp = { file ->
+                viewModel.deleteCustomStampImage(file)
+            },
             onDismiss = { showStampConfigDialog = false }
         )
     }
 
-    // 4. Handwritten Signature Pad & Library Dialog
+    // 4. Handwritten Signature Pad & Uploaded Transparent Signature Studio Dialog
     if (showSignatureDialog) {
         SignaturePadAndLibraryDialog(
             savedSignatures = savedSignatures,
@@ -1256,6 +1520,9 @@ fun ReaderEditorScreen(
             },
             onSaveNewSignature = { label, strokes, colorArgb ->
                 viewModel.saveNewHandwrittenSignature(label, strokes, colorArgb)
+            },
+            onSaveUploadedImageSignature = { label, file ->
+                viewModel.saveUploadedImageSignature(label, file)
             },
             onDeleteSignature = { viewModel.deleteSavedSignature(it) },
             onDismiss = { showSignatureDialog = false }

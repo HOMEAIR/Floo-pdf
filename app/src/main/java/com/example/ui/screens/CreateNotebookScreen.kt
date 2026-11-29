@@ -93,11 +93,11 @@ fun CreateNotebookScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 3.dp,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(

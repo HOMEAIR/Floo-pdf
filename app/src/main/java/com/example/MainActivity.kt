@@ -65,10 +65,11 @@ import com.example.core.display.AdaptiveRefreshRateController
 import com.example.core.display.LocalRefreshRateBooster
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.ui.screens.CreateNotebookScreen
+import com.example.ui.screens.DashboardNeonBackdrop
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DocToPdfScreen
 import com.example.ui.screens.DocumentScannerScreen
-import com.example.ui.screens.FolioBookSplashOverlay
+import com.example.ui.screens.FolioVideoSplashOverlay
 import com.example.ui.screens.ImageToPdfScreen
 import com.example.ui.screens.PdfManagementStudioScreen
 import com.example.ui.screens.ReaderEditorScreen
@@ -80,11 +81,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        @Volatile
+        private var hasShownProcessSplash = false
+    }
+
     private val viewModel: FolioViewModel by viewModels()
     private lateinit var refreshRateController: AdaptiveRefreshRateController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Immediately dismiss Android 12+ system splash with zero blank lingering screen
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                splashScreen.setOnExitAnimationListener { splashView ->
+                    splashView.remove()
+                }
+            }
+        }
         enableEdgeToEdge()
         refreshRateController = AdaptiveRefreshRateController(this, lifecycleScope)
 
@@ -95,6 +109,18 @@ class MainActivity : ComponentActivity() {
         val isExternalOpenIntent = intent?.action == Intent.ACTION_VIEW ||
             intent?.action == Intent.ACTION_SEND ||
             intent?.action == Intent.ACTION_SEND_MULTIPLE
+        val isFromRecents = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+
+        // NEVER replay splash when returning from Recents, switching back from other apps,
+        // restoring a previous session after process death, or opening an external PDF!
+        val shouldPlayBookSplash = !hasShownProcessSplash &&
+            savedInstanceState == null &&
+            !isExternalOpenIntent &&
+            !isFromRecents &&
+            !viewModel.shouldSkipLaunchSplash
+        if (shouldPlayBookSplash) {
+            hasShownProcessSplash = true
+        }
 
         setContent {
             val settings by viewModel.userSettings.collectAsStateWithLifecycle()
@@ -112,8 +138,9 @@ class MainActivity : ComponentActivity() {
                 ) {
                     FolioAppRoot(
                         viewModel = viewModel,
-                        showSplashOnStart = !isExternalOpenIntent,
+                        showSplashOnStart = shouldPlayBookSplash,
                         onSmoothExitApp = {
+                            viewModel.markCleanExitToLauncher()
                             finish()
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                                 overrideActivityTransition(
@@ -140,10 +167,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        viewModel.persistSessionNow()
         if (::refreshRateController.isInitialized) {
             refreshRateController.onBackgroundPaused()
         }
         super.onPause()
+    }
+
+    override fun onStop() {
+        viewModel.persistSessionNow()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -205,15 +238,10 @@ fun FolioAppRoot(
     val statusBanner by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyProcessing.collectAsStateWithLifecycle()
 
-    // Ultra-Smooth App Open Entrance & Double-Tap Back to Close Physics
-    var isAppRevealed by remember { mutableStateOf(false) }
+    // Zero-flash instant Frame-0 reveal + Double-Tap Back to Close Physics
     var isAppExiting by remember { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var showDoubleTapExitPill by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        isAppRevealed = true
-    }
 
     LaunchedEffect(showDoubleTapExitPill) {
         if (showDoubleTapExitPill) {
@@ -249,21 +277,13 @@ fun FolioAppRoot(
     }
 
     val rootScale by animateFloatAsState(
-        targetValue = when {
-            isAppExiting -> 0.94f
-            isAppRevealed -> 1.0f
-            else -> 0.97f
-        },
-        animationSpec = tween(durationMillis = if (isAppExiting) 150 else 280, easing = FolioMotion.FluidEaseOut),
+        targetValue = if (isAppExiting) 0.94f else 1.0f,
+        animationSpec = tween(durationMillis = 150, easing = FolioMotion.FluidEaseOut),
         label = "app_open_close_scale"
     )
     val rootAlpha by animateFloatAsState(
-        targetValue = when {
-            isAppExiting -> 0f
-            isAppRevealed -> 1f
-            else -> 0f
-        },
-        animationSpec = tween(durationMillis = if (isAppExiting) 150 else 240, easing = FolioMotion.FluidEaseOut),
+        targetValue = if (isAppExiting) 0f else 1f,
+        animationSpec = tween(durationMillis = 150, easing = FolioMotion.FluidEaseOut),
         label = "app_open_close_alpha"
     )
 
@@ -325,6 +345,14 @@ fun FolioAppRoot(
                 alpha = rootAlpha
             }
     ) {
+        // Shared animated cosmic neon background + top/bottom neon wave lines across Dashboard and all other tabs/screens (excluded in Reading Mode)
+        if (currentScreen != AppScreen.READER_EDITOR) {
+            DashboardNeonBackdrop(
+                themeMode = settings.themeMode,
+                showProminentBookArt = currentScreen == AppScreen.DASHBOARD
+            )
+        }
+
         AnimatedContent(
             targetState = currentScreen,
             transitionSpec = {
@@ -567,14 +595,9 @@ fun FolioAppRoot(
             }
         }
 
-        // 3D V-Shaped Book Opening -> Pages Flipping -> Book Closing Launch Splash
+        // Fast-forwarded silent video launch splash overlay (zero blank flash)
         if (showLaunchBookSplash && currentScreen == AppScreen.DASHBOARD) {
-            FolioBookSplashOverlay(
-                onPlayPageFlipSound = {
-                    if (settings.masterSoundEnabled && settings.pageTurnSoundEnabled) {
-                        viewModel.soundEngine.playPageTurn(isFast = false)
-                    }
-                },
+            FolioVideoSplashOverlay(
                 onFinished = {
                     showLaunchBookSplash = false
                 }

@@ -23,6 +23,7 @@ import com.example.core.database.DocumentCategory
 import com.example.core.database.DocumentEntity
 import com.example.core.database.DocumentSortOrder
 import com.example.core.database.FolioPreferences
+import com.example.core.database.FolioSessionCache
 import com.example.core.database.HistoryEntity
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.NotebookPaperStyle
@@ -35,6 +36,7 @@ import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
 import com.example.core.database.UserSettingsState
 import com.example.core.sound.PhysicalSoundEngine
+import com.example.editor.TransparentAssetProcessor
 import com.example.pdf.engine.PdfEngine
 import com.example.pdf.engine.PdfMetadataInfo
 import com.example.pdf.engine.PdfReorgColorMode
@@ -81,21 +83,33 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getInstance(appContext)
     private val dao = database.folioDao()
     val preferences = FolioPreferences(appContext)
+    val sessionCache = FolioSessionCache(appContext)
     val pdfEngine = PdfEngine(appContext)
     val soundEngine = PhysicalSoundEngine(appContext)
 
-    // Navigation & Dashboard State
-    private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
+    // Synchronous Frame-0 Session & Settings Snapshot (survives Home, Recents, 3-4+ apps, & OS process death!)
+    private val initialSession = sessionCache.readSessionSnapshot()
+    private val initialSettingsSnapshot = sessionCache.readInitialSettings()
+
+    /** True whenever we are resuming a live/backgrounded session so splash NEVER replays! */
+    val shouldSkipLaunchSplash: Boolean =
+        initialSession.hasPriorSession && (!initialSession.wasCleanExit || initialSession.screen != AppScreen.DASHBOARD)
+
+    // Navigation & Dashboard State (pre-populated synchronously from persistent cache)
+    private val _currentScreen = MutableStateFlow(initialSession.screen)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
-    private val _dashboardSection = MutableStateFlow(DashboardSection.RECENT)
+    private val _dashboardSection = MutableStateFlow(initialSession.dashboardSection)
     val dashboardSection: StateFlow<DashboardSection> = _dashboardSection.asStateFlow()
 
-    private val _selectedFolderFilter = MutableStateFlow<String?>(null)
+    private val _selectedFolderFilter = MutableStateFlow(initialSession.selectedFolder)
     val selectedFolderFilter: StateFlow<String?> = _selectedFolderFilter.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _isFullScreenLocked = MutableStateFlow(initialSession.isFullScreenLocked)
+    val isFullScreenLocked: StateFlow<Boolean> = _isFullScreenLocked.asStateFlow()
 
     private val _statusBannerMessage = MutableStateFlow<String?>(null)
     val statusBannerMessage: StateFlow<String?> = _statusBannerMessage.asStateFlow()
@@ -103,39 +117,39 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _isBusyProcessing = MutableStateFlow(false)
     val isBusyProcessing: StateFlow<Boolean> = _isBusyProcessing.asStateFlow()
 
-    // Reactive Database & DataStore Flows
+    // Reactive Database & DataStore Flows — SharingStarted.Eagerly prevents ANY reload/flash when returning from Recents!
     val userSettings: StateFlow<UserSettingsState> = preferences.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettingsState())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialSettingsSnapshot)
 
     val allDocuments: StateFlow<List<DocumentEntity>> = dao.observeAllDocuments()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val starredDocuments: StateFlow<List<DocumentEntity>> = dao.observeStarredDocuments()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val readingHistory: StateFlow<List<HistoryEntity>> = dao.observeHistory()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val savedSignatures: StateFlow<List<SavedSignatureEntity>> = dao.observeSavedSignatures()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // Active Document & Reader State
-    private val _activeDocumentId = MutableStateFlow<Long?>(null)
+    private val _activeDocumentId = MutableStateFlow(initialSession.activeDocumentId)
     val activeDocumentId: StateFlow<Long?> = _activeDocumentId.asStateFlow()
 
     val activeDocument: StateFlow<DocumentEntity?> = _activeDocumentId
         .flatMapLatest { id -> if (id != null) dao.observeDocumentById(id) else flowOf(null) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val activeAnnotations: StateFlow<List<AnnotationEntity>> = _activeDocumentId
         .flatMapLatest { id -> if (id != null) dao.observeAnnotationsForDocument(id) else flowOf(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeBookmarks: StateFlow<List<BookmarkEntity>> = _activeDocumentId
         .flatMapLatest { id -> if (id != null) dao.observeBookmarksForDocument(id) else flowOf(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private val _currentPageIndex = MutableStateFlow(0)
+    private val _currentPageIndex = MutableStateFlow(initialSession.pageIndex)
     val currentPageIndex: StateFlow<Int> = _currentPageIndex.asStateFlow()
 
     // Password-Protected PDF State
@@ -192,6 +206,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeStampIncludeDate = MutableStateFlow(true)
     val activeStampIncludeDate: StateFlow<Boolean> = _activeStampIncludeDate.asStateFlow()
 
+    private val _activeCustomStampImagePath = MutableStateFlow<String?>(null)
+    val activeCustomStampImagePath: StateFlow<String?> = _activeCustomStampImagePath.asStateFlow()
+
+    private val _customStampFiles = MutableStateFlow<List<File>>(
+        TransparentAssetProcessor.listCustomStampFiles(appContext)
+    )
+    val customStampFiles: StateFlow<List<File>> = _customStampFiles.asStateFlow()
+
     private val _activeSignatureId = MutableStateFlow<Long?>(null)
     val activeSignatureId: StateFlow<Long?> = _activeSignatureId.asStateFlow()
 
@@ -212,27 +234,52 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _imageToPdfPages = MutableStateFlow<List<EditableImagePage>>(emptyList())
     val imageToPdfPages: StateFlow<List<EditableImagePage>> = _imageToPdfPages.asStateFlow()
 
-    // Document-to-PDF Workspace State
-    private val _docToPdfTitle = MutableStateFlow("Editorial Manuscript")
+    // Document-to-PDF Workspace State (restored synchronously from persistent session cache)
+    private val _docToPdfTitle = MutableStateFlow(initialSession.docToPdfTitle)
     val docToPdfTitle: StateFlow<String> = _docToPdfTitle.asStateFlow()
 
-    private val _docToPdfBody = MutableStateFlow(
-        "# I. Introduction to the Manuscript\n\n" +
-            "Import any DOC, DOCX, RTF, or TXT document from your device, or compose directly inside this studio to generate a finely typeset archival PDF.\n\n" +
-            "# II. Key Capabilities\n\n" +
-            "Paragraph formatting, section headings, custom margins, and running page numbers are preserved automatically across multi-page output."
-    )
+    private val _docToPdfBody = MutableStateFlow(initialSession.docToPdfBody)
     val docToPdfBody: StateFlow<String> = _docToPdfBody.asStateFlow()
 
     init {
+        // Mark session active so background process kill resumes cleanly without splash
+        sessionCache.markCleanExit(false)
+
         // Seed initial editorial PDF books on first launch
         viewModelScope.launch {
             SampleLibraryGenerator.ensureSeeded(appContext, dao)
         }
 
-        // Sync sound & haptic settings with PhysicalSoundEngine
+        // Hydrate restored active document after OS process death (e.g. after switching across 3-4+ apps)
+        if (initialSession.activeDocumentId != null &&
+            (initialSession.screen == AppScreen.READER_EDITOR || initialSession.screen == AppScreen.PDF_MANAGEMENT_STUDIO)
+        ) {
+            viewModelScope.launch {
+                val doc = dao.getDocumentById(initialSession.activeDocumentId)
+                if (doc != null && File(doc.filePath).exists()) {
+                    val isEncrypted = pdfEngine.isPdfPasswordProtected(File(doc.filePath))
+                    val safePage = initialSession.pageIndex.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
+                    _currentPageIndex.value = safePage
+                    if (isEncrypted) {
+                        _requiresPasswordUnlock.value = true
+                        _unlockedSessionFilePath.value = null
+                    } else {
+                        _requiresPasswordUnlock.value = false
+                        _unlockedSessionFilePath.value = doc.filePath
+                        refreshActiveDocumentAssistants(doc.filePath, safePage)
+                    }
+                } else {
+                    _activeDocumentId.value = null
+                    _currentScreen.value = AppScreen.DASHBOARD
+                    persistSessionNow()
+                }
+            }
+        }
+
+        // Sync sound, haptics & instant Frame-0 settings mirror
         viewModelScope.launch {
             userSettings.collect { s ->
+                sessionCache.saveSettingsMirror(s)
                 soundEngine.masterSoundEnabled = s.masterSoundEnabled
                 soundEngine.pageTurnSoundEnabled = s.pageTurnSoundEnabled
                 soundEngine.pageTurnVolume = s.pageTurnVolume
@@ -274,12 +321,39 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _statusBannerMessage.value = null
     }
 
+    fun persistSessionNow() {
+        sessionCache.saveSession(
+            screen = _currentScreen.value,
+            activeDocumentId = _activeDocumentId.value,
+            pageIndex = _currentPageIndex.value,
+            dashboardSection = _dashboardSection.value,
+            selectedFolder = _selectedFolderFilter.value,
+            isFullScreenLocked = _isFullScreenLocked.value,
+            docToPdfTitle = _docToPdfTitle.value,
+            docToPdfBody = _docToPdfBody.value
+        )
+    }
+
+    fun markCleanExitToLauncher() {
+        persistSessionNow()
+        sessionCache.markCleanExit(true)
+    }
+
+    fun setFullScreenLocked(locked: Boolean) {
+        _isFullScreenLocked.value = locked
+        persistSessionNow()
+    }
+
     fun navigateToScreen(screen: AppScreen) {
         soundEngine.triggerHaptic(8L, 45)
         if (screen != AppScreen.READER_EDITOR) {
             stopTts()
+            if (_isFullScreenLocked.value) {
+                _isFullScreenLocked.value = false
+            }
         }
         _currentScreen.value = screen
+        persistSessionNow()
     }
 
     fun selectDashboardSection(section: DashboardSection) {
@@ -288,11 +362,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (section != DashboardSection.FOLDERS) {
             _selectedFolderFilter.value = null
         }
+        persistSessionNow()
     }
 
     fun selectFolderFilter(folder: String?) {
         soundEngine.triggerHaptic(8L, 45)
         _selectedFolderFilter.value = folder
+        persistSessionNow()
     }
 
     fun setSearchQuery(query: String) {
@@ -439,6 +515,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 AppScreen.READER_EDITOR
             }
+            persistSessionNow()
         }
     }
 
@@ -489,6 +566,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (clamped == _currentPageIndex.value && !playSound) return
         _currentPageIndex.value = clamped
         _selectedAnnotationId.value = null
+        persistSessionNow()
         if (playSound) {
             soundEngine.playPageTurn(isFastTurn)
         }
@@ -756,10 +834,55 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     // ==================== WPS STAMPS & HANDWRITTEN SIGNATURE LIBRARY ====================
 
     fun updateActiveStampConfig(style: StampStyle, label: String, includeDate: Boolean) {
+        _activeCustomStampImagePath.value = null
         _activeStampStyle.value = style
         _activeStampLabel.value = label.ifBlank { style.defaultText }
         _activeStampIncludeDate.value = includeDate
         _activeColorArgb.value = style.defaultColorArgb
+    }
+
+    fun selectCustomImageStamp(imagePath: String) {
+        _activeCustomStampImagePath.value = imagePath
+        _activeTool.value = AnnotationToolType.STAMP
+        soundEngine.triggerHaptic(8L, 50)
+        showBanner("Transparent stamp ready. Tap page to place.")
+    }
+
+    fun onCustomStampImageSaved(file: File, label: String) {
+        _customStampFiles.value = TransparentAssetProcessor.listCustomStampFiles(appContext)
+        _activeCustomStampImagePath.value = file.absolutePath
+        _activeTool.value = AnnotationToolType.STAMP
+        soundEngine.triggerHaptic(12L, 65)
+        showBanner("Saved transparent stamp '$label'. Tap page to place.")
+    }
+
+    fun deleteCustomStampImage(file: File) {
+        val path = file.absolutePath
+        TransparentAssetProcessor.deleteCustomAssetFile(path)
+        pdfEngine.evictOverlayBitmap(path)
+        if (_activeCustomStampImagePath.value == path) {
+            _activeCustomStampImagePath.value = null
+        }
+        _customStampFiles.value = TransparentAssetProcessor.listCustomStampFiles(appContext)
+    }
+
+    fun saveUploadedImageSignature(label: String, imageFile: File) {
+        viewModelScope.launch {
+            val cleanLabel = label.trim().ifBlank { "Uploaded Signature" }
+            val encoded = "${TransparentAssetProcessor.IMAGE_PREFIX}${imageFile.absolutePath}"
+            val id = dao.insertSavedSignature(
+                SavedSignatureEntity(
+                    label = cleanLabel,
+                    strokesEncoded = encoded,
+                    colorArgb = 0xFF111827.toInt(),
+                    strokeWidth = 4.5f
+                )
+            )
+            _activeSignatureId.value = id
+            _activeTool.value = AnnotationToolType.SIGNATURE
+            soundEngine.triggerHaptic(12L, 65)
+            showBanner("Saved transparent signature '$cleanLabel'. Tap page to place.")
+        }
     }
 
     fun saveNewHandwrittenSignature(
@@ -793,8 +916,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteSavedSignature(signatureId: Long) {
+        val existing = savedSignatures.value.firstOrNull { it.id == signatureId }
         viewModelScope.launch {
             dao.deleteSavedSignature(signatureId)
+            if (existing != null && TransparentAssetProcessor.isImageEncoded(existing.strokesEncoded)) {
+                val path = TransparentAssetProcessor.extractImagePath(existing.strokesEncoded)
+                TransparentAssetProcessor.deleteCustomAssetFile(path)
+                pdfEngine.evictOverlayBitmap(path)
+            }
             if (_activeSignatureId.value == signatureId) {
                 _activeSignatureId.value = null
             }

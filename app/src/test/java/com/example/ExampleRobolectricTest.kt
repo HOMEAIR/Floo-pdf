@@ -20,6 +20,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import android.graphics.Bitmap
+import android.graphics.Color
+import com.example.core.database.FolioSessionCache
+import com.example.editor.AssetKind
+import com.example.editor.AssetRefineConfig
+import com.example.editor.BgRemovalMode
+import com.example.editor.TransparentAssetProcessor
+import com.example.viewmodel.AppScreen
+import com.example.viewmodel.DashboardSection
+import org.junit.Assert.assertFalse
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -140,5 +150,69 @@ class ExampleRobolectricTest {
         )
         assertNotNull(unlockedFile)
         assertTrue(!pdfEngine.isPdfPasswordProtected(unlockedFile!!))
+    }
+
+    @Test
+    fun `verify persistent session cache default list view and transparent bg remover`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. Default layout is List View and session cache persists exact state across restarts
+        val cache = FolioSessionCache(context)
+        val initialSettings = cache.readInitialSettings()
+        assertFalse(initialSettings.isGridView)
+
+        cache.saveSession(
+            screen = AppScreen.READER_EDITOR,
+            activeDocumentId = 42L,
+            pageIndex = 7,
+            dashboardSection = DashboardSection.ALL_PDFS,
+            selectedFolder = "Exams",
+            isFullScreenLocked = true,
+            docToPdfTitle = "Draft Title",
+            docToPdfBody = "Draft Body"
+        )
+        val restored = cache.readSessionSnapshot()
+        assertEquals(AppScreen.READER_EDITOR, restored.screen)
+        assertEquals(42L, restored.activeDocumentId)
+        assertEquals(7, restored.pageIndex)
+        assertTrue(restored.isFullScreenLocked)
+        assertTrue(restored.hasPriorSession)
+
+        // 2. Smart Paper BG Remover turns white paper transparent while keeping red stamp ink opaque & auto-trimming margins
+        val src = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.WHITE)
+        for (y in 25..55) {
+            for (x in 35..85) {
+                src.setPixel(x, y, Color.rgb(210, 24, 32))
+            }
+        }
+        val processed = TransparentAssetProcessor.processTransparentAsset(
+            source = src,
+            config = AssetRefineConfig(
+                bgMode = BgRemovalMode.SMART_PAPER,
+                threshold = 0.50f,
+                edgeSoftness = 0.22f,
+                autoTrimMargins = true
+            ),
+            applyAutoTrim = false
+        )
+        // Corner paper pixel must be completely transparent
+        assertEquals(0, Color.alpha(processed.getPixel(2, 2)))
+        // Center red stamp ink pixel must stay strongly opaque
+        assertTrue(Color.alpha(processed.getPixel(60, 40)) > 210)
+
+        // Auto-trim must tightly crop outer transparent margin
+        val trimmed = TransparentAssetProcessor.autoTrimTransparentBounds(processed)
+        assertTrue(trimmed.width < src.width)
+        assertTrue(trimmed.height < src.height)
+
+        val savedPng = TransparentAssetProcessor.saveTransparentAssetPng(
+            context = context,
+            bitmap = trimmed,
+            kind = AssetKind.STAMP,
+            customName = "Official Seal"
+        )
+        assertTrue(savedPng.exists() && savedPng.length() > 0L)
+        TransparentAssetProcessor.deleteCustomAssetFile(savedPng.absolutePath)
     }
 }
