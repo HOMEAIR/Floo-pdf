@@ -84,10 +84,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.converter.DocumentConverters
+import com.example.converter.DocumentStampOption
 import com.example.converter.EditableImagePage
 import com.example.converter.PdfMarginOption
 import com.example.converter.PdfPageSizeOption
 import com.example.converter.PdfQualityOption
+import com.example.converter.PerspectiveQuad
 import com.example.converter.ScannerFilterMode
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
@@ -112,6 +114,8 @@ fun ImageToPdfScreen(
     var quality by remember { mutableStateOf(PdfQualityOption.HIGH) }
     var showOriginalCompare by remember { mutableStateOf(false) }
     var showManualCropPanel by remember { mutableStateOf(false) }
+    var showPerspectivePanel by remember { mutableStateOf(false) }
+    var showStampPanel by remember { mutableStateOf(false) }
 
     val safeIndex = selectedIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val selectedPage = pages.getOrNull(safeIndex)
@@ -130,6 +134,9 @@ fun ImageToPdfScreen(
         selectedPage?.cropTop,
         selectedPage?.cropRight,
         selectedPage?.cropBottom,
+        selectedPage?.perspectiveQuad,
+        selectedPage?.stampOption,
+        selectedPage?.customWatermarkText,
         selectedPage?.filterMode,
         showOriginalCompare
     ) {
@@ -486,11 +493,21 @@ fun ImageToPdfScreen(
                     }
                 }
 
-                // Geometry, Crop & Batch Page Action Strip
+                // CamScanner Pro Geometry, 4-Corner Perspective, Book Split, ID A4 Merge & Stamp Strip
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    item {
+                        val hasCustomQuad = !selectedPage.perspectiveQuad.isFullFrame
+                        FilterChip(
+                            selected = showPerspectivePanel || hasCustomQuad,
+                            onClick = { showPerspectivePanel = !showPerspectivePanel },
+                            label = { Text("4-Corner Dewarp", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("toggle_perspective_quad_panel")
+                        )
+                    }
                     item {
                         FilterChip(
                             selected = selectedPage.autoEdgeCrop,
@@ -512,6 +529,34 @@ fun ImageToPdfScreen(
                             label = { Text("Trim Edges", maxLines = 1, softWrap = false) },
                             leadingIcon = { Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             modifier = Modifier.testTag("toggle_manual_crop_panel")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = { viewModel.splitSelectedPageAsBookSpread(selectedPage, rightToLeft = false) },
+                            label = { Text("Split Book (2P)", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier.testTag("split_book_spread_button")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = { viewModel.mergePageWithNextAsIdCardOnA4(selectedPage) },
+                            label = { Text("ID Front+Back A4", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier.testTag("merge_id_card_a4_button")
+                        )
+                    }
+                    item {
+                        val hasStamp = selectedPage.stampOption != DocumentStampOption.NONE || selectedPage.customWatermarkText.isNotBlank()
+                        FilterChip(
+                            selected = showStampPanel || hasStamp,
+                            onClick = { showStampPanel = !showStampPanel },
+                            label = { Text("Stamp / Watermark", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier.testTag("toggle_stamp_watermark_panel")
                         )
                     }
                     item {
@@ -568,6 +613,122 @@ fun ImageToPdfScreen(
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Delete page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                             }
                         )
+                    }
+                }
+
+                // Expandable CamScanner 4-Corner Perspective Homography Dewarp Panel
+                AnimatedVisibility(visible = showPerspectivePanel) {
+                    val q = selectedPage.perspectiveQuad
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "4-Corner Magnetic Perspective Dewarp",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            showOriginalCompare = false
+                                            viewModel.autoDetectPagePerspectiveQuad(selectedPage)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("auto_detect_quad_button")
+                                    ) {
+                                        Text("Auto Detect", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.updateEditableImagePage(selectedPage.copy(perspectiveQuad = PerspectiveQuad()))
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Full Page", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                            CropEdgeSliderRow("Top-Left X", q.tlX) { v ->
+                                viewModel.updateEditableImagePage(selectedPage.copy(perspectiveQuad = q.copy(tlX = v)))
+                            }
+                            CropEdgeSliderRow("Top-Right X", 1f - q.trX) { v ->
+                                viewModel.updateEditableImagePage(selectedPage.copy(perspectiveQuad = q.copy(trX = (1f - v).coerceIn(0.55f, 1f))))
+                            }
+                            CropEdgeSliderRow("Bot-Left X", q.blX) { v ->
+                                viewModel.updateEditableImagePage(selectedPage.copy(perspectiveQuad = q.copy(blX = v)))
+                            }
+                            CropEdgeSliderRow("Bot-Right X", 1f - q.brX) { v ->
+                                viewModel.updateEditableImagePage(selectedPage.copy(perspectiveQuad = q.copy(brX = (1f - v).coerceIn(0.55f, 1f))))
+                            }
+                            Button(
+                                onClick = { viewModel.applyPerspectiveDewarpPermanently(selectedPage) },
+                                enabled = !q.isFullFrame,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("apply_perspective_dewarp_button")
+                            ) {
+                                Text("Flatten & Apply 4-Corner Dewarp")
+                            }
+                        }
+                    }
+                }
+
+                // Expandable CamScanner Anti-Counterfeit Watermark & Official Stamp Panel
+                AnimatedVisibility(visible = showStampPanel) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "CamScanner Official Stamp & Anti-Counterfeit Watermark",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(DocumentStampOption.entries) { st ->
+                                    FilterChip(
+                                        selected = selectedPage.stampOption == st,
+                                        onClick = {
+                                            showOriginalCompare = false
+                                            viewModel.updateEditableImagePage(selectedPage.copy(stampOption = st))
+                                        },
+                                        label = { Text(st.displayName, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = selectedPage.customWatermarkText,
+                                onValueChange = { txt ->
+                                    showOriginalCompare = false
+                                    viewModel.updateEditableImagePage(selectedPage.copy(customWatermarkText = txt))
+                                },
+                                label = { Text("Custom Anti-Counterfeit Watermark Text", maxLines = 1, softWrap = false) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
 

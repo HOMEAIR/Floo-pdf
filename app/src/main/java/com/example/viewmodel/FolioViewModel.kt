@@ -1879,6 +1879,115 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun addCapturedBookSpreadPages(
+        bitmap: Bitmap,
+        filterMode: ScannerFilterMode = ScannerFilterMode.BLACK_AND_WHITE,
+        rightToLeft: Boolean = false,
+        deblur: Float = 0.92f,
+        sharpen: Float = 0.72f
+    ) {
+        if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
+            showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
+            return
+        }
+        val (page1Bmp, page2Bmp) = DocumentConverters.splitBookSpreadIntoTwoPages(bitmap, rightToLeft)
+        val p1 = EditableImagePage(
+            id = System.nanoTime(),
+            rawBitmap = page1Bmp,
+            filterMode = filterMode,
+            autoEdgeCrop = true,
+            deblur = deblur,
+            sharpen = sharpen
+        )
+        val p2 = EditableImagePage(
+            id = System.nanoTime() + 1L,
+            rawBitmap = page2Bmp,
+            filterMode = filterMode,
+            autoEdgeCrop = true,
+            deblur = deblur,
+            sharpen = sharpen
+        )
+        _imageToPdfPages.value = (_imageToPdfPages.value + listOf(p1, p2)).take(DocumentConverters.MAX_SCANNER_BATCH_PAGES)
+    }
+
+    fun addCapturedIdCardMergedPage(
+        front: Bitmap,
+        back: Bitmap,
+        cardTypeLabel: String = "ID CARD • FRONT & BACK",
+        filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
+        deblur: Float = 0.90f,
+        sharpen: Float = 0.70f
+    ) {
+        if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
+            showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
+            return
+        }
+        val mergedA4 = DocumentConverters.mergeIdCardFrontAndBackOnA4(front, back, cardTypeLabel)
+        _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
+            rawBitmap = mergedA4,
+            filterMode = filterMode,
+            autoEdgeCrop = false,
+            deblur = deblur,
+            sharpen = sharpen
+        )
+    }
+
+    fun splitSelectedPageAsBookSpread(page: EditableImagePage, rightToLeft: Boolean = false) {
+        val current = _imageToPdfPages.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == page.id }
+        if (idx < 0) return
+        val (leftBmp, rightBmp) = DocumentConverters.splitBookSpreadIntoTwoPages(page.rawBitmap, rightToLeft)
+        val p1 = page.copy(id = System.nanoTime(), rawBitmap = leftBmp)
+        val p2 = page.copy(id = System.nanoTime() + 1L, rawBitmap = rightBmp)
+        current.removeAt(idx)
+        current.add(idx, p2)
+        current.add(idx, p1)
+        _imageToPdfPages.value = current.take(DocumentConverters.MAX_SCANNER_BATCH_PAGES)
+        showBanner("Book spread split into 2 pages (${if (rightToLeft) "R → L" else "L → R"})")
+    }
+
+    fun mergePageWithNextAsIdCardOnA4(frontPage: EditableImagePage) {
+        val current = _imageToPdfPages.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == frontPage.id }
+        if (idx < 0) return
+        val backPage = current.getOrNull(idx + 1) ?: frontPage
+        val mergedBmp = DocumentConverters.mergeIdCardFrontAndBackOnA4(
+            front = frontPage.rawBitmap,
+            back = backPage.rawBitmap,
+            cardTypeLabel = "ID CARD • FRONT & BACK"
+        )
+        val mergedPage = frontPage.copy(
+            id = System.nanoTime(),
+            rawBitmap = mergedBmp,
+            autoEdgeCrop = false,
+            perspectiveQuad = com.example.converter.PerspectiveQuad()
+        )
+        if (backPage.id != frontPage.id && idx + 1 in current.indices) {
+            current.removeAt(idx + 1)
+        }
+        current[idx] = mergedPage
+        _imageToPdfPages.value = current
+        showBanner("Combined Front + Back ID Card onto 1 A4 Sheet")
+    }
+
+    fun autoDetectPagePerspectiveQuad(page: EditableImagePage) {
+        val detected = DocumentConverters.detectDocumentQuad(page.rawBitmap)
+        updateEditableImagePage(page.copy(perspectiveQuad = detected))
+        showBanner("Auto-detected 4-corner document boundary")
+    }
+
+    fun applyPerspectiveDewarpPermanently(page: EditableImagePage) {
+        if (page.perspectiveQuad.isFullFrame) return
+        val dewarped = DocumentConverters.warpPerspectiveQuad(page.rawBitmap, page.perspectiveQuad)
+        updateEditableImagePage(
+            page.copy(
+                rawBitmap = dewarped,
+                perspectiveQuad = com.example.converter.PerspectiveQuad()
+            )
+        )
+        showBanner("Applied 4-corner perspective homography dewarp")
+    }
+
     fun applyFilterToAllImagePages(filterMode: ScannerFilterMode) {
         _imageToPdfPages.value = _imageToPdfPages.value.map { it.copy(filterMode = filterMode) }
         showBanner("Applied ${filterMode.displayName} to all ${_imageToPdfPages.value.size} pages")
@@ -1892,10 +2001,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 contrast = source.contrast,
                 sharpen = source.sharpen,
                 deblur = source.deblur,
-                autoEdgeCrop = source.autoEdgeCrop
+                autoEdgeCrop = source.autoEdgeCrop,
+                stampOption = source.stampOption,
+                customWatermarkText = source.customWatermarkText
             )
         }
-        showBanner("Synced Full HD filter, deblur & lighting to all ${_imageToPdfPages.value.size} pages")
+        showBanner("Synced Full HD filter, deblur, stamp & lighting to all ${_imageToPdfPages.value.size} pages")
     }
 
     fun duplicateImagePage(page: EditableImagePage) {

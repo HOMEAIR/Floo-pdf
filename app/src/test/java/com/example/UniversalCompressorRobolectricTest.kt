@@ -249,5 +249,38 @@ class UniversalCompressorRobolectricTest {
         val shadowedStrokeOut = Color.red(processed.getPixel(240, strokeY))
         assertTrue("Expected deep black ink on bright half but got $brightStrokeOut", brightStrokeOut <= 35)
         assertTrue("Expected deep black ink on shadowed half but got $shadowedStrokeOut", shadowedStrokeOut <= 35)
+
+        // 3. Verify CamScanner 4-Corner Perspective Quad Auto-Detection & Homography Dewarp
+        val quad = com.example.converter.DocumentConverters.detectDocumentQuad(raw)
+        val warped = com.example.converter.DocumentConverters.warpPerspectiveQuad(raw, quad)
+        assertTrue(warped.width >= 32 && warped.height >= 32)
+
+        // 4. Verify CamScanner Book Mode 2-Page Auto-Splitter (L->R and R->L)
+        val (leftPage, rightPage) = com.example.converter.DocumentConverters.splitBookSpreadIntoTwoPages(raw, rightToLeft = false)
+        assertTrue(leftPage.width in 100..220 && rightPage.width in 100..220)
+        assertEquals(h, leftPage.height)
+        assertEquals(h, rightPage.height)
+
+        // 5. Verify CamScanner ID Card Front + Back 1:1 A4 Sheet Combiner
+        val a4IdSheet = com.example.converter.DocumentConverters.mergeIdCardFrontAndBackOnA4(leftPage, rightPage)
+        assertEquals(1400, a4IdSheet.width)
+        assertEquals(1980, a4IdSheet.height)
+
+        // 6. Verify CamScanner Anti-Counterfeit Watermark & All Signature Filters (Auto HD, Super Clear, Whiteboard, Save Ink)
+        for (filter in listOf(
+            com.example.converter.ScannerFilterMode.AUTO_ENHANCE_HD,
+            com.example.converter.ScannerFilterMode.SUPER_CLEAR,
+            com.example.converter.ScannerFilterMode.WHITEBOARD,
+            com.example.converter.ScannerFilterMode.ECO_TONER
+        )) {
+            val outBmp = com.example.converter.DocumentConverters.renderProcessedBitmap(
+                page.copy(
+                    filterMode = filter,
+                    stampOption = com.example.converter.DocumentStampOption.APPROVED
+                )
+            )
+            assertEquals(w, outBmp.width)
+            assertEquals(h, outBmp.height)
+        }
     }
 }
