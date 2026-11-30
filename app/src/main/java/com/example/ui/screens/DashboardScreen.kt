@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -96,6 +97,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -115,6 +117,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.converter.CompressMediaType
 import com.example.core.database.DocumentEntity
 import com.example.core.database.DocumentSortOrder
 import com.example.core.database.HistoryEntity
@@ -145,12 +148,22 @@ fun DashboardScreen(
     selectedFolder: String?,
     searchQuery: String,
     settings: UserSettingsState,
-    onRequestOpenPdfPicker: () -> Unit
+    onRequestOpenPdfPicker: () -> Unit,
+    onRequestPickCompressorMedia: (CompressMediaType) -> Unit = {}
 ) {
     val context = LocalContext.current
     var isSearchExpanded by remember { mutableStateOf(false) }
     var showThemeSettingsSheet by remember { mutableStateOf(false) }
     var documentToRename by remember { mutableStateOf<DocumentEntity?>(null) }
+
+    val compressorCategory by viewModel.compressorCategory.collectAsState()
+    val compressorInputItem by viewModel.compressorInputItem.collectAsState()
+    val compressorPercent by viewModel.compressorPercent.collectAsState()
+    val compressorExtremeMode by viewModel.compressorExtremeMode.collectAsState()
+    val compressorGrayscalePdf by viewModel.compressorGrayscalePdf.collectAsState()
+    val isCompressingMedia by viewModel.isCompressingMedia.collectAsState()
+    val compressionProgress by viewModel.compressionProgress.collectAsState()
+    val lastCompressionResult by viewModel.lastCompressionResult.collectAsState()
 
     val filteredDocuments = remember(
         documents,
@@ -168,6 +181,7 @@ fun DashboardScreen(
                 if (selectedFolder == null) documents
                 else documents.filter { it.folderName.equals(selectedFolder, ignoreCase = true) }
             }
+            DashboardSection.COMPRESSOR -> documents
             DashboardSection.HISTORY -> documents
         }
         val searched = if (searchQuery.isBlank()) {
@@ -255,6 +269,7 @@ fun DashboardScreen(
                                 onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
                                 onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
                                 onDocToPdf = { viewModel.navigateToScreen(AppScreen.DOC_TO_PDF) },
+                                onOpenCompressor = { viewModel.openUniversalCompressor() },
                                 onPdfTools = {
                                     documents.firstOrNull()?.let { firstDoc ->
                                         viewModel.openDocument(firstDoc.id, openInManagementStudio = true)
@@ -275,7 +290,7 @@ fun DashboardScreen(
                             }
 
                             // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
-                            if (currentSection != DashboardSection.HISTORY) {
+                            if (currentSection != DashboardSection.HISTORY && currentSection != DashboardSection.COMPRESSOR) {
                                 DocumentSortBar(
                                     currentSort = settings.documentSortOrder,
                                     onSelectSort = { viewModel.updateDocumentSortOrder(it) }
@@ -295,6 +310,32 @@ fun DashboardScreen(
 
                     // Section Content (Header sub-sections scroll seamlessly with items!)
                     when (currentSection) {
+                        DashboardSection.COMPRESSOR -> {
+                            UniversalCompressorStudioBody(
+                                allDocuments = documents,
+                                activeCategory = compressorCategory,
+                                currentInput = compressorInputItem,
+                                compressionPercent = compressorPercent,
+                                isExtremeMode = compressorExtremeMode,
+                                grayscalePdfOptimize = compressorGrayscalePdf,
+                                isCompressing = isCompressingMedia,
+                                compressionProgress = compressionProgress,
+                                lastResult = lastCompressionResult,
+                                onSelectCategory = { viewModel.selectCompressorCategory(it) },
+                                onSelectLibraryPdf = { viewModel.selectLibraryPdfForCompression(it) },
+                                onPickExternalMedia = { onRequestPickCompressorMedia(it) },
+                                onLoadSampleMedia = { viewModel.loadSampleMediaForCompression(it) },
+                                onUpdatePercent = { viewModel.updateCompressorPercent(it) },
+                                onToggleExtremeMode = { viewModel.toggleCompressorExtremeMode(it) },
+                                onToggleGrayscalePdf = { viewModel.toggleCompressorGrayscalePdf(it) },
+                                onStartCompression = { forceExtreme -> viewModel.runUniversalCompression(forceExtreme) },
+                                onShareResult = { viewModel.shareCompressedMediaResult(it) },
+                                onSaveCompressedPdfToLibrary = { res, overwrite ->
+                                    viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         DashboardSection.HISTORY -> {
                             HistorySectionView(
                                 historyEntries = historyEntries,
@@ -712,6 +753,7 @@ private fun StudioQuickActionsRow(
     onCreateNotebook: () -> Unit,
     onImageToPdf: () -> Unit,
     onDocToPdf: () -> Unit,
+    onOpenCompressor: () -> Unit,
     onPdfTools: () -> Unit
 ) {
     LazyRow(
@@ -728,6 +770,16 @@ private fun StudioQuickActionsRow(
                 isPrimary = true,
                 onClick = onOpenPdf,
                 testTag = "action_open_pdf"
+            )
+        }
+        item {
+            QuickActionChip(
+                label = "0–100% Compress",
+                icon = Icons.Default.Compress,
+                accentColor = Color(0xFF0EA5E9),
+                isPrimary = false,
+                onClick = onOpenCompressor,
+                testTag = "action_universal_compressor"
             )
         }
         item {
@@ -1605,6 +1657,7 @@ private fun DashboardBottomBar(
                     DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
                     DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
                     DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
+                    DashboardSection.COMPRESSOR -> Icons.Default.Compress
                     DashboardSection.HISTORY -> if (selected) Icons.Default.History else Icons.Outlined.History
                 }
                 NavigationBarItem(
@@ -1649,6 +1702,7 @@ private fun DashboardNavigationRail(
                 DashboardSection.ALL_PDFS -> Icons.Default.PictureAsPdf
                 DashboardSection.STARRED -> Icons.Default.Star
                 DashboardSection.FOLDERS -> Icons.Default.Folder
+                DashboardSection.COMPRESSOR -> Icons.Default.Compress
                 DashboardSection.HISTORY -> Icons.Default.History
             }
             NavigationRailItem(

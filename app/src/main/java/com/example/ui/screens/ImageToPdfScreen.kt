@@ -124,6 +124,7 @@ fun ImageToPdfScreen(
         selectedPage?.brightness,
         selectedPage?.contrast,
         selectedPage?.sharpen,
+        selectedPage?.deblur,
         selectedPage?.autoEdgeCrop,
         selectedPage?.cropLeft,
         selectedPage?.cropTop,
@@ -242,7 +243,7 @@ fun ImageToPdfScreen(
                     ) {
                         Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = Color(0xFFE11D48), modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Import Photos", maxLines = 1, softWrap = false)
+                        Text("Import 500+ Photos", maxLines = 1, softWrap = false)
                     }
                 }
                 item {
@@ -336,7 +337,7 @@ fun ImageToPdfScreen(
                             .padding(10.dp)
                     ) {
                         Text(
-                            text = "Page ${safeIndex + 1}/${pages.size} • ${if (showOriginalCompare) "Original" else selectedPage.filterMode.displayName}",
+                            text = "Page ${safeIndex + 1}/${pages.size} (Max ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT}) • ${if (showOriginalCompare) "Original" else "${selectedPage.filterMode.displayName} • Deblur ${(selectedPage.deblur * 100).toInt()}%"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                             maxLines = 1,
@@ -623,7 +624,7 @@ fun ImageToPdfScreen(
                     }
                 }
 
-                // Studio Tone, Contrast & Text Sharpen Card
+                // Studio Tone, Contrast, CamScanner HD Deblur & Text Sharpen Card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -633,7 +634,7 @@ fun ImageToPdfScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -642,21 +643,77 @@ fun ImageToPdfScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Text("Lighting & Text Sharpness", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+                                Text("HD Deblur & Text Sharpness", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
                             }
-                            IconButton(
-                                onClick = {
-                                    viewModel.updateEditableImagePage(
-                                        selectedPage.copy(brightness = 0f, contrast = 1f, sharpen = 0.15f)
-                                    )
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Reset adjustments", modifier = Modifier.size(17.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilterChip(
+                                    selected = selectedPage.deblur >= 0.95f && selectedPage.filterMode == ScannerFilterMode.BLACK_AND_WHITE,
+                                    onClick = {
+                                        showOriginalCompare = false
+                                        viewModel.updateEditableImagePage(
+                                            selectedPage.copy(
+                                                filterMode = ScannerFilterMode.BLACK_AND_WHITE,
+                                                deblur = 1.0f,
+                                                sharpen = 0.88f,
+                                                contrast = 1.16f,
+                                                brightness = 0f
+                                            )
+                                        )
+                                    },
+                                    label = { Text("100% HD Deblur B&W", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                    modifier = Modifier.testTag("camscanner_max_deblur_bw_button")
+                                )
+                                IconButton(
+                                    onClick = {
+                                        viewModel.updateEditableImagePage(
+                                            selectedPage.copy(brightness = 0f, contrast = 1f, sharpen = 0.65f, deblur = 0.88f)
+                                        )
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Reset adjustments", modifier = Modifier.size(17.dp))
+                                }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Brightness", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
+                            Text(
+                                "HD Deblur ${(selectedPage.deblur * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.width(96.dp)
+                            )
+                            Slider(
+                                value = selectedPage.deblur,
+                                onValueChange = {
+                                    showOriginalCompare = false
+                                    viewModel.updateEditableImagePage(selectedPage.copy(deblur = it))
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f).testTag("scan_deblur_slider")
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Sharpen ${(selectedPage.sharpen * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.width(96.dp)
+                            )
+                            Slider(
+                                value = selectedPage.sharpen,
+                                onValueChange = {
+                                    showOriginalCompare = false
+                                    viewModel.updateEditableImagePage(selectedPage.copy(sharpen = it))
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Brightness", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(96.dp))
                             Slider(
                                 value = selectedPage.brightness,
                                 onValueChange = {
@@ -668,7 +725,7 @@ fun ImageToPdfScreen(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Contrast", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
+                            Text("Contrast", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(96.dp))
                             Slider(
                                 value = selectedPage.contrast,
                                 onValueChange = {
@@ -676,18 +733,6 @@ fun ImageToPdfScreen(
                                     viewModel.updateEditableImagePage(selectedPage.copy(contrast = it))
                                 },
                                 valueRange = 0.65f..1.75f,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Sharpen", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
-                            Slider(
-                                value = selectedPage.sharpen,
-                                onValueChange = {
-                                    showOriginalCompare = false
-                                    viewModel.updateEditableImagePage(selectedPage.copy(sharpen = it))
-                                },
-                                valueRange = 0f..1f,
                                 modifier = Modifier.weight(1f)
                             )
                         }

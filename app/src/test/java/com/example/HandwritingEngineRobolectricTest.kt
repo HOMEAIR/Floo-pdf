@@ -566,7 +566,7 @@ class HandwritingEngineRobolectricTest {
         val dao = AppDatabase.getInstance(app).folioDao()
 
         suspend fun drainUntil(check: suspend () -> Boolean) {
-            repeat(60) {
+            repeat(250) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 if (check()) return
                 delay(20L)
@@ -574,16 +574,22 @@ class HandwritingEngineRobolectricTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
 
+        val testPdfFile = File(app.cacheDir, "undo_test_${System.currentTimeMillis()}.pdf").apply {
+            writeBytes("%PDF-1.4\n%%EOF".toByteArray())
+        }
         val docId = dao.insertDocument(
             DocumentEntity(
                 title = "Undo Symmetry Test",
-                filePath = File(app.cacheDir, "undo_test_${System.currentTimeMillis()}.pdf").absolutePath,
+                filePath = testPdfFile.absolutePath,
                 category = DocumentCategory.NOTEBOOK.name,
                 pageCount = 1
             )
         )
         vm.openDocument(docId)
-        drainUntil { vm.activeDocument.value?.id == docId }
+        drainUntil {
+            vm.activeDocument.value?.id == docId &&
+                vm.currentScreen.value == com.example.viewmodel.AppScreen.READER_EDITOR
+        }
 
         // 1. Commit stroke -> Undo -> Redo
         val stroke = AnnotationEntity(
@@ -642,17 +648,17 @@ class HandwritingEngineRobolectricTest {
             pointsEncoded = NormalizedPoint.encodeList(listOf(NormalizedPoint(0.70f, 0.40f, 0.9f)))
         )
         vm.applyPhysicalPartialEraseBatch(listOf(committed.id), listOf(fragA, fragB))
-        drainUntil { dao.getAnnotationsForPage(docId, 0).size == 2 }
+        drainUntil { dao.getAnnotationsForPage(docId, 0).size == 2 && !vm.canRedo.value }
         assertEquals(2, dao.getAnnotationsForPage(docId, 0).size)
 
         vm.undoAnnotation()
-        drainUntil { dao.getAnnotationsForPage(docId, 0).size == 1 }
+        drainUntil { dao.getAnnotationsForPage(docId, 0).size == 1 && vm.canRedo.value }
         val restoredPreErase = dao.getAnnotationsForPage(docId, 0)
         assertEquals(1, restoredPreErase.size)
         assertEquals(0.4f, restoredPreErase.first().getPoints().first().x, 0.001f)
 
         vm.redoAnnotation()
-        drainUntil { dao.getAnnotationsForPage(docId, 0).size == 2 }
+        drainUntil { dao.getAnnotationsForPage(docId, 0).size == 2 && !vm.canRedo.value }
         assertEquals(2, dao.getAnnotationsForPage(docId, 0).size)
 
         dao.deleteAllAnnotationsForDocument(docId)

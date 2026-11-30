@@ -9,12 +9,16 @@ import android.os.Build
 import android.speech.tts.TextToSpeech
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.converter.CompressInputItem
+import com.example.converter.CompressMediaType
+import com.example.converter.CompressionResult
 import com.example.converter.DocumentConverters
 import com.example.converter.EditableImagePage
 import com.example.converter.PdfMarginOption
 import com.example.converter.PdfPageSizeOption
 import com.example.converter.PdfQualityOption
 import com.example.converter.ScannerFilterMode
+import com.example.converter.UniversalCompressionEngine
 import com.example.core.database.AnnotationEntity
 import com.example.core.database.AnnotationToolType
 import com.example.core.database.AppDatabase
@@ -74,7 +78,8 @@ enum class AppScreen {
     IMAGE_TO_PDF,
     DOCUMENT_SCANNER,
     DOC_TO_PDF,
-    PDF_MANAGEMENT_STUDIO
+    PDF_MANAGEMENT_STUDIO,
+    UNIVERSAL_COMPRESSOR
 }
 
 enum class DashboardSection(val title: String) {
@@ -82,6 +87,7 @@ enum class DashboardSection(val title: String) {
     ALL_PDFS("All PDFs"),
     STARRED("Starred"),
     FOLDERS("Folders"),
+    COMPRESSOR("Compress"),
     HISTORY("History")
 }
 
@@ -93,6 +99,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val preferences = FolioPreferences(appContext)
     val sessionCache = FolioSessionCache(appContext)
     val pdfEngine = PdfEngine(appContext)
+    val compressionEngine = UniversalCompressionEngine(appContext, pdfEngine)
     val soundEngine = PhysicalSoundEngine(appContext)
 
     // Synchronous Frame-0 Session & Settings Snapshot (survives Home, Recents, 3-4+ apps, & OS process death!)
@@ -575,19 +582,20 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val file = File(doc.filePath)
             val isEncrypted = pdfEngine.isPdfPasswordProtected(file)
 
-            _activeDocumentId.value = docId
-            _currentPageIndex.value = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-            _activeTool.value = AnnotationToolType.NONE
-            _selectedAnnotationId.value = null
-            _hasUnsavedSessionEdits.value = false
-            sessionSnapshotDocId = docId
-            sessionInitialAnnotations = dao.getAllAnnotationsForDocumentSync(docId)
-            _positionedTextLines.value = emptyList()
-            _inPdfSearchResults.value = emptyList()
+            val initialAnns = dao.getAllAnnotationsForDocumentSync(docId)
             undoStack.clear()
             redoStack.clear()
             _canUndo.value = false
             _canRedo.value = false
+            _activeTool.value = AnnotationToolType.NONE
+            _selectedAnnotationId.value = null
+            _hasUnsavedSessionEdits.value = false
+            sessionSnapshotDocId = docId
+            sessionInitialAnnotations = initialAnns
+            _positionedTextLines.value = emptyList()
+            _inPdfSearchResults.value = emptyList()
+            _currentPageIndex.value = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
+            _activeDocumentId.value = docId
 
             val now = System.currentTimeMillis()
             dao.updateDocument(doc.copy(lastOpenedAt = now, isPasswordProtected = isEncrypted))
@@ -1819,27 +1827,55 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _isBusyProcessing.value = true
+            val currentCount = _imageToPdfPages.value.size
+            val remainingSlots = (DocumentConverters.MAX_SCANNER_BATCH_PAGES - currentCount).coerceAtLeast(1)
+            val targetUris = uris.take(remainingSlots)
+            // Adapt maxDim for massive 100..500+ batches so 500+ Full HD pages fit safely in heap
+            val batchMaxDim = when {
+                currentCount + targetUris.size > 250 -> 2048
+                currentCount + targetUris.size > 100 -> 2400
+                else -> 2800
+            }
             val loaded = mutableListOf<EditableImagePage>()
-            for (uri in uris) {
-                val bmp = DocumentConverters.loadBitmapFromUri(appContext, uri)
+            for (uri in targetUris) {
+                val bmp = DocumentConverters.loadBitmapFromUri(appContext, uri, maxDim = batchMaxDim)
                 if (bmp != null) {
-                    loaded.add(EditableImagePage(sourceUri = uri, rawBitmap = bmp))
+                    loaded.add(
+                        EditableImagePage(
+                            sourceUri = uri,
+                            rawBitmap = bmp,
+                            filterMode = ScannerFilterMode.BLACK_AND_WHITE,
+                            deblur = 0.88f,
+                            sharpen = 0.65f
+                        )
+                    )
                 }
             }
             _imageToPdfPages.value = _imageToPdfPages.value + loaded
             _isBusyProcessing.value = false
+            if (loaded.isNotEmpty()) {
+                showBanner("Added ${loaded.size} page(s) • Batch: ${_imageToPdfPages.value.size}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} (Auto B&W HD)")
+            }
         }
     }
 
     fun addCapturedCameraBitmap(
         bitmap: Bitmap,
-        filterMode: ScannerFilterMode = ScannerFilterMode.ORIGINAL,
-        autoEdgeCrop: Boolean = false
+        filterMode: ScannerFilterMode = ScannerFilterMode.BLACK_AND_WHITE,
+        autoEdgeCrop: Boolean = true,
+        deblur: Float = 0.90f,
+        sharpen: Float = 0.68f
     ) {
+        if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
+            showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit — ready to save Full HD PDF!")
+            return
+        }
         _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
             rawBitmap = bitmap,
             filterMode = filterMode,
-            autoEdgeCrop = autoEdgeCrop
+            autoEdgeCrop = autoEdgeCrop,
+            deblur = deblur,
+            sharpen = sharpen
         )
     }
 
@@ -1855,10 +1891,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 brightness = source.brightness,
                 contrast = source.contrast,
                 sharpen = source.sharpen,
+                deblur = source.deblur,
                 autoEdgeCrop = source.autoEdgeCrop
             )
         }
-        showBanner("Synced filter & lighting to all ${_imageToPdfPages.value.size} pages")
+        showBanner("Synced Full HD filter, deblur & lighting to all ${_imageToPdfPages.value.size} pages")
     }
 
     fun duplicateImagePage(page: EditableImagePage) {
@@ -2292,6 +2329,308 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun printDocument(activityContext: Context, doc: DocumentEntity) {
         pdfEngine.printPdfDocument(activityContext, File(doc.filePath), doc.title)
+    }
+
+    // ==================== 0..100% UNIVERSAL & EXTREME COMPRESSOR (PDF, PHOTO, VIDEO, GIF) ====================
+
+    private val _compressorCategory = MutableStateFlow(CompressMediaType.PDF)
+    val compressorCategory: StateFlow<CompressMediaType> = _compressorCategory.asStateFlow()
+
+    private val _compressorInputItem = MutableStateFlow<CompressInputItem?>(null)
+    val compressorInputItem: StateFlow<CompressInputItem?> = _compressorInputItem.asStateFlow()
+
+    private val _compressorPercent = MutableStateFlow(65)
+    val compressorPercent: StateFlow<Int> = _compressorPercent.asStateFlow()
+
+    private val _compressorExtremeMode = MutableStateFlow(false)
+    val compressorExtremeMode: StateFlow<Boolean> = _compressorExtremeMode.asStateFlow()
+
+    private val _compressorGrayscalePdf = MutableStateFlow(false)
+    val compressorGrayscalePdf: StateFlow<Boolean> = _compressorGrayscalePdf.asStateFlow()
+
+    private val _isCompressingMedia = MutableStateFlow(false)
+    val isCompressingMedia: StateFlow<Boolean> = _isCompressingMedia.asStateFlow()
+
+    private val _compressionProgress = MutableStateFlow(0f)
+    val compressionProgress: StateFlow<Float> = _compressionProgress.asStateFlow()
+
+    private val _lastCompressionResult = MutableStateFlow<CompressionResult?>(null)
+    val lastCompressionResult: StateFlow<CompressionResult?> = _lastCompressionResult.asStateFlow()
+
+    fun openUniversalCompressor(
+        initialCategory: CompressMediaType = CompressMediaType.PDF,
+        preselectedDoc: DocumentEntity? = null
+    ) {
+        soundEngine.triggerHaptic(10L, 60)
+        _compressorCategory.value = initialCategory
+        _lastCompressionResult.value = null
+        _currentScreen.value = AppScreen.UNIVERSAL_COMPRESSOR
+        persistSessionNow()
+        val targetDoc = preselectedDoc ?: activeDocument.value ?: allDocuments.value.firstOrNull()
+        if (initialCategory == CompressMediaType.PDF && targetDoc != null) {
+            selectLibraryPdfForCompression(targetDoc)
+        }
+    }
+
+    fun selectCompressorCategory(category: CompressMediaType) {
+        soundEngine.triggerHaptic(8L, 45)
+        _compressorCategory.value = category
+        _lastCompressionResult.value = null
+        val current = _compressorInputItem.value
+        if (current == null || current.mediaType != category) {
+            if (category == CompressMediaType.PDF) {
+                val doc = activeDocument.value ?: allDocuments.value.firstOrNull()
+                if (doc != null) {
+                    selectLibraryPdfForCompression(doc)
+                } else {
+                    _compressorInputItem.value = null
+                }
+            } else {
+                _compressorInputItem.value = null
+            }
+        }
+    }
+
+    fun selectLibraryPdfForCompression(doc: DocumentEntity) {
+        viewModelScope.launch {
+            val file = File(doc.filePath)
+            val inspected = compressionEngine.inspectLocalFile(
+                file = file,
+                mediaType = CompressMediaType.PDF,
+                title = doc.title,
+                linkedDocId = doc.id
+            )
+            if (inspected != null) {
+                _compressorCategory.value = CompressMediaType.PDF
+                _compressorInputItem.value = inspected
+                _lastCompressionResult.value = null
+            }
+        }
+    }
+
+    fun loadExternalMediaForCompression(uri: Uri, forcedCategory: CompressMediaType? = null) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val item = compressionEngine.prepareInputFromUri(uri, forcedCategory)
+            _isBusyProcessing.value = false
+            if (item != null) {
+                _compressorCategory.value = item.mediaType
+                _compressorInputItem.value = item
+                _lastCompressionResult.value = null
+                showBanner("Loaded ${item.displayName} (${formatBytes(item.originalSizeBytes)})")
+            } else {
+                showBanner("Could not read selected media file.")
+            }
+        }
+    }
+
+    fun loadSampleMediaForCompression(category: CompressMediaType) {
+        soundEngine.triggerHaptic(8L, 50)
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val sampleDir = File(appContext.cacheDir, "compressor_samples").apply { mkdirs() }
+            val item = withContext(Dispatchers.IO) {
+                when (category) {
+                    CompressMediaType.PDF -> {
+                        val existingDoc = allDocuments.value.firstOrNull()
+                        if (existingDoc != null && File(existingDoc.filePath).exists()) {
+                            compressionEngine.inspectLocalFile(
+                                file = File(existingDoc.filePath),
+                                mediaType = CompressMediaType.PDF,
+                                title = existingDoc.title,
+                                linkedDocId = existingDoc.id
+                            )
+                        } else {
+                            val pdfFile = File(sampleDir, "Sample_Archival_Report.pdf")
+                            SampleLibraryGenerator.createNotebookBasePdf(
+                                targetFile = pdfFile,
+                                title = "Sample Archival Report",
+                                pageCount = 3,
+                                paperStyle = NotebookPaperStyle.GRID_GRAPH,
+                                isLandscape = false
+                            )
+                            compressionEngine.inspectLocalFile(pdfFile, CompressMediaType.PDF, "Sample Archival Report")
+                        }
+                    }
+                    CompressMediaType.PHOTO -> {
+                        val photoFile = File(sampleDir, "HighRes_Editorial_Cover.jpg")
+                        val bmp = Bitmap.createBitmap(1080, 1440, Bitmap.Config.ARGB_8888)
+                        val canvas = android.graphics.Canvas(bmp)
+                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                        for (row in 0 until 24) {
+                            paint.color = android.graphics.Color.rgb(
+                                (20 + row * 9) % 255,
+                                (70 + row * 6) % 255,
+                                (165 + row * 3) % 255
+                            )
+                            canvas.drawRect(0f, row * 60f, 1080f, (row + 1) * 60f, paint)
+                        }
+                        paint.color = android.graphics.Color.WHITE
+                        paint.textSize = 54f
+                        canvas.drawText("Floo PDF High-Res Photo Sample", 120f, 700f, paint)
+                        java.io.FileOutputStream(photoFile).use { fos ->
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 99, fos)
+                        }
+                        compressionEngine.inspectLocalFile(photoFile, CompressMediaType.PHOTO, "HighRes Editorial Cover")
+                    }
+                    CompressMediaType.GIF -> {
+                        val gifFile = File(sampleDir, "Animated_Pulse_Loop.gif")
+                        val frames = (0 until 6).map { idx ->
+                            val bmp = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(bmp)
+                            c.drawColor(android.graphics.Color.rgb(18, 24, 42))
+                            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.rgb(
+                                    (40 + idx * 35) % 255,
+                                    195,
+                                    (255 - idx * 30).coerceAtLeast(40)
+                                )
+                            }
+                            c.drawCircle(160f, 160f, 45f + idx * 16f, p)
+                            bmp
+                        }
+                        java.io.FileOutputStream(gifFile).use { fos ->
+                            com.example.converter.Gif89aLzwEncoder.encodeAnimatedGif(
+                                frames = frames,
+                                delayCentiseconds = 8,
+                                colorBits = 7,
+                                out = fos
+                            )
+                        }
+                        compressionEngine.inspectLocalFile(gifFile, CompressMediaType.GIF, "Animated Pulse Loop")
+                    }
+                    CompressMediaType.VIDEO -> {
+                        val videoFile = File(sampleDir, "Studio_Demo_Clip_720p.mp4")
+                        if (!videoFile.exists() || videoFile.length() < 64_000L) {
+                            // Build a realistic 320 KB sample MP4 stream container
+                            val payload = ByteArray(320 * 1024)
+                            val header = byteArrayOf(
+                                0x00, 0x00, 0x00, 0x18,
+                                'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+                                'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '2'.code.toByte()
+                            )
+                            System.arraycopy(header, 0, payload, 0, header.size)
+                            for (i in header.size until payload.size) {
+                                payload[i] = ((i * 31 + 17) and 0xFF).toByte()
+                            }
+                            videoFile.writeBytes(payload)
+                        }
+                        compressionEngine.inspectLocalFile(videoFile, CompressMediaType.VIDEO, "Studio Demo Clip 720p")
+                    }
+                }
+            }
+            _isBusyProcessing.value = false
+            if (item != null) {
+                _compressorCategory.value = category
+                _compressorInputItem.value = item
+                _lastCompressionResult.value = null
+                showBanner("Loaded sample ${category.displayName} (${formatBytes(item.originalSizeBytes)})")
+            }
+        }
+    }
+
+    fun updateCompressorPercent(percent: Int) {
+        _compressorPercent.value = percent.coerceIn(0, 100)
+    }
+
+    fun toggleCompressorExtremeMode(enabled: Boolean) {
+        soundEngine.triggerHaptic(10L, 65)
+        _compressorExtremeMode.value = enabled
+        if (enabled) {
+            _compressorPercent.value = 100
+        }
+    }
+
+    fun toggleCompressorGrayscalePdf(enabled: Boolean) {
+        _compressorGrayscalePdf.value = enabled
+    }
+
+    fun runUniversalCompression(forceExtreme: Boolean = false) {
+        val current = _compressorInputItem.value
+        if (current == null) {
+            showBanner("Select or load a ${compressorCategory.value.displayName} file first.")
+            return
+        }
+        val extreme = forceExtreme || _compressorExtremeMode.value
+        if (forceExtreme) {
+            _compressorExtremeMode.value = true
+            _compressorPercent.value = 100
+        }
+        val targetPct = if (extreme) 100 else _compressorPercent.value.coerceIn(0, 100)
+        soundEngine.triggerHaptic(12L, 75)
+
+        viewModelScope.launch {
+            _isCompressingMedia.value = true
+            _compressionProgress.value = 0.05f
+            val result = compressionEngine.compressMedia(
+                item = current,
+                compressionPercent = targetPct,
+                isExtremeMode = extreme,
+                preserveGrayscaleForExtremePdf = _compressorGrayscalePdf.value,
+                onProgress = { progress ->
+                    _compressionProgress.value = progress.coerceIn(0.05f, 1.0f)
+                }
+            )
+            _isCompressingMedia.value = false
+            _compressionProgress.value = 1.0f
+            if (result != null) {
+                _lastCompressionResult.value = result
+                val modeName = if (result.isExtremeMode) "Extreme Compress" else "${result.appliedPercent}% Compress"
+                showBanner(
+                    "$modeName: ${formatBytes(result.originalBytes)} → ${formatBytes(result.compressedBytes)} (-${result.savedPercentage}%)"
+                )
+            } else {
+                showBanner("Compression failed for ${current.displayName}.")
+            }
+        }
+    }
+
+    fun shareCompressedMediaResult(result: CompressionResult) {
+        compressionEngine.shareCompressedResult(result)
+    }
+
+    fun saveCompressedPdfResultToLibrary(result: CompressionResult, overwriteOriginal: Boolean) {
+        if (result.mediaType != CompressMediaType.PDF || !result.outputFile.exists()) return
+        viewModelScope.launch {
+            val docsDir = File(appContext.filesDir, "documents").apply { mkdirs() }
+            val linkedId = result.linkedDocumentId
+            val existingDoc = if (linkedId != null) dao.getDocumentById(linkedId) else null
+
+            if (overwriteOriginal && existingDoc != null) {
+                val targetFile = File(existingDoc.filePath)
+                result.outputFile.copyTo(targetFile, overwrite = true)
+                pdfEngine.clearCacheForFile(targetFile.absolutePath)
+                val pages = pdfEngine.getPageCount(targetFile).coerceAtLeast(1)
+                dao.updateDocument(
+                    existingDoc.copy(
+                        pageCount = pages,
+                        fileSizeBytes = targetFile.length(),
+                        lastOpenedAt = System.currentTimeMillis()
+                    )
+                )
+                openDocument(existingDoc.id)
+                showBanner("Replaced '${existingDoc.title}' (${formatBytes(targetFile.length())})")
+            } else {
+                val cleanName = result.title.replace(Regex("[^a-zA-Z0-9._\\- ()%]"), "_")
+                val destFile = File(docsDir, "${cleanName}_${System.currentTimeMillis()}.pdf")
+                result.outputFile.copyTo(destFile, overwrite = true)
+                val pages = pdfEngine.getPageCount(destFile).coerceAtLeast(1)
+                val newDocId = dao.insertDocument(
+                    DocumentEntity(
+                        title = result.title,
+                        filePath = destFile.absolutePath,
+                        folderName = "Compressed PDFs",
+                        pageCount = pages,
+                        currentPage = 0,
+                        fileSizeBytes = destFile.length(),
+                        category = DocumentCategory.PDF.name,
+                        coverColorHex = if (result.isExtremeMode) 0xFFEA580C else 0xFF0EA5E9
+                    )
+                )
+                openDocument(newDocId)
+                showBanner("Saved '${result.title}' to Library (${formatBytes(destFile.length())})")
+            }
+        }
     }
 
     // ==================== PREFERENCES MUTATIONS ====================

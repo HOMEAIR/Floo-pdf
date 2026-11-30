@@ -232,6 +232,15 @@ fun FolioAppRoot(
     val statusBanner by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyProcessing.collectAsStateWithLifecycle()
 
+    val compressorCategory by viewModel.compressorCategory.collectAsStateWithLifecycle()
+    val compressorInputItem by viewModel.compressorInputItem.collectAsStateWithLifecycle()
+    val compressorPercent by viewModel.compressorPercent.collectAsStateWithLifecycle()
+    val compressorExtremeMode by viewModel.compressorExtremeMode.collectAsStateWithLifecycle()
+    val compressorGrayscalePdf by viewModel.compressorGrayscalePdf.collectAsStateWithLifecycle()
+    val isCompressingMedia by viewModel.isCompressingMedia.collectAsStateWithLifecycle()
+    val compressionProgress by viewModel.compressionProgress.collectAsStateWithLifecycle()
+    val lastCompressionResult by viewModel.lastCompressionResult.collectAsStateWithLifecycle()
+
     // Double-Tap Back to Close Physics (without fading root alpha to 0f so OS never snapshots a blank white frame)
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var showDoubleTapExitPill by remember { mutableStateOf(false) }
@@ -274,9 +283,22 @@ fun FolioAppRoot(
         }
     }
 
-    // 2. Zero-Permission Android Photo Picker for Image-to-PDF & Scanner
+    // 2. Zero-Permission Android Photo Picker for Image-to-PDF & Scanner (500+ Batch Capacity)
+    val maxPhotoPickerItems = remember {
+        val targetMax = com.example.converter.DocumentConverters.MAX_SCANNER_BATCH_PAGES
+        val osMax = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { android.provider.MediaStore.getPickImagesMaxLimit() }.getOrDefault(targetMax)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2
+        ) {
+            runCatching { android.provider.MediaStore.getPickImagesMaxLimit() }.getOrDefault(targetMax)
+        } else {
+            targetMax
+        }
+        minOf(targetMax, osMax).coerceAtLeast(2)
+    }
     val pickImagesLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(20)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxPhotoPickerItems)
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.addImagesFromUris(uris)
@@ -304,6 +326,48 @@ fun FolioAppRoot(
     ) { uri ->
         if (uri != null) {
             viewModel.importExternalDocumentForConversion(uri)
+        }
+    }
+
+    // 5. Zero-Permission Media & Document Pickers for 0..100% Universal Compressor
+    val pickCompressorPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadExternalMediaForCompression(uri, com.example.converter.CompressMediaType.PHOTO)
+        }
+    }
+
+    val pickCompressorVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadExternalMediaForCompression(uri, com.example.converter.CompressMediaType.VIDEO)
+        }
+    }
+
+    val pickCompressorDocOrGifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadExternalMediaForCompression(uri, compressorCategory)
+        }
+    }
+
+    val triggerCompressorPicker: (com.example.converter.CompressMediaType) -> Unit = { type ->
+        when (type) {
+            com.example.converter.CompressMediaType.PDF ->
+                pickCompressorDocOrGifLauncher.launch(arrayOf("application/pdf"))
+            com.example.converter.CompressMediaType.PHOTO ->
+                pickCompressorPhotoLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            com.example.converter.CompressMediaType.VIDEO ->
+                pickCompressorVideoLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            com.example.converter.CompressMediaType.GIF ->
+                pickCompressorDocOrGifLauncher.launch(arrayOf("image/gif", "image/*"))
         }
     }
 
@@ -346,7 +410,8 @@ fun FolioAppRoot(
                         settings = settings,
                         onRequestOpenPdfPicker = {
                             openPdfLauncher.launch(arrayOf("application/pdf"))
-                        }
+                        },
+                        onRequestPickCompressorMedia = triggerCompressorPicker
                     )
                 }
 
@@ -447,6 +512,33 @@ fun FolioAppRoot(
                         activeDocument = activeDocument,
                         allDocuments = allDocuments,
                         onOpenReader = { viewModel.navigateToScreen(AppScreen.READER_EDITOR) },
+                        onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
+                    )
+                }
+
+                AppScreen.UNIVERSAL_COMPRESSOR -> {
+                    com.example.ui.screens.UniversalCompressorScreen(
+                        allDocuments = allDocuments,
+                        activeCategory = compressorCategory,
+                        currentInput = compressorInputItem,
+                        compressionPercent = compressorPercent,
+                        isExtremeMode = compressorExtremeMode,
+                        grayscalePdfOptimize = compressorGrayscalePdf,
+                        isCompressing = isCompressingMedia,
+                        compressionProgress = compressionProgress,
+                        lastResult = lastCompressionResult,
+                        onSelectCategory = { viewModel.selectCompressorCategory(it) },
+                        onSelectLibraryPdf = { viewModel.selectLibraryPdfForCompression(it) },
+                        onPickExternalMedia = triggerCompressorPicker,
+                        onLoadSampleMedia = { viewModel.loadSampleMediaForCompression(it) },
+                        onUpdatePercent = { viewModel.updateCompressorPercent(it) },
+                        onToggleExtremeMode = { viewModel.toggleCompressorExtremeMode(it) },
+                        onToggleGrayscalePdf = { viewModel.toggleCompressorGrayscalePdf(it) },
+                        onStartCompression = { forceExtreme -> viewModel.runUniversalCompression(forceExtreme) },
+                        onShareResult = { viewModel.shareCompressedMediaResult(it) },
+                        onSaveCompressedPdfToLibrary = { res, overwrite ->
+                            viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
+                        },
                         onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
                     )
                 }

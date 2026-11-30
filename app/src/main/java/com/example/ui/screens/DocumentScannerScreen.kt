@@ -115,7 +115,7 @@ import java.util.concurrent.TimeUnit
 
 private enum class LiveScanMode(val label: String, val insetX: Float, val insetY: Float) {
     SINGLE("Single", 0.075f, 0.095f),
-    BATCH("Batch", 0.075f, 0.095f),
+    BATCH("Batch 500+", 0.075f, 0.095f),
     BOOK("Book Page", 0.055f, 0.07f),
     ID_CARD("ID Card", 0.09f, 0.28f)
 }
@@ -148,6 +148,7 @@ fun DocumentScannerScreen(
     var scanMode by remember { mutableStateOf(LiveScanMode.BATCH) }
     var activeFilter by remember { mutableStateOf(ScannerFilterMode.BLACK_AND_WHITE) }
     var autoCropEnabled by remember { mutableStateOf(true) }
+    var hdDeblurEnabled by remember { mutableStateOf(true) }
     var torchEnabled by remember { mutableStateOf(false) }
     var showGrid by remember { mutableStateOf(false) }
     var timerModeEnabled by remember { mutableStateOf(false) }
@@ -229,9 +230,13 @@ fun DocumentScannerScreen(
                             viewModel.addCapturedCameraBitmap(
                                 bitmap = bmp,
                                 filterMode = activeFilter,
-                                autoEdgeCrop = autoCropEnabled
+                                autoEdgeCrop = autoCropEnabled,
+                                deblur = if (hdDeblurEnabled) 0.94f else 0.35f,
+                                sharpen = if (hdDeblurEnabled) 0.72f else 0.45f
                             )
-                            viewModel.showBanner("Scanned page #${capturedPages.size + 1} (${activeFilter.displayName})")
+                            viewModel.showBanner(
+                                "Scanned #${capturedPages.size + 1}/${com.example.converter.DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} • ${activeFilter.displayName}${if (hdDeblurEnabled) " + HD Deblur" else ""}"
+                            )
                             if (scanMode == LiveScanMode.SINGLE) {
                                 viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF)
                             }
@@ -580,27 +585,56 @@ fun DocumentScannerScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
 
-                    // Compact Zoom Pill (1.0x -> 1.5x -> 2.0x)
-                    Surface(
-                        onClick = {
-                            cameraZoomRatio = when {
-                                cameraZoomRatio < 1.35f -> 1.5f
-                                cameraZoomRatio < 1.85f -> 2.0f
-                                else -> 1.0f
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = String.format(java.util.Locale.US, "%.1fx", cameraZoomRatio),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        // Compact Zoom Pill (1.0x -> 1.5x -> 2.0x)
+                        Surface(
+                            onClick = {
+                                cameraZoomRatio = when {
+                                    cameraZoomRatio < 1.35f -> 1.5f
+                                    cameraZoomRatio < 1.85f -> 2.0f
+                                    else -> 1.0f
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                        ) {
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1fx", cameraZoomRatio),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        // Batch 500+ & CamScanner HD Deblur Live Status Pill
+                        Surface(
+                            onClick = { hdDeblurEnabled = !hdDeblurEnabled },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (hdDeblurEnabled) Color(0xFF059669).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .border(
+                                    1.dp,
+                                    if (hdDeblurEnabled) Color(0xFF34D399) else Color.White.copy(alpha = 0.25f),
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .testTag("scanner_hd_deblur_toggle")
+                        ) {
+                            Text(
+                                text = "${capturedPages.size}/${com.example.converter.DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} • ${if (hdDeblurEnabled) "HD Deblur ON" else "Deblur OFF"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -853,13 +887,30 @@ private fun imageProxyToRotatedBitmap(image: ImageProxy): Bitmap? {
         val buffer = image.planes[0].buffer
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
-        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+
+        // Decode at Full HD+ resolution (maxDim = 2800px) so 500+ batch pages remain razor-sharp and memory-safe
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        var sampleSize = 1
+        val maxEdge = kotlin.math.max(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxEdge / sampleSize > 2800) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
         val rot = image.imageInfo.rotationDegrees
         if (rot == 0) {
             raw
         } else {
             val m = Matrix().apply { postRotate(rot.toFloat()) }
-            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+            val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+            if (rotated !== raw && !raw.isRecycled) {
+                raw.recycle()
+            }
+            rotated
         }
     } catch (_: Exception) {
         null

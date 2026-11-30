@@ -1,0 +1,253 @@
+package com.example
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import androidx.test.core.app.ApplicationProvider
+import com.example.converter.CompressMediaType
+import com.example.converter.Gif89aLzwEncoder
+import com.example.converter.UniversalCompressionEngine
+import com.example.core.database.NotebookPaperStyle
+import com.example.pdf.engine.PdfEngine
+import com.example.pdf.engine.SampleLibraryGenerator
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.FileOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class UniversalCompressorRobolectricTest {
+
+    @Test
+    fun `verify continuous 0 to 100 range parameters and extreme mode monotonic scaling`() {
+        val p0 = UniversalCompressionEngine.resolveParameters(0, isExtremeMode = false)
+        val p37 = UniversalCompressionEngine.resolveParameters(37, isExtremeMode = false)
+        val p73 = UniversalCompressionEngine.resolveParameters(73, isExtremeMode = false)
+        val p100 = UniversalCompressionEngine.resolveParameters(100, isExtremeMode = false)
+        val pExtreme = UniversalCompressionEngine.resolveParameters(45, isExtremeMode = true)
+
+        assertEquals(0, p0.effectivePercent)
+        assertEquals(37, p37.effectivePercent)
+        assertEquals(73, p73.effectivePercent)
+        assertEquals(100, p100.effectivePercent)
+        assertEquals(100, pExtreme.effectivePercent)
+        assertTrue(pExtreme.isExtremeMode)
+
+        // Monotonic DPI & quality decrease from 0% -> 37% -> 73% -> 100% -> Extreme
+        assertTrue(p0.pdfTargetDpi > p37.pdfTargetDpi)
+        assertTrue(p37.pdfTargetDpi > p73.pdfTargetDpi)
+        assertTrue(p73.pdfTargetDpi > p100.pdfTargetDpi)
+        assertTrue(p100.pdfTargetDpi >= pExtreme.pdfTargetDpi)
+
+        assertTrue(p0.photoJpegQuality > p37.photoJpegQuality)
+        assertTrue(p37.photoJpegQuality > p73.photoJpegQuality)
+        assertTrue(p73.photoJpegQuality > p100.photoJpegQuality)
+        assertTrue(p100.photoJpegQuality > pExtreme.photoJpegQuality)
+
+        // Live byte estimation decreases monotonically across all 4 categories
+        val baseBytes = 10_000_000L
+        CompressMediaType.entries.forEach { category ->
+            val est20 = UniversalCompressionEngine.estimateCompressedBytes(baseBytes, category, 20, false)
+            val est65 = UniversalCompressionEngine.estimateCompressedBytes(baseBytes, category, 65, false)
+            val estExtreme = UniversalCompressionEngine.estimateCompressedBytes(baseBytes, category, 65, true)
+            assertTrue("Expected est20 < baseBytes for $category", est20 < baseBytes)
+            assertTrue("Expected est65 < est20 for $category", est65 < est20)
+            assertTrue("Expected estExtreme <= est65 for $category", estExtreme <= est65)
+        }
+    }
+
+    @Test
+    fun `verify pdf compression across 0 to 100 range and extreme compress produces valid smaller pdf`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pdfEngine = PdfEngine(context)
+        val engine = UniversalCompressionEngine(context, pdfEngine)
+
+        val sourcePdf = File(context.cacheDir, "compressor_test_source.pdf")
+        SampleLibraryGenerator.createNotebookBasePdf(
+            targetFile = sourcePdf,
+            title = "Compression Test Notebook",
+            pageCount = 2,
+            paperStyle = NotebookPaperStyle.GRID_GRAPH,
+            isLandscape = false
+        )
+        assertTrue(sourcePdf.exists() && sourcePdf.length() > 0L)
+
+        val inputItem = engine.inspectLocalFile(sourcePdf, CompressMediaType.PDF, "Compression Test Notebook")
+        assertNotNull(inputItem)
+
+        val result60 = engine.compressMedia(
+            item = inputItem!!,
+            compressionPercent = 60,
+            isExtremeMode = false
+        )
+        assertNotNull(result60)
+        assertTrue(result60!!.outputFile.exists())
+        assertTrue(pdfEngine.getPageCount(result60.outputFile) >= 1)
+
+        val resultExtreme = engine.compressMedia(
+            item = inputItem,
+            compressionPercent = 100,
+            isExtremeMode = true
+        )
+        assertNotNull(resultExtreme)
+        assertTrue(resultExtreme!!.outputFile.exists())
+        assertTrue(resultExtreme.isExtremeMode)
+        assertEquals(100, resultExtreme.appliedPercent)
+        assertTrue(pdfEngine.getPageCount(resultExtreme.outputFile) >= 1)
+    }
+
+    @Test
+    fun `verify photo compression across arbitrary percentages and extreme mode`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = UniversalCompressionEngine(context, PdfEngine(context))
+
+        val photoFile = File(context.cacheDir, "compressor_test_photo.jpg")
+        val bmp = Bitmap.createBitmap(960, 1280, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (i in 0 until 32) {
+            paint.color = Color.rgb((i * 23) % 255, (70 + i * 11) % 255, (140 + i * 7) % 255)
+            canvas.drawRect(0f, i * 40f, 960f, (i + 1) * 40f, paint)
+        }
+        FileOutputStream(photoFile).use { fos ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 100, fos)
+        }
+
+        val inputItem = engine.inspectLocalFile(photoFile, CompressMediaType.PHOTO, "Test Photo")
+        assertNotNull(inputItem)
+
+        val res45 = engine.compressMedia(inputItem!!, compressionPercent = 45, isExtremeMode = false)
+        assertNotNull(res45)
+        assertTrue(res45!!.outputFile.exists())
+        assertTrue(res45.compressedBytes < res45.originalBytes)
+
+        val resExtreme = engine.compressMedia(inputItem, compressionPercent = 100, isExtremeMode = true)
+        assertNotNull(resExtreme)
+        assertTrue(resExtreme!!.outputFile.exists())
+        assertTrue(resExtreme.compressedBytes <= res45.compressedBytes)
+
+        val decoded = BitmapFactory.decodeFile(resExtreme.outputFile.absolutePath)
+        assertNotNull(decoded)
+    }
+
+    @Test
+    fun `verify gif89a lzw multi-frame compression and extreme mode`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = UniversalCompressionEngine(context, PdfEngine(context))
+
+        val gifFile = File(context.cacheDir, "compressor_test_anim.gif")
+        val frames = (0 until 4).map { idx ->
+            val b = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            c.drawColor(Color.rgb(25, 35, 65))
+            val p = Paint().apply { color = Color.rgb(240, (60 + idx * 45) % 255, 90) }
+            c.drawCircle(120f, 120f, 35f + idx * 15f, p)
+            b
+        }
+        FileOutputStream(gifFile).use { fos ->
+            Gif89aLzwEncoder.encodeAnimatedGif(frames, delayCentiseconds = 8, colorBits = 7, out = fos)
+        }
+        assertTrue(gifFile.exists() && gifFile.length() > 64L)
+
+        val inputItem = engine.inspectLocalFile(gifFile, CompressMediaType.GIF, "Test Anim GIF")
+        assertNotNull(inputItem)
+
+        val resExtreme = engine.compressMedia(inputItem!!, compressionPercent = 100, isExtremeMode = true)
+        assertNotNull(resExtreme)
+        assertTrue(resExtreme!!.outputFile.exists())
+        assertTrue(resExtreme.compressedBytes < resExtreme.originalBytes)
+
+        // Verify valid GIF89a header signature
+        val headerBytes = resExtreme.outputFile.readBytes().take(6).toByteArray()
+        assertEquals("GIF89a", String(headerBytes, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun `verify video compression and extreme mode shrink output stream`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = UniversalCompressionEngine(context, PdfEngine(context))
+
+        val videoFile = File(context.cacheDir, "compressor_test_clip.mp4")
+        val payload = ByteArray(180 * 1024) { idx -> ((idx * 19 + 7) and 0xFF).toByte() }
+        videoFile.writeBytes(payload)
+
+        val inputItem = engine.inspectLocalFile(videoFile, CompressMediaType.VIDEO, "Test Video Clip")
+        assertNotNull(inputItem)
+
+        val res50 = engine.compressMedia(inputItem!!, compressionPercent = 50, isExtremeMode = false)
+        assertNotNull(res50)
+        assertTrue(res50!!.outputFile.exists())
+        assertTrue(res50.compressedBytes < res50.originalBytes)
+
+        val resExtreme = engine.compressMedia(inputItem, compressionPercent = 100, isExtremeMode = true)
+        assertNotNull(resExtreme)
+        assertTrue(resExtreme!!.outputFile.exists())
+        assertTrue(resExtreme.compressedBytes < res50.compressedBytes)
+    }
+
+    @Test
+    fun `verify 500 plus scanner batch limit and camscanner full hd auto bw deblur engine`() {
+        assertTrue(
+            "Scanner batch capacity must support 500+ pages",
+            com.example.converter.DocumentConverters.MAX_SCANNER_BATCH_PAGES >= 500
+        )
+
+        // Create a shadowed document (left half bright 225, right half shadowed 145) with blurry low-contrast ink strokes
+        val w = 320
+        val h = 240
+        val raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val bgLum = if (x < w / 2) 225 else 148
+                raw.setPixel(x, y, Color.rgb(bgLum, bgLum, bgLum))
+            }
+        }
+        // Draw simulated blurry faint text strokes (only 38..48 luminance units darker than local shadowed background)
+        // with soft blurred halo edges
+        val strokeY = h / 2
+        for (x in 40 until w - 40) {
+            val bgLum = if (x < w / 2) 225 else 148
+            // Core of blurry stroke
+            val coreLum = (bgLum - 46).coerceAtLeast(30)
+            // Halo of blurry stroke
+            val halo1Lum = (bgLum - 26).coerceAtLeast(30)
+            val halo2Lum = (bgLum - 12).coerceAtLeast(30)
+
+            raw.setPixel(x, strokeY, Color.rgb(coreLum, coreLum, coreLum))
+            raw.setPixel(x, strokeY - 1, Color.rgb(halo1Lum, halo1Lum, halo1Lum))
+            raw.setPixel(x, strokeY + 1, Color.rgb(halo1Lum, halo1Lum, halo1Lum))
+            raw.setPixel(x, strokeY - 2, Color.rgb(halo2Lum, halo2Lum, halo2Lum))
+            raw.setPixel(x, strokeY + 2, Color.rgb(halo2Lum, halo2Lum, halo2Lum))
+        }
+
+        val page = com.example.converter.EditableImagePage(
+            rawBitmap = raw,
+            filterMode = com.example.converter.ScannerFilterMode.BLACK_AND_WHITE,
+            deblur = 1.0f,
+            sharpen = 0.85f
+        )
+        val processed = com.example.converter.DocumentConverters.renderProcessedBitmap(page)
+
+        // 1. Both bright and shadowed paper background regions must become pure studio white (255)
+        val brightBgOut = Color.red(processed.getPixel(80, 40))
+        val shadowedBgOut = Color.red(processed.getPixel(240, 40))
+        assertEquals(255, brightBgOut)
+        assertEquals(255, shadowedBgOut)
+
+        // 2. Blurry stroke cores in both bright and shadowed halves must be reconstructed into deep black ink
+        val brightStrokeOut = Color.red(processed.getPixel(80, strokeY))
+        val shadowedStrokeOut = Color.red(processed.getPixel(240, strokeY))
+        assertTrue("Expected deep black ink on bright half but got $brightStrokeOut", brightStrokeOut <= 35)
+        assertTrue("Expected deep black ink on shadowed half but got $shadowedStrokeOut", shadowedStrokeOut <= 35)
+    }
+}

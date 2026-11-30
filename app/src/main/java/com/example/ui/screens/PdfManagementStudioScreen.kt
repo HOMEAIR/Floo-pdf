@@ -303,6 +303,12 @@ fun PdfManagementStudioScreen(
                     QualityReorganizerShareTab(
                         doc = doc,
                         overwriteOriginal = overwriteOriginal,
+                        onLaunchUniversalCompressor = {
+                            viewModel.openUniversalCompressor(
+                                initialCategory = com.example.converter.CompressMediaType.PDF,
+                                preselectedDoc = doc
+                            )
+                        },
                         onReorganize = { dpi, colorMode, quality ->
                             viewModel.reorganizeDocumentQuality(doc, dpi, colorMode, quality, overwriteOriginal)
                         },
@@ -801,6 +807,7 @@ private fun PasswordSecurityTab(
 private fun QualityReorganizerShareTab(
     doc: DocumentEntity,
     overwriteOriginal: Boolean,
+    onLaunchUniversalCompressor: () -> Unit = {},
     onReorganize: (targetDpi: Int, colorMode: PdfReorgColorMode, jpegQuality: Float) -> Unit,
     onFlattenAnnotations: () -> Unit,
     onShare: () -> Unit,
@@ -824,6 +831,38 @@ private fun QualityReorganizerShareTab(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "0–100% Ultra & Extreme Compressor Studio",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Compress PDF, Photo, Video & Animated GIFs at any exact 0–100% range or 1-tap Extreme Compress.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onLaunchUniversalCompressor,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("studio_launch_universal_compressor_button")
+                ) {
+                    Icon(Icons.Default.Compress, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open 0–100% & Extreme Compressor")
+                }
+            }
+        }
+
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
