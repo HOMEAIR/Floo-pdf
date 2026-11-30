@@ -1567,6 +1567,121 @@ object DocumentConverters {
     }
 
     /**
+     * Optical Laplacian-Variance Focus Sharpness Detector strictly inside the active Focus Box [quad].
+     * Returns a normalized optical focus sharpness score in [0.0f..1.0f] so Live Scanner can measure
+     * real-time text clarity inside the box and automatically re-trigger CameraX AF whenever text is soft.
+     */
+    fun computeFocusSharpnessScore(src: Bitmap, quad: PerspectiveQuad): Float {
+        val w = src.width
+        val h = src.height
+        if (w < 24 || h < 24) return 0.5f
+
+        val minX = (min(quad.tlX, quad.blX) * w).toInt().coerceIn(2, w - 3)
+        val maxX = (max(quad.trX, quad.brX) * w).toInt().coerceIn(minX + 4, w - 3)
+        val minY = (min(quad.tlY, quad.trY) * h).toInt().coerceIn(2, h - 3)
+        val maxY = (max(quad.blY, quad.brY) * h).toInt().coerceIn(minY + 4, h - 3)
+
+        val stepX = max(1, (maxX - minX) / 48)
+        val stepY = max(1, (maxY - minY) / 48)
+
+        fun lum(x: Int, y: Int): Int {
+            val c = src.getPixel(x, y)
+            return (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+        }
+
+        var lapSumSq = 0.0
+        var count = 0
+        var y = minY + 1
+        while (y < maxY - 1) {
+            var x = minX + 1
+            while (x < maxX - 1) {
+                val center = lum(x, y)
+                val lap = (4 * center - lum(x - 1, y) - lum(x + 1, y) - lum(x, y - 1) - lum(x, y + 1)).toDouble()
+                lapSumSq += lap * lap
+                count++
+                x += stepX
+            }
+            y += stepY
+        }
+        if (count == 0) return 0.5f
+        val variance = lapSumSq / count.toDouble()
+        // Calibrated for 168x224 preview frames of printed books/documents:
+        // Soft/blurry frames yield variance ~30..140; razor-sharp printed pages yield ~350..1400+.
+        return (kotlin.math.sqrt(variance).toFloat() / 24f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Exact Inverse Viewport Projection: maps a normalized [0..1] Focus Box quad from the visible
+     * [PreviewView] (rendered with `PreviewView.ScaleType.FILL_CENTER`) into the exact corresponding
+     * normalized [0..1] quad inside the full-resolution upright captured [Bitmap].
+     */
+    fun mapPreviewQuadToCaptureQuad(
+        previewQuad: PerspectiveQuad,
+        previewWidth: Int,
+        previewHeight: Int,
+        captureWidth: Int,
+        captureHeight: Int
+    ): PerspectiveQuad {
+        if (previewWidth <= 16 || previewHeight <= 16 || captureWidth <= 16 || captureHeight <= 16) {
+            return previewQuad
+        }
+        val capAspect = captureWidth.toFloat() / captureHeight.toFloat()
+        val viewAspect = previewWidth.toFloat() / previewHeight.toFloat()
+
+        val cropXMin: Float
+        val cropXSpan: Float
+        val cropYMin: Float
+        val cropYSpan: Float
+        if (viewAspect < capAspect) {
+            // Viewfinder is narrower/taller than camera capture: height maps 1:1, width is center-cropped
+            cropXSpan = (viewAspect / capAspect).coerceIn(0.35f, 1f)
+            cropXMin = (1f - cropXSpan) * 0.5f
+            cropYMin = 0f
+            cropYSpan = 1f
+        } else {
+            // Viewfinder is wider/shorter than camera capture: width maps 1:1, height is center-cropped
+            cropXMin = 0f
+            cropXSpan = 1f
+            cropYSpan = (capAspect / viewAspect).coerceIn(0.35f, 1f)
+            cropYMin = (1f - cropYSpan) * 0.5f
+        }
+
+        fun mapX(vx: Float): Float = (cropXMin + vx.coerceIn(0f, 1f) * cropXSpan).coerceIn(0f, 1f)
+        fun mapY(vy: Float): Float = (cropYMin + vy.coerceIn(0f, 1f) * cropYSpan).coerceIn(0f, 1f)
+
+        return PerspectiveQuad(
+            tlX = mapX(previewQuad.tlX),
+            tlY = mapY(previewQuad.tlY),
+            trX = mapX(previewQuad.trX),
+            trY = mapY(previewQuad.trY),
+            brX = mapX(previewQuad.brX),
+            brY = mapY(previewQuad.brY),
+            blX = mapX(previewQuad.blX),
+            blY = mapY(previewQuad.blY)
+        )
+    }
+
+    /**
+     * Strictly crops & perspective-dewarps [capturedBitmap] so ONLY the document region strictly inside
+     * the live viewfinder [previewQuad] Focus Box is extracted — ZERO pixels outside the Focus Box ever leak into the scan!
+     */
+    fun cropStrictlyToFocusBox(
+        capturedBitmap: Bitmap,
+        previewQuad: PerspectiveQuad,
+        previewWidth: Int,
+        previewHeight: Int
+    ): Bitmap {
+        val captureQuad = mapPreviewQuadToCaptureQuad(
+            previewQuad = previewQuad,
+            previewWidth = previewWidth,
+            previewHeight = previewHeight,
+            captureWidth = capturedBitmap.width,
+            captureHeight = capturedBitmap.height
+        )
+        return warpPerspectiveQuad(capturedBitmap, captureQuad)
+    }
+
+    /**
      * Estimates 3D Cylindrical Book-Page Curl vertical baseline profile across 9 horizontal columns
      * inside the dewarped coordinate space so curved textbook pages near the book spine are flattened
      * into straight horizontal text lines during perspective warping.

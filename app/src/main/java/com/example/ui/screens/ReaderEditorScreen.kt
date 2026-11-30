@@ -880,12 +880,15 @@ fun ReaderEditorScreen(
                 )
         ) {
             val pageStep = if (effectiveDoubleSpread) 2 else 1
+            val canHoldSwipeTurnNext = currentPageIndex + pageStep < totalPages
+            val canHoldSwipeTurnPrev = currentPageIndex > 0
             val handleHoldSwipeTurnNextPage: () -> Unit = {
-                if (currentPageIndex + 1 < totalPages) {
+                if (currentPageIndex + pageStep < totalPages) {
                     val nextIdx = (currentPageIndex + pageStep).coerceAtMost(totalPages - 1)
                     resolvePageBitmapSync(nextIdx)
                     resolvePageBitmapSync(nextIdx + 1)
                     resolvePageBitmapSync(nextIdx + 2)
+                    resolvePageBitmapSync(nextIdx + 3)
                     viewModel.setCurrentPage(nextIdx, playSound = true, isFastTurn = false)
                 }
             }
@@ -894,7 +897,24 @@ fun ReaderEditorScreen(
                     val prevIdx = (currentPageIndex - pageStep).coerceAtLeast(0)
                     resolvePageBitmapSync(prevIdx)
                     resolvePageBitmapSync(prevIdx - 1)
+                    resolvePageBitmapSync(prevIdx - 2)
                     resolvePageBitmapSync(prevIdx + 1)
+                    viewModel.setCurrentPage(prevIdx, playSound = true, isFastTurn = false)
+                }
+            }
+            val handlePagerHoldSwipeNext: () -> Unit = {
+                if (currentPageIndex + 1 < totalPages) {
+                    val nextIdx = (currentPageIndex + 1).coerceAtMost(totalPages - 1)
+                    resolvePageBitmapSync(nextIdx)
+                    resolvePageBitmapSync(nextIdx + 1)
+                    viewModel.setCurrentPage(nextIdx, playSound = true, isFastTurn = false)
+                }
+            }
+            val handlePagerHoldSwipePrev: () -> Unit = {
+                if (currentPageIndex > 0) {
+                    val prevIdx = (currentPageIndex - 1).coerceAtLeast(0)
+                    resolvePageBitmapSync(prevIdx)
+                    resolvePageBitmapSync(prevIdx - 1)
                     viewModel.setCurrentPage(prevIdx, playSound = true, isFastTurn = false)
                 }
             }
@@ -1010,8 +1030,11 @@ fun ReaderEditorScreen(
                                     onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                     isInfiniteCanvas = isNotebookDoc,
                                     notebookPaperStyle = parsedPaperStyle,
-                                    onTurnNextPage = handleHoldSwipeTurnNextPage,
-                                    onTurnPrevPage = handleHoldSwipeTurnPrevPage
+                                    onTurnNextPage = handlePagerHoldSwipeNext,
+                                    onTurnPrevPage = handlePagerHoldSwipePrev,
+                                    canTurnNext = currentPageIndex + 1 < totalPages,
+                                    canTurnPrev = currentPageIndex > 0,
+                                    animatePageTurnCurl = false
                                 )
                             }
                         }
@@ -1088,8 +1111,11 @@ fun ReaderEditorScreen(
                                     onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                     isInfiniteCanvas = isNotebookDoc,
                                     notebookPaperStyle = parsedPaperStyle,
-                                    onTurnNextPage = handleHoldSwipeTurnNextPage,
-                                    onTurnPrevPage = handleHoldSwipeTurnPrevPage
+                                    onTurnNextPage = handlePagerHoldSwipeNext,
+                                    onTurnPrevPage = handlePagerHoldSwipePrev,
+                                    canTurnNext = currentPageIndex + 1 < totalPages,
+                                    canTurnPrev = currentPageIndex > 0,
+                                    animatePageTurnCurl = false
                                 )
                             }
                         }
@@ -1160,7 +1186,10 @@ fun ReaderEditorScreen(
                                 isInfiniteCanvas = isNotebookDoc,
                                 notebookPaperStyle = parsedPaperStyle,
                                 onTurnNextPage = handleHoldSwipeTurnNextPage,
-                                onTurnPrevPage = handleHoldSwipeTurnPrevPage
+                                onTurnPrevPage = handleHoldSwipeTurnPrevPage,
+                                canTurnNext = canHoldSwipeTurnNext,
+                                canTurnPrev = canHoldSwipeTurnPrev,
+                                animatePageTurnCurl = true
                             )
                         }
                     }

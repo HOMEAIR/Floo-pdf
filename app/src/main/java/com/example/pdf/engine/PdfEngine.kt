@@ -1207,25 +1207,25 @@ class PdfEngine(private val context: Context) {
         val pressureMod = avgPressure.coerceIn(0.62f, 1.24f)
         val tiltWidthBoost = if (avgTilt > 0.15f) 1.0f + sin(avgTilt.toDouble()).toFloat() * 0.32f else 1.0f
 
-        // Pass 1: Outer fibrous paper-tooth grain rim (single continuous path -> ZERO internal cap dots!)
+        // Pass 1: Outer fibrous paper-tooth grain rim (deterministic world-space BitmapShader -> ZERO path jitter on lift!)
         val edgeAlpha = (baseAlpha * 0.72f * pressureMod.coerceIn(0.75f, 1.12f)).toInt().coerceIn(2, 225)
         val edgeTint = Color.argb(edgeAlpha, r, g, b)
         val edgePaint = sc.edgePaint.apply {
             strokeWidth = (scaledStroke * 1.18f * pressureMod * tiltWidthBoost).coerceAtLeast(1.8f)
             shader = pencilEdgeGrainShader
             colorFilter = sc.getEdgeColorFilter(edgeTint)
-            pathEffect = pencilOuterDiscreteEffect
+            pathEffect = null
         }
         canvas.drawPath(fullPath, edgePaint)
 
-        // Pass 2: Dense micro-porous graphite lead core (single continuous path -> ZERO internal cap dots!)
+        // Pass 2: Dense micro-porous graphite lead core (deterministic world-space BitmapShader -> 100% live-to-saved parity!)
         val coreAlpha = (baseAlpha * 0.94f * pressureMod.coerceIn(0.80f, 1.06f)).toInt().coerceIn(2, 252)
         val coreTint = Color.argb(coreAlpha, r, g, b)
         val corePaint = sc.corePaint.apply {
             strokeWidth = (scaledStroke * 0.88f * pressureMod).coerceAtLeast(1.3f)
             shader = pencilCoreGrainShader
             colorFilter = sc.getCoreColorFilter(coreTint)
-            pathEffect = pencilCoreDiscreteEffect
+            pathEffect = null
         }
         canvas.drawPath(fullPath, corePaint)
     }

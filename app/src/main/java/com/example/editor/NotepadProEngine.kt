@@ -1145,25 +1145,25 @@ object NaturalHandwritingEngine {
 
     /**
      * Applies tool-specific natural entry & exit taper envelope to a finished stroke
-     * so that the saved points encode the exact same calligraphy taper rendered during live drawing.
+     * strictly preserving the exact live vertex list so that the saved stroke matches the live stroke
+     * 1:1 with ZERO geometric shift or jump on finger lift.
      */
     fun applyDeterministicStrokeTaper(
         points: List<NormalizedPoint>,
         tool: AnnotationToolType
     ): List<NormalizedPoint> {
-        val simplified = simplifyStrokePreservingCurves(points)
-        if (simplified.size < 5) return simplified
+        if (points.size < 5) return points
         if (tool != AnnotationToolType.PEN &&
             tool != AnnotationToolType.FOUNTAIN_PEN &&
             tool != AnnotationToolType.PENCIL &&
             tool != AnnotationToolType.MARKER
         ) {
-            return simplified
+            return points
         }
-        val n = simplified.size
+        val n = points.size
         val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN
         val isPencil = tool == AnnotationToolType.PENCIL
-        return simplified.mapIndexed { i, pt ->
+        return points.mapIndexed { i, pt ->
             val env = when {
                 isPencil -> when {
                     i == 0 -> 0.72f

@@ -192,6 +192,76 @@ fun PhysicalBookCurlView(
         curlUnderRightBitmap = null
     }
 
+    fun triggerAnimatedHoldSwipeTurn(forward: Boolean, swipeYNorm: Float) {
+        if (forward && !latestCanTurnNext) return
+        if (!forward && !latestCanTurnPrev) return
+        pendingSingleTapJob?.cancel()
+        curlAnimJob?.cancel()
+        boostRefreshRate()
+
+        val curBmp = pendingLandingBitmap ?: latestCurrentBitmap
+        val curRightBmp = pendingLandingRightBitmap ?: latestRightSpreadBitmap
+        val resolvedAnchorY = if (swipeYNorm > 0.5f) 1f else 0f
+        isTurningForward = forward
+        anchorCornerY = resolvedAnchorY
+
+        if (forward) {
+            curlTopBitmap = curBmp
+            curlRightBitmap = curRightBmp
+            curlUnderBitmap = latestNextBitmap
+            curlUnderRightBitmap = latestNextRightSpreadBitmap
+        } else {
+            curlTopBitmap = latestPrevBitmap
+            curlRightBitmap = latestPrevRightSpreadBitmap
+            curlUnderBitmap = curBmp
+            curlUnderRightBitmap = curRightBmp
+        }
+
+        val swipeSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 165f)
+        val swipeSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 145f)
+
+        curlAnimJob = scope.launch {
+            rubberScaleAnim.snapTo(1f)
+            rubberPanXAnim.snapTo(0f)
+            rubberPanYAnim.snapTo(0f)
+            if (forward) {
+                curlXAnim.snapTo(0.94f)
+                curlYAnim.snapTo(if (resolvedAnchorY > 0.5f) 0.88f else 0.12f)
+                isCurling = true
+                val jY = launch {
+                    curlYAnim.animateTo(
+                        targetValue = if (resolvedAnchorY > 0.5f) 0.62f else 0.38f,
+                        animationSpec = swipeSpringY
+                    )
+                }
+                curlXAnim.animateTo(
+                    targetValue = -1.03f,
+                    animationSpec = swipeSpringX,
+                    initialVelocity = -1.85f
+                )
+                jY.cancel()
+                finishTurnNextSeamless(isFast = false)
+            } else {
+                curlXAnim.snapTo(-0.96f)
+                curlYAnim.snapTo(if (resolvedAnchorY > 0.5f) 0.72f else 0.28f)
+                isCurling = true
+                val jY = launch {
+                    curlYAnim.animateTo(
+                        targetValue = resolvedAnchorY,
+                        animationSpec = swipeSpringY
+                    )
+                }
+                curlXAnim.animateTo(
+                    targetValue = 1.005f,
+                    animationSpec = swipeSpringX,
+                    initialVelocity = 1.85f
+                )
+                jY.cancel()
+                finishTurnPrevSeamless(isFast = false)
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -250,29 +320,38 @@ fun PhysicalBookCurlView(
                                     secondFingerId = secondChange.id
                                     secondStartPos = secondChange.position
                                     secondDownDelayMs = (System.currentTimeMillis() - firstDownMs).coerceAtLeast(0L)
-                                } else if (secondChange.id == secondFingerId && !holdSwipePageTurnTriggered) {
+                                }
+                                if (secondChange.id == secondFingerId && !holdSwipePageTurnTriggered) {
                                     val swipeDx = secondChange.position.x - secondStartPos.x
                                     val swipeDy = secondChange.position.y - secondStartPos.y
-                                    val swipeDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
-                                        secondFingerDelayMs = secondDownDelayMs,
-                                        anchorMovedPx = maxAnchorDriftPx,
-                                        swipeDx = swipeDx,
-                                        swipeDy = swipeDy
-                                    )
-                                    if (swipeDir != 0) {
-                                        holdSwipePageTurnTriggered = true
-                                        pinchDetected = true
-                                        if (isCurling) {
-                                            curlAnimJob?.cancel()
-                                            cancelCurlCleanly()
+                                    val isAnchorHeld = secondDownDelayMs in 0L..4000L && maxAnchorDriftPx <= 48f && !handedOffZoom
+                                    if (isAnchorHeld) {
+                                        val swipeDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
+                                            secondFingerDelayMs = secondDownDelayMs,
+                                            anchorMovedPx = maxAnchorDriftPx,
+                                            swipeDx = swipeDx,
+                                            swipeDy = swipeDy
+                                        )
+                                        if (swipeDir != 0) {
+                                            holdSwipePageTurnTriggered = true
+                                            pinchDetected = true
+                                            val swipeNormY = ((secondChange.position.y - bookTopPx) / bh).coerceIn(0.12f, 0.88f)
+                                            triggerAnimatedHoldSwipeTurn(
+                                                forward = swipeDir > 0,
+                                                swipeYNorm = swipeNormY
+                                            )
+                                            event.changes.forEach { it.consume() }
+                                            continue
                                         }
-                                        if (swipeDir > 0 && latestCanTurnNext) {
-                                            finishTurnNextSeamless(isFast = false)
-                                        } else if (swipeDir < 0 && latestCanTurnPrev) {
-                                            finishTurnPrevSeamless(isFast = false)
+                                        // Suppress premature rubber-band pinch distortion while Finger 1 is deliberately held still
+                                        // and Finger 2 is initiating a horizontal page-turn swipe
+                                        val isLikelyHoldSwipe =
+                                            (abs(swipeDx) > 10f && abs(swipeDx) > abs(swipeDy) * 1.15f) ||
+                                                (secondDownDelayMs >= 110L && abs(swipeDy) < 76f)
+                                        if (isLikelyHoldSwipe) {
+                                            event.changes.forEach { it.consume() }
+                                            continue
                                         }
-                                        event.changes.forEach { it.consume() }
-                                        continue
                                     }
                                 }
                             }
@@ -352,7 +431,12 @@ fun PhysicalBookCurlView(
                                     curlRightBitmap = curRightBmp
                                     curlUnderBitmap = latestNextBitmap
                                     curlUnderRightBitmap = latestNextRightSpreadBitmap
-                                    val initX = ((change.position.x - bookLeftPx) / bw).coerceIn(0.65f, 0.99f)
+                                    val curNorm = ((change.position.x - bookLeftPx) / bw).coerceIn(0f, 1f)
+                                    val initX = if (latestIsDoubleSpread) {
+                                        (curNorm * 1.98f - 0.98f).coerceIn(0.35f, 0.99f)
+                                    } else {
+                                        curNorm.coerceIn(0.65f, 0.99f)
+                                    }
                                     smoothCurlX = initX
                                 } else {
                                     curlTopBitmap = latestPrevBitmap
@@ -381,10 +465,10 @@ fun PhysicalBookCurlView(
                             boostRefreshRate()
                             val curNormX = ((change.position.x - bookLeftPx) / bw).coerceIn(-0.96f, 0.995f)
                             val curNormY = ((change.position.y - bookTopPx) / bh).coerceIn(0.03f, 0.97f)
-                            val rawTargetX = if (forwardDirection) {
+                            val rawTargetX = if (forwardDirection && !latestIsDoubleSpread) {
                                 curNormX
                             } else {
-                                // Smooth full-width pull from left spine (-0.98) to right edge (+0.98)
+                                // Smooth full-width pull across the entire spread / backward page (-0.98 to +0.985)
                                 (curNormX * 1.98f - 0.98f).coerceIn(-0.98f, 0.985f)
                             }
                             // Supple low-pass paper inertia smoothing so corner follows finger like real velvety paper
@@ -517,7 +601,7 @@ fun PhysicalBookCurlView(
 
                         curlAnimJob?.cancel()
                         if (isTurningForward) {
-                            val shouldComplete = velocityX < -380f || curlXAnim.value < 0.42f
+                            val shouldComplete = velocityX < -380f || curlXAnim.value < (if (latestIsDoubleSpread) 0.15f else 0.42f)
                             curlAnimJob = scope.launch {
                                 boostRefreshRate()
                                 if (shouldComplete) {
@@ -840,7 +924,7 @@ private fun drawSpineAndGutterShadows(
     }
 }
 
-private fun render3DPageCurlGeometry(
+internal fun render3DPageCurlGeometry(
     canvas: android.graphics.Canvas,
     topBmp: Bitmap?,
     underBmp: Bitmap?,
@@ -902,7 +986,9 @@ private fun render3DPageCurlGeometry(
     val spineX = if (isDoubleSpread) w * 0.5f else 0f
     val pageSpanW = w - spineX
 
-    var tx = (normCurlX * w).coerceIn(spineX - pageSpanW * 0.995f, w * 0.996f)
+    // Map [-1, +1] linearly across [0, w] in 2-page spread so the page flips smoothly across the full spread width with zero stall!
+    val mappedCurlX = if (isDoubleSpread) ((normCurlX + 1f) * 0.5f) * w else normCurlX * w
+    var tx = mappedCurlX.coerceIn(spineX - pageSpanW * 0.995f, w * 0.996f)
     var ty = (normCurlY * h).coerceIn(h * 0.015f, h * 0.985f)
 
     // Spine binding radius constraint so the page never tears away from the spine

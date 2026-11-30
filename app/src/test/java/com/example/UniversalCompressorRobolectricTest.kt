@@ -387,17 +387,26 @@ class UniversalCompressorRobolectricTest {
         )
         org.junit.Assert.assertNull("Expected lookahead damping at sharp 90-degree corner", predictedCorner)
 
-        // Verify collinear vertex decimation keeps 120Hz committed strokes ultra-lightweight
+        // Verify applyDeterministicStrokeTaper preserves 100% exact vertex count & (x, y) coordinates so ink NEVER jumps on touch release!
         val denseCollinear = (0..120).map { idx ->
             com.example.core.database.NormalizedPoint(0.10f + idx * 0.005f, 0.30f, 0.8f)
         }
-        val taperedSimplified = com.example.editor.NaturalHandwritingEngine.applyDeterministicStrokeTaper(
+        val taperedExact = com.example.editor.NaturalHandwritingEngine.applyDeterministicStrokeTaper(
             points = denseCollinear,
             tool = com.example.core.database.AnnotationToolType.PEN
         )
+        assertEquals(
+            "Expected vertex-preserving taper to keep exact live vertex count (121) so stroke never shifts on lift",
+            denseCollinear.size,
+            taperedExact.size
+        )
+        assertEquals(denseCollinear[60].x, taperedExact[60].x, 0.00001f)
+        assertEquals(denseCollinear[60].y, taperedExact[60].y, 0.00001f)
+
+        val simplified = com.example.editor.NaturalHandwritingEngine.simplifyStrokePreservingCurves(denseCollinear)
         assertTrue(
-            "Expected dense collinear points (121) to be simplified (< 40) for 120Hz rendering, got ${taperedSimplified.size}",
-            taperedSimplified.size < 40
+            "Expected standalone curve-preserving simplifier to decimate collinear vertices (< 40), got ${simplified.size}",
+            simplified.size < 40
         )
 
         // 8. Verify 3D Book Zoomed Mode: 1-Finger Hold + 2nd-Finger Swipe within 4 Seconds (4000ms) Page Turn Detector
@@ -432,6 +441,54 @@ class UniversalCompressorRobolectricTest {
             swipeDy = 5f
         )
         assertEquals("Expected moving 1st finger (65px > 46px slop) to be treated as pinch/pan (0)", 0, pinchMovingAnchorDir)
+
+        // 9. Verify Enhanced Optical AF Sharpness Detector & STRICT Focus-Box-Only Capture Cropping
+        // Create a 300x400 capture image: bright RED outside region + pure WHITE interior inside [0.25..0.75, 0.25..0.75]
+        val capW = 300
+        val capH = 400
+        val strictTestBmp = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
+        for (y in 0 until capH) {
+            for (x in 0 until capW) {
+                val inside = x in (capW / 4)..(capW * 3 / 4) && y in (capH / 4)..(capH * 3 / 4)
+                val color = if (inside) {
+                    // Add sharp alternating ink bars inside the focus box to test Laplacian sharpness
+                    if (y % 6 == 0 && x in (capW / 3)..(capW * 2 / 3)) Color.rgb(18, 18, 22) else Color.rgb(248, 248, 248)
+                } else {
+                    Color.rgb(235, 25, 35) // Bright RED outside the focus box!
+                }
+                strictTestBmp.setPixel(x, y, color)
+            }
+        }
+        val focusBoxQuad = com.example.converter.PerspectiveQuad(
+            tlX = 0.26f, tlY = 0.26f,
+            trX = 0.74f, trY = 0.26f,
+            brX = 0.74f, brY = 0.74f,
+            blX = 0.26f, blY = 0.74f
+        )
+        val sharpScore = com.example.converter.DocumentConverters.computeFocusSharpnessScore(strictTestBmp, focusBoxQuad)
+        val flatWhiteBmp = Bitmap.createBitmap(168, 224, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val flatScore = com.example.converter.DocumentConverters.computeFocusSharpnessScore(flatWhiteBmp, focusBoxQuad)
+        assertTrue("Expected sharp text inside Focus Box ($sharpScore) > blurry/flat ($flatScore)", sharpScore > flatScore + 0.15f)
+
+        val strictlyCropped = com.example.converter.DocumentConverters.cropStrictlyToFocusBox(
+            capturedBitmap = strictTestBmp,
+            previewQuad = focusBoxQuad,
+            previewWidth = 300,
+            previewHeight = 400
+        )
+        // Verify ZERO bright red outside pixels leaked into the 4 corners or center of the strictly cropped bitmap!
+        val checkCoords = listOf(
+            4 to 4,
+            (strictlyCropped.width - 5) to 4,
+            4 to (strictlyCropped.height - 5),
+            (strictlyCropped.width - 5) to (strictlyCropped.height - 5),
+            (strictlyCropped.width / 2) to (strictlyCropped.height / 2)
+        )
+        checkCoords.forEach { (cx, cy) ->
+            val px = strictlyCropped.getPixel(cx.coerceIn(0, strictlyCropped.width - 1), cy.coerceIn(0, strictlyCropped.height - 1))
+            val isOutsideRed = Color.red(px) > 180 && Color.green(px) < 80 && Color.blue(px) < 80
+            assertTrue("Detected leaked outside red pixel at ($cx, $cy) in strict focus-box crop!", !isOutsideRed)
+        }
 
         // Verify SilentPerformanceBoosterEngine zero-allocation Bitmap pool reuse
         com.example.core.performance.SilentPerformanceBoosterEngine.clearBitmapPool()

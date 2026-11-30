@@ -1896,7 +1896,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
         rightToLeft: Boolean = false,
         deblur: Float = 0.92f,
-        sharpen: Float = 0.72f
+        sharpen: Float = 0.72f,
+        alreadyFocusBoxCropped: Boolean = false
     ) {
         if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
@@ -1907,8 +1908,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             id = System.nanoTime(),
             rawBitmap = page1Bmp,
             filterMode = filterMode,
-            autoEdgeCrop = true,
-            perspectiveQuad = DocumentConverters.detectDocumentQuad(page1Bmp),
+            autoEdgeCrop = !alreadyFocusBoxCropped,
+            perspectiveQuad = if (alreadyFocusBoxCropped) com.example.converter.PerspectiveQuad() else DocumentConverters.detectDocumentQuad(page1Bmp),
             deblur = deblur,
             sharpen = sharpen
         )
@@ -1916,8 +1917,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             id = System.nanoTime() + 1L,
             rawBitmap = page2Bmp,
             filterMode = filterMode,
-            autoEdgeCrop = true,
-            perspectiveQuad = DocumentConverters.detectDocumentQuad(page2Bmp),
+            autoEdgeCrop = !alreadyFocusBoxCropped,
+            perspectiveQuad = if (alreadyFocusBoxCropped) com.example.converter.PerspectiveQuad() else DocumentConverters.detectDocumentQuad(page2Bmp),
             deblur = deblur,
             sharpen = sharpen
         )
@@ -1930,14 +1931,15 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         cardTypeLabel: String = "ID CARD • FRONT & BACK",
         filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
         deblur: Float = 0.90f,
-        sharpen: Float = 0.70f
+        sharpen: Float = 0.70f,
+        alreadyFocusBoxCropped: Boolean = false
     ) {
         if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
             return
         }
-        val frontCropped = DocumentConverters.warpPerspectiveQuad(front, DocumentConverters.detectDocumentQuad(front))
-        val backCropped = DocumentConverters.warpPerspectiveQuad(back, DocumentConverters.detectDocumentQuad(back))
+        val frontCropped = if (alreadyFocusBoxCropped) front else DocumentConverters.warpPerspectiveQuad(front, DocumentConverters.detectDocumentQuad(front))
+        val backCropped = if (alreadyFocusBoxCropped) back else DocumentConverters.warpPerspectiveQuad(back, DocumentConverters.detectDocumentQuad(back))
         val mergedA4 = DocumentConverters.mergeIdCardFrontAndBackOnA4(frontCropped, backCropped, cardTypeLabel)
         _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
             rawBitmap = mergedA4,
