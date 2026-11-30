@@ -112,9 +112,18 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.userSettings.collectAsStateWithLifecycle()
+            val activeScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
 
             LaunchedEffect(settings.refreshRateMode) {
                 refreshRateController.setUserMode(settings.refreshRateMode)
+            }
+
+            LaunchedEffect(activeScreen) {
+                val lock120Hz = activeScreen == AppScreen.READER_EDITOR ||
+                    activeScreen == AppScreen.CREATE_NOTEBOOK ||
+                    activeScreen == AppScreen.DOCUMENT_SCANNER ||
+                    activeScreen == AppScreen.IMAGE_TO_PDF
+                refreshRateController.setScreenHighRefreshLock(lock120Hz)
             }
 
             CompositionLocalProvider(

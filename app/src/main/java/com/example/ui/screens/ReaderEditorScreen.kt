@@ -390,9 +390,9 @@ fun ReaderEditorScreen(
     val effectiveFilePath = viewModel.getEffectiveActiveFilePath() ?: document.filePath
     val totalPages = document.pageCount.coerceAtLeast(1)
 
-    // Zoom & Pan State
-    var zoomScale by remember(currentPageIndex) { mutableFloatStateOf(1f) }
-    var panOffset by remember(currentPageIndex) { mutableStateOf(Offset.Zero) }
+    // Zoom & Pan State (persisted across page turns so next/previous page keeps exact same zoom level)
+    var zoomScale by remember(effectiveFilePath) { mutableFloatStateOf(1f) }
+    var panOffset by remember(effectiveFilePath) { mutableStateOf(Offset.Zero) }
 
     // Sheets & Dialogs State
     var showTocBookmarksSheet by remember { mutableStateOf(false) }
@@ -879,6 +879,26 @@ fun ReaderEditorScreen(
                     } else 0.dp
                 )
         ) {
+            val pageStep = if (effectiveDoubleSpread) 2 else 1
+            val handleHoldSwipeTurnNextPage: () -> Unit = {
+                if (currentPageIndex + 1 < totalPages) {
+                    val nextIdx = (currentPageIndex + pageStep).coerceAtMost(totalPages - 1)
+                    resolvePageBitmapSync(nextIdx)
+                    resolvePageBitmapSync(nextIdx + 1)
+                    resolvePageBitmapSync(nextIdx + 2)
+                    viewModel.setCurrentPage(nextIdx, playSound = true, isFastTurn = false)
+                }
+            }
+            val handleHoldSwipeTurnPrevPage: () -> Unit = {
+                if (currentPageIndex > 0) {
+                    val prevIdx = (currentPageIndex - pageStep).coerceAtLeast(0)
+                    resolvePageBitmapSync(prevIdx)
+                    resolvePageBitmapSync(prevIdx - 1)
+                    resolvePageBitmapSync(prevIdx + 1)
+                    viewModel.setCurrentPage(prevIdx, playSound = true, isFastTurn = false)
+                }
+            }
+
             when {
                 // 1. CONTINUOUS VERTICAL SCROLL MODE (Ultra-Smooth + Pinch Zoom + Auto-Scroll)
                 settings.defaultReadingLayout == ReadingLayoutMode.CONTINUOUS_VERTICAL &&
@@ -989,7 +1009,9 @@ fun ReaderEditorScreen(
                                     laserPointerEnabled = laserPointerEnabled,
                                     onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                     isInfiniteCanvas = isNotebookDoc,
-                                    notebookPaperStyle = parsedPaperStyle
+                                    notebookPaperStyle = parsedPaperStyle,
+                                    onTurnNextPage = handleHoldSwipeTurnNextPage,
+                                    onTurnPrevPage = handleHoldSwipeTurnPrevPage
                                 )
                             }
                         }
@@ -1065,7 +1087,9 @@ fun ReaderEditorScreen(
                                     laserPointerEnabled = laserPointerEnabled,
                                     onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                     isInfiniteCanvas = isNotebookDoc,
-                                    notebookPaperStyle = parsedPaperStyle
+                                    notebookPaperStyle = parsedPaperStyle,
+                                    onTurnNextPage = handleHoldSwipeTurnNextPage,
+                                    onTurnPrevPage = handleHoldSwipeTurnPrevPage
                                 )
                             }
                         }
@@ -1134,7 +1158,9 @@ fun ReaderEditorScreen(
                                 rightPageIndex = if (currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1,
                                 rightAnnotations = nextPageAnnotations,
                                 isInfiniteCanvas = isNotebookDoc,
-                                notebookPaperStyle = parsedPaperStyle
+                                notebookPaperStyle = parsedPaperStyle,
+                                onTurnNextPage = handleHoldSwipeTurnNextPage,
+                                onTurnPrevPage = handleHoldSwipeTurnPrevPage
                             )
                         }
                     }

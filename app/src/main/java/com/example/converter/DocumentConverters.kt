@@ -918,11 +918,13 @@ object DocumentConverters {
         val brightLum = IntArray(gw * gh)
         val minLum = IntArray(gw * gh)
         val chromaSat = IntArray(gw * gh)
+        val maxCellChroma = IntArray(gw * gh)
         val colorVar = IntArray(gw * gh)
 
         val lumsBuf = IntArray(9)
         val satsBuf = IntArray(9)
         val redsBuf = IntArray(9)
+        val greensBuf = IntArray(9)
         val bluesBuf = IntArray(9)
 
         for (gy in 0 until gh) {
@@ -932,6 +934,9 @@ object DocumentConverters {
                 val cx = ((gx + 0.5f) * w / gw).toInt().coerceIn(1, w - 2)
                 val dx = max(1, w / (gw * 3))
                 var k = 0
+                var cellMaxSat = 0
+                var cellSatSum = 0
+                var cellSatCount = 0
                 for (oy in -1..1) {
                     val py = (cy + oy * dy).coerceIn(0, h - 1)
                     for (ox in -1..1) {
@@ -945,7 +950,15 @@ object DocumentConverters {
                         lumsBuf[k] = l
                         satsBuf[k] = s
                         redsBuf[k] = r
+                        greensBuf[k] = g
                         bluesBuf[k] = b
+                        // On a white cotton floral bedsheet, pink/red flowers & green leaves have medium luminance (30..210)
+                        // and high saturation, whereas black text ink on white book paper is achromatic at ALL luminances!
+                        if (l >= 24) {
+                            if (s > cellMaxSat) cellMaxSat = s
+                            cellSatSum += s
+                            cellSatCount++
+                        }
                         k++
                     }
                 }
@@ -962,24 +975,33 @@ object DocumentConverters {
                 val idx = gy * gw + gx
                 brightLum[idx] = lumsBuf[7]
                 minLum[idx] = lumsBuf[0]
-                // Average chromatic saturation of the 4 brightest samples in the cell
-                chromaSat[idx] = (satsBuf[5] + satsBuf[6] + satsBuf[7] + satsBuf[8]) / 4
-                // Spatial chrominance variance across the cell (high on floral/patterned fabric, low on paper)
+                val brightSat = (satsBuf[5] + satsBuf[6] + satsBuf[7] + satsBuf[8]) / 4
+                val fullAvgSat = if (cellSatCount > 0) cellSatSum / cellSatCount else brightSat
+                // Combine bright-sample chroma with full-cell chroma so colored floral patterns on white cloth are caught immediately
+                chromaSat[idx] = max(brightSat, (fullAvgSat * 3 + cellMaxSat) / 4)
+                maxCellChroma[idx] = cellMaxSat
+
+                // Spatial opponent chrominance variance across the cell (R-B and R-G spread)
+                var maxRB = -255
+                var minRB = 255
                 var maxRG = -255
                 var minRG = 255
                 for (i in 0 until 9) {
-                    val rg = redsBuf[i] - bluesBuf[i]
+                    val rb = redsBuf[i] - bluesBuf[i]
+                    val rg = redsBuf[i] - greensBuf[i]
+                    if (rb > maxRB) maxRB = rb
+                    if (rb < minRB) minRB = rb
                     if (rg > maxRG) maxRG = rg
                     if (rg < minRG) minRG = rg
                 }
-                colorVar[idx] = (maxRG - minRG).coerceAtLeast(0)
+                colorVar[idx] = max(maxRB - minRB, maxRG - minRG).coerceAtLeast(0)
             }
         }
 
-        // 1. Sample the primary document interior seed zone (x in 36%..74%, y in 20%..54%)
+        // 1. Sample the primary document interior seed zone (x in 34%..74%, y in 20%..54%)
         val seedLums = mutableListOf<Int>()
         val seedSats = mutableListOf<Int>()
-        val xSeed0 = (gw * 0.36f).toInt()
+        val xSeed0 = (gw * 0.34f).toInt()
         val xSeed1 = (gw * 0.74f).toInt()
         val ySeed0 = (gh * 0.20f).toInt()
         val ySeed1 = (gh * 0.54f).toInt()
@@ -987,7 +1009,7 @@ object DocumentConverters {
         for (gy in ySeed0..ySeed1) {
             for (gx in xSeed0..xSeed1) {
                 val idx = gy * gw + gx
-                if (chromaSat[idx] < 55) {
+                if (chromaSat[idx] < 48) {
                     seedLums.add(brightLum[idx])
                     seedSats.add(chromaSat[idx])
                 }
@@ -1004,23 +1026,107 @@ object DocumentConverters {
         seedLums.sort()
         seedSats.sort()
         val refPaperLum = seedLums.getOrNull((seedLums.size * 0.65f).toInt()) ?: 195
-        val refPaperSat = seedSats.getOrNull((seedSats.size * 0.55f).toInt()) ?: 14
+        val refPaperSat = seedSats.getOrNull((seedSats.size * 0.50f).toInt()) ?: 14
 
-        val paperLumFloor = (refPaperLum * 0.68f).toInt().coerceIn(95, 185)
-        val paperSatCeil = max(34, (refPaperSat * 2.35f).toInt()).coerceIn(32, 54)
+        val paperLumFloor = (refPaperLum * 0.72f).toInt().coerceIn(105, 190)
+        val paperSatCeil = max(28, (refPaperSat * 2.15f).toInt()).coerceIn(26, 46)
 
-        // 2. Build raw achromatic paper mask (rejects floral bedsheets, colored fabrics, dark tables)
+        // 2. Build 7x7 Neighborhood Floral Chroma Density Map (neighborhoodChroma)
+        // On a white-background floral bedsheet, small white cotton patches exist between pink/red flowers and green leaves,
+        // so their 7x7 neighborhood has high floral chroma density. On a book page, the 7x7 neighborhood is uniformly achromatic!
+        val neighborhoodChroma = IntArray(gw * gh)
+        val floralCellFlag = BooleanArray(gw * gh)
+        for (i in floralCellFlag.indices) {
+            floralCellFlag[i] =
+                chromaSat[i] > paperSatCeil ||
+                    maxCellChroma[i] > paperSatCeil + 18 ||
+                    colorVar[i] > paperSatCeil + 22
+        }
+        for (gy in 0 until gh) {
+            val y0 = (gy - 3).coerceAtLeast(0)
+            val y1 = (gy + 3).coerceAtMost(gh - 1)
+            for (gx in 0 until gw) {
+                val x0 = (gx - 3).coerceAtLeast(0)
+                val x1 = (gx + 3).coerceAtMost(gw - 1)
+                var floralHits = 0
+                var satAccum = 0
+                var count = 0
+                for (yy in y0..y1) {
+                    val row = yy * gw
+                    for (xx in x0..x1) {
+                        val id = row + xx
+                        if (floralCellFlag[id]) floralHits++
+                        satAccum += chromaSat[id]
+                        count++
+                    }
+                }
+                val avgLocalSat = if (count > 0) satAccum / count else 0
+                val hitRatio = if (count > 0) (floralHits * 100) / count else 0
+                neighborhoodChroma[gy * gw + gx] = avgLocalSat + (hitRatio / 2)
+            }
+        }
+
+        // 3. Build Achromatic Text/Ink Contrast Map (high on printed book lines/equations, zero on blank cloth or floral fabric)
+        val textContrast = IntArray(gw * gh)
+        for (gy in 1 until gh - 1) {
+            val row = gy * gw
+            for (gx in 1 until gw - 1) {
+                val idx = row + gx
+                val isAchromaticNeighborhood =
+                    !floralCellFlag[idx] && neighborhoodChroma[idx] <= paperSatCeil + 14
+                if (isAchromaticNeighborhood && brightLum[idx] >= paperLumFloor) {
+                    // Contrast between local paper background (78th percentile) and dark ink (minimum luminance)
+                    val inkDip = (brightLum[idx] - minLum[idx]).coerceAtLeast(0)
+                    textContrast[idx] = if (inkDip >= 26) inkDip else 0
+                }
+            }
+        }
+
+        // 4. Build Raw Achromatic Paper Mask (rejects both direct floral pixels and white cotton gaps inside floral neighborhoods,
+        //    while keeping interior achromatic black chapter header banners like "ভেক্টর ক্যালকুলাস" connected to the page!)
         val rawMask = BooleanArray(gw * gh)
         for (i in rawMask.indices) {
             val isBrightPaper = brightLum[i] >= paperLumFloor
-            val isAchromatic = chromaSat[i] <= paperSatCeil && colorVar[i] <= paperSatCeil + 28
-            rawMask[i] = isBrightPaper && isAchromatic
+            val isAchromaticCell = !floralCellFlag[i]
+            val isNotInFloralBed = neighborhoodChroma[i] <= paperSatCeil + 15
+            rawMask[i] = isBrightPaper && isAchromaticCell && isNotInFloralBed
+        }
+        // Bridge interior solid black header boxes / thick ink blocks that are achromatic and sandwiched vertically between white paper
+        for (gy in 4 until gh - 4) {
+            val row = gy * gw
+            for (gx in 2 until gw - 2) {
+                val idx = row + gx
+                if (!rawMask[idx] && !floralCellFlag[idx] && neighborhoodChroma[idx] <= paperSatCeil + 12) {
+                    var hasPaperAbove = false
+                    var hasPaperBelow = false
+                    for (d in 1..7) {
+                        val upIdx = (gy - d).coerceAtLeast(0) * gw + gx
+                        val dnIdx = (gy + d).coerceAtMost(gh - 1) * gw + gx
+                        if (rawMask[upIdx]) hasPaperAbove = true
+                        if (rawMask[dnIdx]) hasPaperBelow = true
+                    }
+                    if (hasPaperAbove && hasPaperBelow) {
+                        rawMask[idx] = true
+                    }
+                }
+            }
         }
 
-        // 3. 3x3 Majority Morphological Filter (closes text/diagram holes inside paper while rejecting floral noise)
+        // 5. Edge-Preserving 3x3 Morphological Filter:
+        // fills tiny ink/character holes inside the book page, while NEVER bridging across dark physical book borders!
         val cleanMask = BooleanArray(gw * gh)
+        val borderDipThreshold = 22
         for (gy in 1 until gh - 1) {
             for (gx in 1 until gw - 1) {
+                val idx = gy * gw + gx
+                // If this cell has a dark border/shadow dip and is NOT surrounded on both sides by clean low-chroma paper, keep it open
+                val isDarkSeam =
+                    (refPaperLum - minLum[idx]) >= borderDipThreshold &&
+                        (neighborhoodChroma[idx] > refPaperSat + 10 || brightLum[idx] < refPaperLum - 12)
+                if (isDarkSeam && !rawMask[idx]) {
+                    cleanMask[idx] = false
+                    continue
+                }
                 var count = 0
                 for (dy in -1..1) {
                     val row = (gy + dy) * gw
@@ -1028,63 +1134,217 @@ object DocumentConverters {
                         if (rawMask[row + gx + dx]) count++
                     }
                 }
-                cleanMask[gy * gw + gx] = count >= 5
+                cleanMask[idx] = count >= 5
             }
         }
 
-        // 4. Detect Vertical Book-Spine Gutter Seam (e.g. open book with left page crease in x in 0.10..0.34)
-        // A book spine gutter is a vertical column where minimum luminance drops significantly below adjacent paper
+        // 6. Detect Physical Book Boundaries Around the Text-Bearing Core
+        // 6A. Vertical Book-Spine Gutter Seam on the Left (x in 0.08..0.34)
         var detectedLeftSpineGx = -1
         var bestSpineScore = 0
-        for (gx in (gw * 0.10f).toInt()..(gw * 0.34f).toInt()) {
+        for (gx in (gw * 0.08f).toInt()..(gw * 0.34f).toInt()) {
             var spineHits = 0
             var totalChecked = 0
-            for (gy in (gh * 0.14f).toInt()..(gh * 0.56f).toInt()) {
+            for (gy in (gh * 0.16f).toInt()..(gh * 0.56f).toInt()) {
                 val idx = gy * gw + gx
                 val rightPaper = brightLum[gy * gw + min(gw - 1, gx + 4)]
                 val leftPaper = brightLum[gy * gw + max(0, gx - 4)]
                 val valleyDip = min(rightPaper, leftPaper) - minLum[idx]
-                if (rightPaper >= paperLumFloor && valleyDip >= 26) {
+                val rightEdgeContrast = rightPaper - minLum[idx]
+                val leftChroma = neighborhoodChroma[gy * gw + max(0, gx - 4)]
+                if (rightPaper >= paperLumFloor &&
+                    (valleyDip >= 22 || (rightEdgeContrast >= 24 && leftChroma > refPaperSat + 12))
+                ) {
                     spineHits++
                 }
                 totalChecked++
             }
-            if (totalChecked > 0 && spineHits * 100 / totalChecked >= 48 && spineHits > bestSpineScore) {
+            if (totalChecked > 0 && spineHits * 100 / totalChecked >= 42 && spineHits > bestSpineScore) {
                 bestSpineScore = spineHits
                 detectedLeftSpineGx = gx
             }
         }
         if (detectedLeftSpineGx > 0) {
-            // Carve a vertical barrier along the book spine so the right-hand page does not merge with the left page
             for (gy in 0 until gh) {
-                cleanMask[gy * gw + detectedLeftSpineGx] = false
-                if (detectedLeftSpineGx - 1 >= 0) cleanMask[gy * gw + detectedLeftSpineGx - 1] = false
+                for (gx in 0..min(gw - 1, detectedLeftSpineGx)) {
+                    cleanMask[gy * gw + gx] = false
+                }
             }
         }
 
-        // Also check for a horizontal shadow/edge seam near the top (y in 0.02..0.14) that separates the page top
-        // from any bright object above the book (such as the white lamp in Screenshot_4accb159.jpg)
-        for (gy in (gh * 0.03f).toInt()..(gh * 0.14f).toInt()) {
-            var edgeCount = 0
-            val xStart = max(4, if (detectedLeftSpineGx > 0) detectedLeftSpineGx + 2 else (gw * 0.18f).toInt())
-            val xEnd = (gw * 0.85f).toInt()
-            for (gx in xStart..xEnd) {
-                val below = brightLum[min(gh - 1, gy + 2) * gw + gx]
-                val here = minLum[gy * gw + gx]
-                if (below >= paperLumFloor && (below - here) >= 24) {
-                    edgeCount++
+        // 6B. Vertical Right Book-Page / Page-Stack Boundary (x in 0.56..0.95)
+        // Separates the right margin of the book page from the floral bedsheet on the right (Screenshot 2: x ≈ 0.84)
+        var detectedRightEdgeGx = -1
+        val yCore0 = (gh * 0.18f).toInt()
+        val yCore1 = (gh * 0.55f).toInt()
+        for (gx in (gw * 0.56f).toInt()..(gw * 0.95f).toInt()) {
+            var edgeHits = 0
+            var floralRightHits = 0
+            var totalChecked = 0
+            for (gy in yCore0..yCore1) {
+                val idx = gy * gw + gx
+                val leftPaper = brightLum[gy * gw + max(0, gx - 3)]
+                val rightRegionChroma = neighborhoodChroma[gy * gw + min(gw - 1, gx + 4)]
+                val rightRegionLum = brightLum[gy * gw + min(gw - 1, gx + 3)]
+                val seamDip = leftPaper - minLum[idx]
+                val lumDrop = leftPaper - rightRegionLum
+                if (leftPaper >= paperLumFloor) {
+                    if (seamDip >= 18 || lumDrop >= 18 || rightRegionChroma > paperSatCeil) {
+                        edgeHits++
+                    }
+                    if (rightRegionChroma > paperSatCeil - 2 || floralCellFlag[gy * gw + min(gw - 1, gx + 3)]) {
+                        floralRightHits++
+                    }
+                }
+                totalChecked++
+            }
+            // Also verify that printed text energy drops off to the right of gx
+            var textToRight = 0
+            for (gy in yCore0..yCore1) {
+                for (xx in (gx + 2)..min(gw - 2, gx + 8)) {
+                    if (textContrast[gy * gw + xx] >= 32) textToRight++
                 }
             }
-            if (edgeCount >= (xEnd - xStart) * 0.42f) {
-                for (gx in 0 until gw) {
-                    cleanMask[gy * gw + gx] = false
-                }
+            if (totalChecked > 0 &&
+                edgeHits * 100 / totalChecked >= 45 &&
+                floralRightHits * 100 / totalChecked >= 32 &&
+                textToRight <= 4
+            ) {
+                detectedRightEdgeGx = gx
                 break
             }
         }
+        if (detectedRightEdgeGx > 0) {
+            for (gy in 0 until gh) {
+                for (gx in detectedRightEdgeGx until gw) {
+                    cleanMask[gy * gw + gx] = false
+                }
+            }
+        }
 
-        // 5. Locate the best interior paper seed point (seedGx, seedGy)
-        var seedGx = (gw * 0.54f).toInt()
+        val xPageLeft = if (detectedLeftSpineGx > 0) detectedLeftSpineGx + 2 else (gw * 0.15f).toInt()
+        val xPageRight = if (detectedRightEdgeGx > 0) detectedRightEdgeGx - 2 else (gw * 0.84f).toInt()
+
+        // 6C. Horizontal Top Book-Page Edge (y in 0.03..0.32)
+        // Scans downward from the top of the frame to find where the floral bedsheet / top lamp ends and the white book page begins.
+        // Uses a 2..10 cell upward lookahead so interior black header banners (like "ভেক্টর ক্যালকুলাস" at y ≈ 0.22, which has white paper + page title above it at y ≈ 0.15..0.19) are NEVER mistaken for the top edge!
+        var detectedTopEdgeGy = -1
+        for (gy in (gh * 0.03f).toInt()..(gh * 0.32f).toInt()) {
+            var edgeHits = 0
+            var outsideAboveHits = 0
+            var cleanPaperAboveHits = 0
+            var totalChecked = 0
+            for (gx in xPageLeft..xPageRight) {
+                val idx = gy * gw + gx
+                var belowPaper = 0
+                var belowChroma = 255
+                for (dn in 2..5) {
+                    val yDn = (gy + dn).coerceAtMost(gh - 1)
+                    val idDn = yDn * gw + gx
+                    if (brightLum[idDn] > belowPaper) belowPaper = brightLum[idDn]
+                    if (neighborhoodChroma[idDn] < belowChroma) belowChroma = neighborhoodChroma[idDn]
+                }
+                val seamDip = belowPaper - minLum[idx]
+
+                // Check 2..10 cells ABOVE gy: is there clean white book paper above (interior header banner), or floral bedsheet / dark background?
+                var hasCleanPaperAbove = false
+                var hasFloralOrDarkOutsideAbove = false
+                for (up in 2..10) {
+                    val yUp = (gy - up).coerceAtLeast(0)
+                    val idUp = yUp * gw + gx
+                    if (rawMask[idUp] &&
+                        brightLum[idUp] >= paperLumFloor &&
+                        !floralCellFlag[idUp] &&
+                        neighborhoodChroma[idUp] <= paperSatCeil + 6
+                    ) {
+                        hasCleanPaperAbove = true
+                    }
+                    if (up <= 5 && (floralCellFlag[idUp] || neighborhoodChroma[idUp] > paperSatCeil)) {
+                        hasFloralOrDarkOutsideAbove = true
+                    }
+                }
+                if (!hasCleanPaperAbove && brightLum[(gy - 3).coerceAtLeast(0) * gw + gx] < paperLumFloor - 14) {
+                    hasFloralOrDarkOutsideAbove = true
+                }
+                if (belowPaper >= paperLumFloor && belowChroma <= paperSatCeil + 12) {
+                    if (seamDip >= 18 || hasFloralOrDarkOutsideAbove) edgeHits++
+                    if (hasFloralOrDarkOutsideAbove) outsideAboveHits++
+                    if (hasCleanPaperAbove) cleanPaperAboveHits++
+                }
+                totalChecked++
+            }
+            if (totalChecked > 0 &&
+                edgeHits * 100 / totalChecked >= 44 &&
+                outsideAboveHits * 100 / totalChecked >= 36 &&
+                cleanPaperAboveHits * 100 / totalChecked <= 22
+            ) {
+                detectedTopEdgeGy = gy
+                break
+            }
+        }
+        if (detectedTopEdgeGy > 0) {
+            for (gy in 0..detectedTopEdgeGy) {
+                for (gx in 0 until gw) {
+                    cleanMask[gy * gw + gx] = false
+                }
+            }
+        }
+
+        // 6D. Horizontal Bottom Book-Page Edge (y in 0.44..0.95)
+        // Finds the horizontal bottom page shadow / floral bedsheet transition below the bottom-most printed text line (Screenshot 2: y ≈ 0.61)
+        var lastTextRowGy = (gh * 0.44f).toInt()
+        for (gy in (gh * 0.22f).toInt()..(gh * 0.88f).toInt()) {
+            var rowTextHits = 0
+            for (gx in xPageLeft..xPageRight) {
+                if (textContrast[gy * gw + gx] >= 28 && neighborhoodChroma[gy * gw + gx] <= paperSatCeil + 6) {
+                    rowTextHits++
+                }
+            }
+            if (rowTextHits >= max(3, (xPageRight - xPageLeft) / 11)) {
+                lastTextRowGy = gy
+            }
+        }
+
+        var detectedBottomEdgeGy = -1
+        val yBotSearchStart = max((gh * 0.44f).toInt(), (lastTextRowGy + 2).coerceAtMost(gh - 6))
+        for (gy in yBotSearchStart..(gh * 0.95f).toInt()) {
+            var edgeHits = 0
+            var outsideBelowHits = 0
+            var totalChecked = 0
+            for (gx in xPageLeft..xPageRight) {
+                val idx = gy * gw + gx
+                val abovePaper = brightLum[max(0, gy - 3) * gw + gx]
+                val seamDip = abovePaper - minLum[idx]
+                val belowChroma = neighborhoodChroma[min(gh - 1, gy + 4) * gw + gx]
+                val belowLum = brightLum[min(gh - 1, gy + 3) * gw + gx]
+                val isFloralBelow =
+                    belowChroma > paperSatCeil - 2 ||
+                        floralCellFlag[min(gh - 1, gy + 3) * gw + gx] ||
+                        belowLum < paperLumFloor - 10
+                if (abovePaper >= paperLumFloor) {
+                    if (seamDip >= 16 || isFloralBelow) edgeHits++
+                    if (isFloralBelow) outsideBelowHits++
+                }
+                totalChecked++
+            }
+            if (totalChecked > 0 &&
+                edgeHits * 100 / totalChecked >= 45 &&
+                outsideBelowHits * 100 / totalChecked >= 34
+            ) {
+                detectedBottomEdgeGy = gy
+                break
+            }
+        }
+        if (detectedBottomEdgeGy > 0) {
+            for (gy in detectedBottomEdgeGy until gh) {
+                for (gx in 0 until gw) {
+                    cleanMask[gy * gw + gx] = false
+                }
+            }
+        }
+
+        // 7. Locate the best interior paper seed point (seedGx, seedGy)
+        var seedGx = ((xPageLeft + xPageRight) / 2).coerceIn(4, gw - 5)
         var seedGy = (gh * 0.36f).toInt()
         if (!cleanMask[seedGy * gw + seedGx]) {
             var found = false
@@ -1106,7 +1366,7 @@ object DocumentConverters {
             }
         }
 
-        // 6. Flood-fill the primary connected paper component from (seedGx, seedGy)
+        // 8. Flood-fill the primary connected paper component from (seedGx, seedGy)
         val compMask = BooleanArray(gw * gh)
         val queue = IntArray(gw * gh)
         var qHead = 0
@@ -1148,11 +1408,11 @@ object DocumentConverters {
         }
 
         // If connected component is too tiny (e.g. non-standard dark image), fallback to clean inset
-        if (qTail < (gw * gh) / 14 || (maxCompX - minCompX) < gw / 5 || (maxCompY - minCompY) < gh / 5) {
+        if (qTail < (gw * gh) / 16 || (maxCompX - minCompX) < gw / 5 || (maxCompY - minCompY) < gh / 5) {
             return PerspectiveQuad(0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f)
         }
 
-        // 7. Sub-Pixel Parabolic Sobel Edge Snapping + Huber-RANSAC Projective Line Fitting along all 4 sides
+        // 9. Sub-Pixel Parabolic Sobel Edge Snapping + Trimmed Quartile Projective Line Fitting along all 4 sides
         val spanH = (maxCompY - minCompY).coerceAtLeast(8)
         val yScanStart = (minCompY + spanH * 0.10f).toInt().coerceIn(2, gh - 3)
         val yScanEnd = (maxCompY - spanH * 0.10f).toInt().coerceIn(yScanStart + 2, gh - 3)
@@ -1173,10 +1433,10 @@ object DocumentConverters {
             for (g in g0..g1) {
                 val grad = if (isLeftEdge) {
                     (brightLum[row + min(gw - 1, g + 1)] - minLum[row + max(0, g - 1)]) +
-                        abs(chromaSat[row + max(0, g - 1)] - chromaSat[row + min(gw - 1, g + 1)])
+                        abs(neighborhoodChroma[row + max(0, g - 1)] - neighborhoodChroma[row + min(gw - 1, g + 1)])
                 } else {
                     (brightLum[row + max(0, g - 1)] - minLum[row + min(gw - 1, g + 1)]) +
-                        abs(chromaSat[row + min(gw - 1, g + 1)] - chromaSat[row + max(0, g - 1)])
+                        abs(neighborhoodChroma[row + min(gw - 1, g + 1)] - neighborhoodChroma[row + max(0, g - 1)])
                 }
                 if (grad > bestGrad) {
                     bestGrad = grad
@@ -1201,10 +1461,10 @@ object DocumentConverters {
             for (g in g0..g1) {
                 val grad = if (isTopEdge) {
                     (brightLum[min(gh - 1, g + 1) * gw + gx] - minLum[max(0, g - 1) * gw + gx]) +
-                        abs(chromaSat[max(0, g - 1) * gw + gx] - chromaSat[min(gh - 1, g + 1) * gw + gx])
+                        abs(neighborhoodChroma[max(0, g - 1) * gw + gx] - neighborhoodChroma[min(gh - 1, g + 1) * gw + gx])
                 } else {
                     (brightLum[max(0, g - 1) * gw + gx] - minLum[min(gh - 1, g + 1) * gw + gx]) +
-                        abs(chromaSat[min(gh - 1, g + 1) * gw + gx] - chromaSat[max(0, g - 1) * gw + gx])
+                        abs(neighborhoodChroma[min(gh - 1, g + 1) * gw + gx] - neighborhoodChroma[max(0, g - 1) * gw + gx])
                 }
                 if (grad > bestGrad) {
                     bestGrad = grad
@@ -1282,17 +1542,17 @@ object DocumentConverters {
             return list[(list.size * percentile).toInt().coerceIn(0, list.lastIndex)]
         }
 
-        // Use outer-envelope quartiles so all printed text & headers stay 100% inside the 4-corner polygon
-        // while the floral bedsheet, lamp, and adjacent left page stay outside!
-        val tlX = robustQuartile(topLeftXs, 0.25f, minCompX.toFloat() / gw).coerceIn(0.02f, 0.48f)
-        val blX = robustQuartile(botLeftXs, 0.25f, minCompX.toFloat() / gw).coerceIn(0.02f, 0.48f)
-        val trX = robustQuartile(topRightXs, 0.75f, maxCompX.toFloat() / gw).coerceIn(0.52f, 0.98f)
-        val brX = robustQuartile(botRightXs, 0.75f, maxCompX.toFloat() / gw).coerceIn(0.52f, 0.98f)
+        // Use median/trimmed quartiles so all printed text & headers stay 100% inside the 4-corner polygon
+        // while rejecting any single-cell touch against a white floral bedsheet!
+        val tlX = robustQuartile(topLeftXs, 0.35f, minCompX.toFloat() / gw).coerceIn(0.02f, 0.48f)
+        val blX = robustQuartile(botLeftXs, 0.35f, minCompX.toFloat() / gw).coerceIn(0.02f, 0.48f)
+        val trX = robustQuartile(topRightXs, 0.65f, maxCompX.toFloat() / gw).coerceIn(0.52f, 0.98f)
+        val brX = robustQuartile(botRightXs, 0.65f, maxCompX.toFloat() / gw).coerceIn(0.52f, 0.98f)
 
-        val tlY = robustQuartile(leftTopYs, 0.25f, minCompY.toFloat() / gh).coerceIn(0.02f, 0.48f)
-        val trY = robustQuartile(rightTopYs, 0.25f, minCompY.toFloat() / gh).coerceIn(0.02f, 0.48f)
-        val blY = robustQuartile(leftBotYs, 0.75f, maxCompY.toFloat() / gh).coerceIn(0.35f, 0.98f)
-        val brY = robustQuartile(rightBotYs, 0.75f, maxCompY.toFloat() / gh).coerceIn(0.35f, 0.98f)
+        val tlY = robustQuartile(leftTopYs, 0.35f, minCompY.toFloat() / gh).coerceIn(0.02f, 0.48f)
+        val trY = robustQuartile(rightTopYs, 0.35f, minCompY.toFloat() / gh).coerceIn(0.02f, 0.48f)
+        val blY = robustQuartile(leftBotYs, 0.65f, maxCompY.toFloat() / gh).coerceIn(0.35f, 0.98f)
+        val brY = robustQuartile(rightBotYs, 0.65f, maxCompY.toFloat() / gh).coerceIn(0.35f, 0.98f)
 
         return PerspectiveQuad(
             tlX = tlX,

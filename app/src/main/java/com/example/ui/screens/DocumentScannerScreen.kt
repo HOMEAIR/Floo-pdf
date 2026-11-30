@@ -307,6 +307,34 @@ fun DocumentScannerScreen(
         }
     }
 
+    // Automatic Continuous/Periodic CameraX Autofocus (AF + AE + AWB) locked onto the detected book/document page center
+    LaunchedEffect(boundCamera, previewViewRef) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        val pv = previewViewRef ?: return@LaunchedEffect
+        delay(280L)
+        while (true) {
+            runCatching {
+                val vw = pv.width.toFloat()
+                val vh = pv.height.toFloat()
+                if (vw > 32f && vh > 32f) {
+                    val quad = liveDetectedQuad
+                    val cxNorm = ((quad.tlX + quad.trX + quad.brX + quad.blX) * 0.25f).coerceIn(0.20f, 0.80f)
+                    val cyNorm = ((quad.tlY + quad.trY + quad.brY + quad.blY) * 0.25f).coerceIn(0.20f, 0.80f)
+                    val factory = pv.meteringPointFactory
+                    val point = factory.createPoint(vw * cxNorm, vh * cyNorm)
+                    val action = FocusMeteringAction.Builder(
+                        point,
+                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB
+                    )
+                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                        .build()
+                    cam.cameraControl.startFocusAndMetering(action)
+                }
+            }
+            delay(2200L)
+        }
+    }
+
     fun handleDecodedScanBitmap(bmp: Bitmap) {
         val deblurVal = if (hdDeblurEnabled) 0.94f else 0.35f
         val sharpenVal = if (hdDeblurEnabled) 0.74f else 0.45f
@@ -601,9 +629,13 @@ fun DocumentScannerScreen(
                                         .also { analyzerUseCase ->
                                             analyzerUseCase.setAnalyzer(cameraExecutor) { proxy ->
                                                 val now = System.currentTimeMillis()
-                                                if (now - lastAnalyzeMs >= 240L) {
+                                                if (now - lastAnalyzeMs >= 220L) {
                                                     lastAnalyzeMs = now
-                                                    val miniBmp = yuvImageProxyToTinyRgbBitmap(proxy)
+                                                    val miniBmp = yuvImageProxyToTinyRgbBitmap(
+                                                        image = proxy,
+                                                        viewWidth = previewView.width,
+                                                        viewHeight = previewView.height
+                                                    )
                                                     if (miniBmp != null) {
                                                         val detected = DocumentConverters.detectDocumentQuad(miniBmp)
                                                         miniBmp.recycle()
@@ -649,14 +681,14 @@ fun DocumentScannerScreen(
                     }
                 }
 
-                // 2. CamScanner Live 4-Corner Teal Magnetic Polygon Overlay (matching Screenshot 6)
+                // 2. CamScanner Live 4-Corner Teal Magnetic Polygon Overlay (1:1 aligned with FILL_CENTER PreviewView)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val topOffset = size.height * 0.08f
                     val availH = size.height * 0.68f
-                    val tl = Offset(size.width * animTlX, topOffset + availH * animTlY)
-                    val tr = Offset(size.width * animTrX, topOffset + availH * animTrY)
-                    val br = Offset(size.width * animBrX, topOffset + availH * animBrY)
-                    val bl = Offset(size.width * animBlX, topOffset + availH * animBlY)
+                    val tl = Offset(size.width * animTlX, size.height * animTlY)
+                    val tr = Offset(size.width * animTrX, size.height * animTrY)
+                    val br = Offset(size.width * animBrX, size.height * animBrY)
+                    val bl = Offset(size.width * animBlX, size.height * animBlY)
 
                     if (autoCropEnabled || autoCaptureRadarEnabled || scanMode == LiveScanMode.BOOK || scanMode == LiveScanMode.ID_CARD) {
                         val polyPath = Path().apply {
@@ -1550,8 +1582,13 @@ fun DocumentScannerScreen(
 
 /**
  * Fast downscaled YUV_420_888 -> RGB converter for real-time 4-corner document tracking in the live camera viewfinder.
+ * Accounts for [PreviewView.ScaleType.FILL_CENTER] center-cropping so detected normalized corners align 1:1 with the preview screen.
  */
-private fun yuvImageProxyToTinyRgbBitmap(image: ImageProxy): Bitmap? {
+private fun yuvImageProxyToTinyRgbBitmap(
+    image: ImageProxy,
+    viewWidth: Int = 0,
+    viewHeight: Int = 0
+): Bitmap? {
     return try {
         val planes = image.planes
         if (planes.isEmpty()) return null
@@ -1570,15 +1607,45 @@ private fun yuvImageProxyToTinyRgbBitmap(image: ImageProxy): Bitmap? {
         val uvRowStride = if (hasChroma) planes[1].rowStride else 0
         val uvPixelStride = if (hasChroma) planes[1].pixelStride else 0
 
-        val dstW = 84
-        val dstH = 112
+        val dstW = 168
+        val dstH = 224
         val rot = image.imageInfo.rotationDegrees
+        val uprightW = if (rot == 90 || rot == 270) srcH else srcW
+        val uprightH = if (rot == 90 || rot == 270) srcW else srcH
+        val frameAspect = uprightW.toFloat() / uprightH.coerceAtLeast(1).toFloat()
+        val viewAspect = if (viewWidth > 32 && viewHeight > 32) {
+            viewWidth.toFloat() / viewHeight.toFloat()
+        } else {
+            frameAspect
+        }
+
+        // Compute visible normalized [0..1] viewport of upright frame under PreviewView.ScaleType.FILL_CENTER
+        val cropXMin: Float
+        val cropXSpan: Float
+        val cropYMin: Float
+        val cropYSpan: Float
+        if (viewAspect < frameAspect) {
+            // View is taller/narrower than 3:4 sensor: height fills 0..1, width is center-cropped
+            cropXSpan = (viewAspect / frameAspect).coerceIn(0.45f, 1f)
+            cropXMin = (1f - cropXSpan) * 0.5f
+            cropYMin = 0f
+            cropYSpan = 1f
+        } else {
+            // View is wider than sensor: width fills 0..1, height is center-cropped
+            cropXMin = 0f
+            cropXSpan = 1f
+            cropYSpan = (frameAspect / viewAspect).coerceIn(0.45f, 1f)
+            cropYMin = (1f - cropYSpan) * 0.5f
+        }
+
         val px = IntArray(dstW * dstH)
+        val yLim = yBuf.limit()
+        val uvLim = if (hasChroma && uBuf != null && vBuf != null) min(uBuf.limit(), vBuf.limit()) else 0
 
         for (dy in 0 until dstH) {
-            val normY = (dy + 0.5f) / dstH
+            val normY = cropYMin + ((dy + 0.5f) / dstH) * cropYSpan
             for (dx in 0 until dstW) {
-                val normX = (dx + 0.5f) / dstW
+                val normX = cropXMin + ((dx + 0.5f) / dstW) * cropXSpan
                 val (uNorm, vNorm) = when (rot) {
                     90 -> normY to (1f - normX)
                     180 -> (1f - normX) to (1f - normY)
@@ -1589,7 +1656,7 @@ private fun yuvImageProxyToTinyRgbBitmap(image: ImageProxy): Bitmap? {
                 val sy = (vNorm * (srcH - 1)).toInt().coerceIn(0, srcH - 1)
 
                 val yIdx = sy * yRowStride + sx * yPixelStride
-                val yVal = if (yIdx in 0 until yBuf.limit()) (yBuf.get(yIdx).toInt() and 0xFF) else 128
+                val yVal = if (yIdx in 0 until yLim) (yBuf.get(yIdx).toInt() and 0xFF) else 128
 
                 var r = yVal
                 var g = yVal
@@ -1598,7 +1665,7 @@ private fun yuvImageProxyToTinyRgbBitmap(image: ImageProxy): Bitmap? {
                     val uvX = sx / 2
                     val uvY = sy / 2
                     val uvIdx = uvY * uvRowStride + uvX * uvPixelStride
-                    if (uvIdx in 0 until min(uBuf.limit(), vBuf.limit())) {
+                    if (uvIdx in 0 until uvLim) {
                         val uVal = (uBuf.get(uvIdx).toInt() and 0xFF) - 128
                         val vVal = (vBuf.get(uvIdx).toInt() and 0xFF) - 128
                         r = (yVal + (1.370705f * vVal).toInt()).coerceIn(0, 255)

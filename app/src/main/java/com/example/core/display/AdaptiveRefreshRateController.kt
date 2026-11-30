@@ -31,8 +31,10 @@ class AdaptiveRefreshRateController(
 ) {
     private var currentMode: RefreshRateMode = RefreshRateMode.AUTO_ADAPTIVE
     private var isInForeground: Boolean = true
+    private var lockPeakForActiveScreen: Boolean = false
     private var idleStepDownJob: Job? = null
     private var lastAppliedHz: Float = 0f
+    private var lastIdleScheduleUptimeMs: Long = 0L
 
     val maxSupportedRefreshRateHz: Int
         get() {
@@ -43,6 +45,18 @@ class AdaptiveRefreshRateController(
 
     fun setUserMode(mode: RefreshRateMode) {
         currentMode = mode
+        if (isInForeground) {
+            applyTargetForCurrentState(boostActive = true)
+        }
+    }
+
+    /**
+     * Locks the hardware display to its peak 120Hz / 90Hz refresh rate continuously while the user
+     * is inside the PDF Reader/Editor, Notepad, or Live Scanner, preventing any 60Hz step-down lag!
+     */
+    fun setScreenHighRefreshLock(locked: Boolean) {
+        if (lockPeakForActiveScreen == locked) return
+        lockPeakForActiveScreen = locked
         if (isInForeground) {
             applyTargetForCurrentState(boostActive = true)
         }
@@ -62,17 +76,23 @@ class AdaptiveRefreshRateController(
 
     /**
      * Called during active touch, pinch-zoom, fling scrolling, 3D book curl, or pen drawing.
-     * In AUTO_ADAPTIVE mode, immediately boosts to peak 120Hz/90Hz and schedules a smooth
-     * battery-saving step-down to 60Hz after 2.4s of idle reading.
+     * Zero-allocation fast path: only touches window attributes if not already at peak Hz,
+     * and throttles idle step-down timer rescheduling to at most once every 650ms (zero 240Hz Job churn!).
      */
     fun notifyHighMotionInteraction() {
         if (!isInForeground) return
         if (currentMode == RefreshRateMode.AUTO_ADAPTIVE) {
-            val peakHz = maxSupportedRefreshRateHz.toFloat().coerceAtMost(120f)
+            val peakHz = maxSupportedRefreshRateHz.toFloat().coerceAtMost(144f)
             if (lastAppliedHz < peakHz - 2f) {
                 applyPreferredRefreshRate(targetHz = peakHz, allowAutoDefault = false)
             }
-            scheduleIdleStepDown()
+            if (!lockPeakForActiveScreen) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastIdleScheduleUptimeMs >= 650L || idleStepDownJob?.isActive != true) {
+                    lastIdleScheduleUptimeMs = now
+                    scheduleIdleStepDown()
+                }
+            }
         }
     }
 
@@ -80,16 +100,19 @@ class AdaptiveRefreshRateController(
         idleStepDownJob?.cancel()
         when (currentMode) {
             RefreshRateMode.AUTO_ADAPTIVE -> {
-                val target = if (boostActive) {
-                    maxSupportedRefreshRateHz.toFloat().coerceAtMost(120f)
+                val target = if (boostActive || lockPeakForActiveScreen) {
+                    maxSupportedRefreshRateHz.toFloat().coerceAtMost(144f)
                 } else {
                     60f
                 }
                 applyPreferredRefreshRate(targetHz = target, allowAutoDefault = false)
-                if (boostActive) scheduleIdleStepDown()
+                if (boostActive && !lockPeakForActiveScreen) {
+                    lastIdleScheduleUptimeMs = android.os.SystemClock.uptimeMillis()
+                    scheduleIdleStepDown()
+                }
             }
             RefreshRateMode.HZ_120 -> {
-                applyPreferredRefreshRate(targetHz = 120f, allowAutoDefault = false)
+                applyPreferredRefreshRate(targetHz = maxSupportedRefreshRateHz.toFloat().coerceAtLeast(120f), allowAutoDefault = false)
             }
             RefreshRateMode.HZ_90 -> {
                 applyPreferredRefreshRate(targetHz = 90f, allowAutoDefault = false)
@@ -101,10 +124,14 @@ class AdaptiveRefreshRateController(
     }
 
     private fun scheduleIdleStepDown() {
+        if (lockPeakForActiveScreen) {
+            idleStepDownJob?.cancel()
+            return
+        }
         idleStepDownJob?.cancel()
         idleStepDownJob = scope.launch {
-            delay(2400L)
-            if (isInForeground && currentMode == RefreshRateMode.AUTO_ADAPTIVE) {
+            delay(4500L)
+            if (isInForeground && !lockPeakForActiveScreen && currentMode == RefreshRateMode.AUTO_ADAPTIVE) {
                 applyPreferredRefreshRate(targetHz = 60f, allowAutoDefault = false)
             }
         }

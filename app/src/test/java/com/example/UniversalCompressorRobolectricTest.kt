@@ -251,49 +251,87 @@ class UniversalCompressorRobolectricTest {
         assertTrue("Expected deep black ink on bright half but got $brightStrokeOut", brightStrokeOut <= 35)
         assertTrue("Expected deep black ink on shadowed half but got $shadowedStrokeOut", shadowedStrokeOut <= 35)
 
-        // 3. Verify CamScanner Multi-Cue 4-Corner Auto-Crop on a Textbook Page over a Colorful Floral Bedsheet
-        //    with an adjacent left book page across a vertical spine at x=0.18 and bottom cloth below y=0.62
+        // 3. Verify CamScanner Multi-Cue 4-Corner Auto-Crop on a Textbook Page over a WHITE-COTTON Floral Bedsheet
+        //    (50% bright white cotton gaps between pink/red roses and green leaves, adjacent left book page across
+        //    a vertical spine at x=0.18, right page-stack shadow at x=0.85, top edge at y=0.14, bottom shadow at y=0.68,
+        //    and a solid black "ভেক্টর ক্যালকুলাস" header box inside the top of the page).
         val sceneW = 360
         val sceneH = 480
         val floralScene = Bitmap.createBitmap(sceneW, sceneH, Bitmap.Config.ARGB_8888)
         for (y in 0 until sceneH) {
             for (x in 0 until sceneW) {
-                // Default background: bright colorful pink/green floral bedsheet
-                val isPinkFlower = ((x / 12 + y / 12) % 2 == 0)
-                val floralColor = if (isPinkFlower) Color.rgb(225, 110, 135) else Color.rgb(120, 185, 115)
+                // Realistic white-cotton floral bedsheet: white cotton cloth with scattered red/pink flowers and green leaves
+                val gx = x / 10
+                val gy = y / 10
+                val pattern = (gx * 3 + gy * 5) % 4
+                val floralColor = when (pattern) {
+                    0 -> Color.rgb(215, 65, 88)   // Red/pink rose petal
+                    1 -> Color.rgb(238, 236, 232) // White cotton bedsheet background gap!
+                    2 -> Color.rgb(92, 148, 82)   // Green leaf
+                    else -> Color.rgb(235, 232, 226) // White cotton bedsheet background gap!
+                }
                 floralScene.setPixel(x, y, floralColor)
             }
         }
-        // Adjacent left book page (x in 0.04..0.17, y in 0.08..0.62) separated by dark book spine at x in 0.17..0.19
-        val pageTop = (sceneH * 0.08f).toInt()
-        val pageBot = (sceneH * 0.62f).toInt()
+        val pageTop = (sceneH * 0.14f).toInt()
+        val pageBot = (sceneH * 0.68f).toInt()
         val spineX = (sceneW * 0.18f).toInt()
-        val pageRight = (sceneW * 0.88f).toInt()
+        val pageRight = (sceneW * 0.85f).toInt()
         for (y in pageTop..pageBot) {
-            for (x in (sceneW * 0.04f).toInt() until spineX - 2) {
-                floralScene.setPixel(x, y, Color.rgb(232, 230, 225))
+            // Left adjacent book page (x in 0.02..0.17)
+            for (x in (sceneW * 0.02f).toInt() until spineX - 2) {
+                floralScene.setPixel(x, y, Color.rgb(224, 222, 218))
             }
-            // Dark book spine crease
+            // Dark book spine crease at x = 0.18
             for (x in (spineX - 2)..(spineX + 2)) {
                 floralScene.setPixel(x, y, Color.rgb(65, 62, 60))
             }
-            // Main right-hand textbook page
+            // Main right-hand textbook page (x in 0.18..0.85)
             for (x in (spineX + 3)..pageRight) {
                 floralScene.setPixel(x, y, Color.rgb(236, 236, 234))
             }
+            // Right-hand page stack edge shadow at x = 0.85..0.87
+            for (x in (pageRight + 1)..(pageRight + 5).coerceAtMost(sceneW - 1)) {
+                floralScene.setPixel(x, y, Color.rgb(90, 86, 82))
+            }
         }
-        // Draw solid black header box ("ভেক্টর ক্যালকুলাস" banner) inside the main page
-        for (y in (pageTop + 28)..(pageTop + 56)) {
-            for (x in (spineX + 25)..(pageRight - 25)) {
-                floralScene.setPixel(x, y, Color.rgb(18, 18, 20))
+        // Top and bottom physical page border shadows
+        for (x in spineX..pageRight) {
+            for (dy in -2..1) {
+                floralScene.setPixel(x, (pageTop + dy).coerceIn(0, sceneH - 1), Color.rgb(88, 84, 80))
+                floralScene.setPixel(x, (pageBot + dy).coerceIn(0, sceneH - 1), Color.rgb(72, 68, 64))
+            }
+        }
+        // Draw solid black header box ("ভেক্টর ক্যালকুলাস" banner) inside the main page below small page number line
+        for (x in (spineX + 55)..(pageRight - 55)) {
+            if (x % 3 != 0) floralScene.setPixel(x, pageTop + 14, Color.rgb(40, 40, 42))
+        }
+        for (y in (pageTop + 26)..(pageTop + 48)) {
+            for (x in (spineX + 20)..(pageRight - 20)) {
+                floralScene.setPixel(x, y, Color.rgb(22, 24, 26))
+            }
+        }
+        // Draw printed horizontal text lines & equations across the textbook page
+        for (lineIdx in 0 until 12) {
+            val ly = pageTop + 66 + lineIdx * 14
+            if (ly < pageBot - 18) {
+                for (x in (spineX + 22)..(pageRight - 24)) {
+                    if ((x + lineIdx * 7) % 4 != 0) {
+                        floralScene.setPixel(x, ly, Color.rgb(32, 34, 36))
+                        floralScene.setPixel(x, ly + 1, Color.rgb(48, 50, 52))
+                    }
+                }
             }
         }
 
         val detectedQuad = com.example.converter.DocumentConverters.detectDocumentQuad(floralScene)
-        // Must crop out the left book spine (tlX >= 0.14), floral right border (trX <= 0.93), and bottom floral bedsheet (brY <= 0.68)!
+        // Must crop out the left book spine (tlX >= 0.14), white-cotton floral right border (trX <= 0.90),
+        // top floral border (tlY >= 0.10 && tlY <= 0.20, NOT mistaking the black header banner for top edge),
+        // and bottom white-cotton floral bedsheet (brY <= 0.74)!
         assertTrue("Expected tlX to stop at book spine (>= 0.14) but got ${detectedQuad.tlX}", detectedQuad.tlX >= 0.14f)
-        assertTrue("Expected trX to crop floral right border (<= 0.93) but got ${detectedQuad.trX}", detectedQuad.trX <= 0.93f)
-        assertTrue("Expected brY to crop bottom floral bedsheet (<= 0.68) but got ${detectedQuad.brY}", detectedQuad.brY <= 0.68f)
+        assertTrue("Expected trX to crop white-cotton floral right border (<= 0.90) but got ${detectedQuad.trX}", detectedQuad.trX <= 0.90f)
+        assertTrue("Expected tlY to capture top above header banner (0.09..0.20) but got ${detectedQuad.tlY}", detectedQuad.tlY in 0.09f..0.20f)
+        assertTrue("Expected brY to crop bottom white-cotton floral bedsheet (<= 0.74) but got ${detectedQuad.brY}", detectedQuad.brY <= 0.74f)
 
         val warped = com.example.converter.DocumentConverters.warpPerspectiveQuad(floralScene, detectedQuad)
         assertTrue(warped.width >= 150 && warped.height >= 150)
@@ -326,7 +364,7 @@ class UniversalCompressorRobolectricTest {
             assertEquals(h, outBmp.height)
         }
 
-        // 7. Verify 120Hz Curvature-Damped Kalman Tip Predictor & Zero-Allocation Bitmap Pool
+        // 7. Verify 120Hz Curvature-Damped Kalman Tip Predictor, Curve-Preserving Simplifier & Zero-Allocation Bitmap Pool
         val p0 = com.example.core.database.NormalizedPoint(0.20f, 0.20f, 0.9f)
         val p1 = com.example.core.database.NormalizedPoint(0.22f, 0.20f, 0.9f)
         val p2Straight = com.example.core.database.NormalizedPoint(0.24f, 0.20f, 0.9f)
@@ -348,6 +386,52 @@ class UniversalCompressorRobolectricTest {
             dtMs = 8L
         )
         org.junit.Assert.assertNull("Expected lookahead damping at sharp 90-degree corner", predictedCorner)
+
+        // Verify collinear vertex decimation keeps 120Hz committed strokes ultra-lightweight
+        val denseCollinear = (0..120).map { idx ->
+            com.example.core.database.NormalizedPoint(0.10f + idx * 0.005f, 0.30f, 0.8f)
+        }
+        val taperedSimplified = com.example.editor.NaturalHandwritingEngine.applyDeterministicStrokeTaper(
+            points = denseCollinear,
+            tool = com.example.core.database.AnnotationToolType.PEN
+        )
+        assertTrue(
+            "Expected dense collinear points (121) to be simplified (< 40) for 120Hz rendering, got ${taperedSimplified.size}",
+            taperedSimplified.size < 40
+        )
+
+        // 8. Verify 3D Book Zoomed Mode: 1-Finger Hold + 2nd-Finger Swipe within 4 Seconds (4000ms) Page Turn Detector
+        val nextDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
+            secondFingerDelayMs = 2400L,
+            anchorMovedPx = 10f,
+            swipeDx = -95f,
+            swipeDy = 12f
+        )
+        assertEquals("Expected left swipe (-95px) within 4s to trigger Next Page (+1)", 1, nextDir)
+
+        val prevDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
+            secondFingerDelayMs = 3850L,
+            anchorMovedPx = 14f,
+            swipeDx = 110f,
+            swipeDy = -15f
+        )
+        assertEquals("Expected right swipe (+110px) within 4s to trigger Previous Page (-1)", -1, prevDir)
+
+        val expiredDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
+            secondFingerDelayMs = 4500L,
+            anchorMovedPx = 8f,
+            swipeDx = -120f,
+            swipeDy = 5f
+        )
+        assertEquals("Expected swipe after 4s (4500ms) not to trigger hold-swipe page turn (0)", 0, expiredDir)
+
+        val pinchMovingAnchorDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
+            secondFingerDelayMs = 1200L,
+            anchorMovedPx = 65f,
+            swipeDx = -120f,
+            swipeDy = 5f
+        )
+        assertEquals("Expected moving 1st finger (65px > 46px slop) to be treated as pinch/pan (0)", 0, pinchMovingAnchorDir)
 
         // Verify SilentPerformanceBoosterEngine zero-allocation Bitmap pool reuse
         com.example.core.performance.SilentPerformanceBoosterEngine.clearBitmapPool()

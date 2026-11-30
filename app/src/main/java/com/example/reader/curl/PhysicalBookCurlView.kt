@@ -209,6 +209,14 @@ fun PhysicalBookCurlView(
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
 
+                    val firstFingerId = down.id
+                    val firstDownMs = System.currentTimeMillis()
+                    var maxAnchorDriftPx = 0f
+                    var secondFingerId: androidx.compose.ui.input.pointer.PointerId? = null
+                    var secondStartPos = Offset.Zero
+                    var secondDownDelayMs = 0L
+                    var holdSwipePageTurnTriggered = false
+
                     var totalDragDx = 0f
                     var totalDragDy = 0f
                     var dragStarted = false
@@ -229,8 +237,50 @@ fun PhysicalBookCurlView(
                             break
                         }
 
-                        // Butter Rubber-Band 2-finger pinch-in & pinch-out right in 3D Book Mode!
+                        pressedChanges.firstOrNull { it.id == firstFingerId }?.let { anchorChange ->
+                            val drift = hypot(anchorChange.position.x - startX, anchorChange.position.y - startY)
+                            if (drift > maxAnchorDriftPx) maxAnchorDriftPx = drift
+                        }
+
+                        // Butter Rubber-Band 2-finger pinch-in & pinch-out + 1-Finger Hold & 2nd-Finger Swipe within 4s
                         if (pressedChanges.size >= 2) {
+                            val secondChange = pressedChanges.firstOrNull { it.id != firstFingerId }
+                            if (secondChange != null) {
+                                if (secondFingerId == null) {
+                                    secondFingerId = secondChange.id
+                                    secondStartPos = secondChange.position
+                                    secondDownDelayMs = (System.currentTimeMillis() - firstDownMs).coerceAtLeast(0L)
+                                } else if (secondChange.id == secondFingerId && !holdSwipePageTurnTriggered) {
+                                    val swipeDx = secondChange.position.x - secondStartPos.x
+                                    val swipeDy = secondChange.position.y - secondStartPos.y
+                                    val swipeDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
+                                        secondFingerDelayMs = secondDownDelayMs,
+                                        anchorMovedPx = maxAnchorDriftPx,
+                                        swipeDx = swipeDx,
+                                        swipeDy = swipeDy
+                                    )
+                                    if (swipeDir != 0) {
+                                        holdSwipePageTurnTriggered = true
+                                        pinchDetected = true
+                                        if (isCurling) {
+                                            curlAnimJob?.cancel()
+                                            cancelCurlCleanly()
+                                        }
+                                        if (swipeDir > 0 && latestCanTurnNext) {
+                                            finishTurnNextSeamless(isFast = false)
+                                        } else if (swipeDir < 0 && latestCanTurnPrev) {
+                                            finishTurnPrevSeamless(isFast = false)
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                        continue
+                                    }
+                                }
+                            }
+                            if (holdSwipePageTurnTriggered) {
+                                event.changes.forEach { it.consume() }
+                                continue
+                            }
+
                             pinchDetected = true
                             boostRefreshRate()
                             if (isCurling) {
@@ -242,7 +292,7 @@ fun PhysicalBookCurlView(
                             val centroid = event.calculateCentroid(useCurrent = true)
 
                             val prevVisual = rubberScaleAnim.value.coerceAtLeast(0.5f)
-                            rawPinchScale = (rawPinchScale * zoomChange).coerceIn(0.45f, 3.0f)
+                            rawPinchScale = (rawPinchScale * zoomChange).coerceIn(0.45f, 4.5f)
                             val visualScale = if (rawPinchScale < 1f) {
                                 1f - rubberBandResistance(1f - rawPinchScale, 0.22f)
                             } else {
@@ -266,7 +316,7 @@ fun PhysicalBookCurlView(
                                 rubberPanYAnim.snapTo(visualPanY)
                             }
 
-                            if (!handedOffZoom && rawPinchScale > 1.12f) {
+                            if (!handedOffZoom && rawPinchScale > 1.12f && maxAnchorDriftPx > 28f) {
                                 handedOffZoom = true
                                 latestOnRequestZoom(rawPinchScale.coerceIn(1.15f, 5.0f), Offset(rawPanX, rawPanY))
                             }
