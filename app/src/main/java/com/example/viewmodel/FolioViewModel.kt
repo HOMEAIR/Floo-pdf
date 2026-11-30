@@ -1836,44 +1836,56 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 currentCount + targetUris.size > 100 -> 2400
                 else -> 2800
             }
-            val loaded = mutableListOf<EditableImagePage>()
-            for (uri in targetUris) {
-                val bmp = DocumentConverters.loadBitmapFromUri(appContext, uri, maxDim = batchMaxDim)
-                if (bmp != null) {
-                    loaded.add(
-                        EditableImagePage(
-                            sourceUri = uri,
-                            rawBitmap = bmp,
-                            filterMode = ScannerFilterMode.BLACK_AND_WHITE,
-                            deblur = 0.88f,
-                            sharpen = 0.65f
+            val loaded = withContext(Dispatchers.Default) {
+                val list = mutableListOf<EditableImagePage>()
+                for (uri in targetUris) {
+                    val bmp = DocumentConverters.loadBitmapFromUri(appContext, uri, maxDim = batchMaxDim)
+                    if (bmp != null) {
+                        val detectedQuad = DocumentConverters.detectDocumentQuad(bmp)
+                        list.add(
+                            EditableImagePage(
+                                sourceUri = uri,
+                                rawBitmap = bmp,
+                                filterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
+                                autoEdgeCrop = true,
+                                perspectiveQuad = detectedQuad,
+                                deblur = 0.90f,
+                                sharpen = 0.68f
+                            )
                         )
-                    )
+                    }
                 }
+                list
             }
             _imageToPdfPages.value = _imageToPdfPages.value + loaded
             _isBusyProcessing.value = false
             if (loaded.isNotEmpty()) {
-                showBanner("Added ${loaded.size} page(s) • Batch: ${_imageToPdfPages.value.size}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} (Auto B&W HD)")
+                showBanner("Auto-Cropped & Enhanced ${loaded.size} page(s) • Batch: ${_imageToPdfPages.value.size}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT}")
             }
         }
     }
 
     fun addCapturedCameraBitmap(
         bitmap: Bitmap,
-        filterMode: ScannerFilterMode = ScannerFilterMode.BLACK_AND_WHITE,
+        filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
         autoEdgeCrop: Boolean = true,
-        deblur: Float = 0.90f,
-        sharpen: Float = 0.68f
+        deblur: Float = 0.92f,
+        sharpen: Float = 0.72f
     ) {
         if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit — ready to save Full HD PDF!")
             return
         }
+        val detectedQuad = if (autoEdgeCrop) {
+            DocumentConverters.detectDocumentQuad(bitmap)
+        } else {
+            com.example.converter.PerspectiveQuad()
+        }
         _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
             rawBitmap = bitmap,
             filterMode = filterMode,
             autoEdgeCrop = autoEdgeCrop,
+            perspectiveQuad = detectedQuad,
             deblur = deblur,
             sharpen = sharpen
         )
@@ -1881,7 +1893,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addCapturedBookSpreadPages(
         bitmap: Bitmap,
-        filterMode: ScannerFilterMode = ScannerFilterMode.BLACK_AND_WHITE,
+        filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
         rightToLeft: Boolean = false,
         deblur: Float = 0.92f,
         sharpen: Float = 0.72f
@@ -1896,6 +1908,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             rawBitmap = page1Bmp,
             filterMode = filterMode,
             autoEdgeCrop = true,
+            perspectiveQuad = DocumentConverters.detectDocumentQuad(page1Bmp),
             deblur = deblur,
             sharpen = sharpen
         )
@@ -1904,6 +1917,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             rawBitmap = page2Bmp,
             filterMode = filterMode,
             autoEdgeCrop = true,
+            perspectiveQuad = DocumentConverters.detectDocumentQuad(page2Bmp),
             deblur = deblur,
             sharpen = sharpen
         )
@@ -1922,7 +1936,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
             return
         }
-        val mergedA4 = DocumentConverters.mergeIdCardFrontAndBackOnA4(front, back, cardTypeLabel)
+        val frontCropped = DocumentConverters.warpPerspectiveQuad(front, DocumentConverters.detectDocumentQuad(front))
+        val backCropped = DocumentConverters.warpPerspectiveQuad(back, DocumentConverters.detectDocumentQuad(back))
+        val mergedA4 = DocumentConverters.mergeIdCardFrontAndBackOnA4(frontCropped, backCropped, cardTypeLabel)
         _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
             rawBitmap = mergedA4,
             filterMode = filterMode,
@@ -1937,8 +1953,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val idx = current.indexOfFirst { it.id == page.id }
         if (idx < 0) return
         val (leftBmp, rightBmp) = DocumentConverters.splitBookSpreadIntoTwoPages(page.rawBitmap, rightToLeft)
-        val p1 = page.copy(id = System.nanoTime(), rawBitmap = leftBmp)
-        val p2 = page.copy(id = System.nanoTime() + 1L, rawBitmap = rightBmp)
+        val p1 = page.copy(
+            id = System.nanoTime(),
+            rawBitmap = leftBmp,
+            perspectiveQuad = DocumentConverters.detectDocumentQuad(leftBmp)
+        )
+        val p2 = page.copy(
+            id = System.nanoTime() + 1L,
+            rawBitmap = rightBmp,
+            perspectiveQuad = DocumentConverters.detectDocumentQuad(rightBmp)
+        )
         current.removeAt(idx)
         current.add(idx, p2)
         current.add(idx, p1)
@@ -1972,8 +1996,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun autoDetectPagePerspectiveQuad(page: EditableImagePage) {
         val detected = DocumentConverters.detectDocumentQuad(page.rawBitmap)
-        updateEditableImagePage(page.copy(perspectiveQuad = detected))
-        showBanner("Auto-detected 4-corner document boundary")
+        updateEditableImagePage(page.copy(perspectiveQuad = detected, autoEdgeCrop = true))
+        showBanner("CamScanner Auto-Crop: 4-corner document boundary locked")
     }
 
     fun applyPerspectiveDewarpPermanently(page: EditableImagePage) {

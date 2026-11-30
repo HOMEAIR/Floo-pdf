@@ -55,14 +55,14 @@ enum class PdfQualityOption(val displayName: String, val jpegQuality: Float, val
 }
 
 enum class ScannerFilterMode(val displayName: String) {
-    AUTO_ENHANCE_HD("Auto HD"),
-    BLACK_AND_WHITE("B&W Pro HD"),
+    AUTO_ENHANCE_HD("Enhance"),
+    MAGIC_COLOR("Magic Pro"),
+    ECO_TONER("No Watermark"),
+    ANTI_SHADOW("No Shadow"),
+    WHITEBOARD("No Handwriting"),
+    BLACK_AND_WHITE("B&W"),
     SUPER_CLEAR("Super Clear"),
-    MAGIC_COLOR("Magic Color HD"),
-    CRISP_INK("Crisp Ink HD"),
-    WHITEBOARD("Whiteboard"),
-    ANTI_SHADOW("Anti-Shadow"),
-    ECO_TONER("Save Ink"),
+    CRISP_INK("Crisp Ink"),
     GRAYSCALE("Grayscale"),
     LIGHTEN("Lighten"),
     ORIGINAL("Original")
@@ -109,9 +109,9 @@ data class EditableImagePage(
     val flipHorizontal: Boolean = false,
     val brightness: Float = 0f,       // -80f .. +80f
     val contrast: Float = 1.0f,       // 0.6f .. 1.8f
-    val sharpen: Float = 0.65f,       // 0.0f .. 1.0f (Full HD crispness default)
-    val deblur: Float = 0.88f,        // 0.0f .. 1.0f (CamScanner Auto Deblur & Stroke Reconstruction)
-    val autoEdgeCrop: Boolean = false,
+    val sharpen: Float = 0.68f,       // 0.0f .. 1.0f (Full HD crispness default)
+    val deblur: Float = 0.90f,        // 0.0f .. 1.0f (CamScanner Auto Deblur & Stroke Reconstruction)
+    val autoEdgeCrop: Boolean = true,
     val cropLeft: Float = 0f,         // 0.0f .. 0.42f
     val cropTop: Float = 0f,          // 0.0f .. 0.42f
     val cropRight: Float = 0f,        // 0.0f .. 0.42f
@@ -119,7 +119,7 @@ data class EditableImagePage(
     val perspectiveQuad: PerspectiveQuad = PerspectiveQuad(),
     val stampOption: DocumentStampOption = DocumentStampOption.NONE,
     val customWatermarkText: String = "",
-    val filterMode: ScannerFilterMode = ScannerFilterMode.BLACK_AND_WHITE
+    val filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD
 )
 
 object DocumentConverters {
@@ -236,16 +236,16 @@ object DocumentConverters {
         }
 
         // 2. 4-Corner Perspective Homography Dewarp (when user or auto-detector sets a custom 4-corner polygon)
-        if (!page.perspectiveQuad.isFullFrame) {
-            source = warpPerspectiveQuad(source, page.perspectiveQuad)
+        val activeQuad = when {
+            !page.perspectiveQuad.isFullFrame -> page.perspectiveQuad
+            page.autoEdgeCrop -> detectDocumentQuad(source)
+            else -> PerspectiveQuad()
+        }
+        if (!activeQuad.isFullFrame) {
+            source = warpPerspectiveQuad(source, activeQuad)
         }
 
-        // 3. Smart Auto Edge Crop (detects dark/off-paper borders around the document)
-        if (page.autoEdgeCrop) {
-            source = smartAutoEdgeCrop(source)
-        }
-
-        // 4. Independent 4-Side Manual Trim Crop (perfect for removing adjacent book pages!)
+        // 3. Independent 4-Side Manual Trim Crop (for additional fine margin trim)
         val cl = page.cropLeft.coerceIn(0f, 0.42f)
         val ct = page.cropTop.coerceIn(0f, 0.42f)
         val cr = page.cropRight.coerceIn(0f, 0.42f)
@@ -444,14 +444,14 @@ object DocumentConverters {
             }
         }
         if (mediumEnergy < 1f) return 0.6f
-        // Sharp text has high fineEnergy/mediumEnergy (~0.55+); blurry text has low ratio (~0.15..0.38)
         val sharpnessRatio = (fineEnergy / mediumEnergy).coerceIn(0.10f, 0.70f)
         return ((0.68f - sharpnessRatio) / 0.52f).coerceIn(0.30f, 1.0f)
     }
 
     /**
      * Multi-scale Difference-of-Box deconvolution pass that collapses blurry defocus/motion-blur
-     * halos back into sharp text stroke cores without amplifying background paper grain.
+     * halos back into sharp text stroke cores while strictly gating out back-side page bleed-through
+     * and background paper fiber grain.
      */
     private fun reconstructDeblurredLuminance(
         rawLum: IntArray,
@@ -464,9 +464,9 @@ object DocumentConverters {
         val effectiveDeblur = max(userDeblurStrength, autoBlurBoost * userDeblurStrength.coerceAtLeast(0.45f))
         if (effectiveDeblur <= 0.03f) return rawLum
 
-        val fineGain = 1.28f * effectiveDeblur
-        val medGain = 1.65f * effectiveDeblur
-        val wideGain = 0.72f * effectiveDeblur
+        val fineGain = 1.24f * effectiveDeblur
+        val medGain = 1.58f * effectiveDeblur
+        val wideGain = 0.64f * effectiveDeblur
 
         // Scale radii with image resolution so Full HD 2800px and preview 1100px both deblur accurately
         val rMed = (min(w, h) / 260).coerceIn(2, 5)
@@ -486,11 +486,11 @@ object DocumentConverters {
                 val dMed = v - mMed
                 val dWide = v - mWide
 
-                // Suppress background grain on uniform paper while aggressively restoring blurred text valleys
+                // Higher dead-zone noise gate (5.2f) ensures faint back-side page bleed-through and paper grain
+                // are NEVER amplified into black speckle dots, while genuine ink strokes are sharply restored!
                 val edgeActivity = max(abs(dFine), abs(dMed))
-                val noiseGate = ((edgeActivity - 1.8f) / 6.5f).coerceIn(0f, 1f)
-                // Dark stroke valleys (dMed < 0) receive extra deconvolution pull to recover faint blurred ink
-                val strokeValleyBoost = if (dMed < -1.5f) 1.28f else 0.92f
+                val noiseGate = ((edgeActivity - 5.2f) / 10.5f).coerceIn(0f, 1f)
+                val strokeValleyBoost = if (dMed < -4.2f) 1.26f else 0.85f
 
                 val delta = (dFine * fineGain + dMed * medGain * strokeValleyBoost + dWide * wideGain) * noiseGate
                 deblurred[idx] = (v + delta).roundToInt().coerceIn(0, 255)
@@ -536,10 +536,11 @@ object DocumentConverters {
 
     /**
      * CamScanner Pro Full HD local illumination normalization + Multi-Scale Blind Deblur +
-     * Integral-Image Sauvola Adaptive B&W Binarization:
+     * Global-Anchored Morphological Paper Estimation:
      * 1. Reconstructs blurry text strokes via multi-scale deconvolution before thresholding.
-     * 2. Estimates local paper white point via morphological bright-peak map + O(1) integral window mean.
-     * 3. Produces 100% pure studio white (#FFFFFF) paper background and razor-sharp deep archival black ink.
+     * 2. Anchors local paper white point with `globalPaperLum * 0.84f` so thick solid black header
+     *    banners (e.g. "ভেক্টর ক্যালকুলাস") remain 100% solid rich black with crisp white knock-out text.
+     * 3. Suppresses faint back-side textbook bleed-through into 100% pure studio white (#FFFFFF).
      */
     private fun normalizePaperIllumination(
         src: Bitmap,
@@ -552,21 +553,26 @@ object DocumentConverters {
         val h = src.height
         if (w < 8 || h < 8) return src
 
-        // Build smooth local paper illumination map via fast downscale -> morphological bright dilation -> upscale
+        // Build smooth local paper illumination map via fast downscale -> wide morphological bright dilation -> upscale
         val mapW = (w / 12).coerceIn(32, 88)
         val mapH = (h / 12).coerceIn(32, 112)
         val tiny = Bitmap.createScaledBitmap(src, mapW, mapH, true)
         val tinyPixels = IntArray(mapW * mapH)
         tiny.getPixels(tinyPixels, 0, mapW, 0, 0, mapW, mapH)
 
-        // Compute per-cell luminance & dilate bright paper values (morphological closing background estimation)
         val lum = IntArray(mapW * mapH)
         for (i in tinyPixels.indices) {
             val c = tinyPixels[i]
             lum[i] = ((Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) shr 8)
         }
+        val sortedTinyLum = lum.copyOf().apply { sort() }
+        val globalPaperLum = (sortedTinyLum.getOrNull((sortedTinyLum.size * 0.78f).toInt()) ?: 210)
+            .coerceIn(120, 250)
+            .toFloat()
+        val minPaperFloor = (globalPaperLum * 0.84f).coerceAtLeast(95f)
 
-        // 2 passes of max-weighted local neighborhood smoothing so dark text paragraphs never drag down background estimate
+        // Wide radius-4 max-weighted local neighborhood dilation so dark text blocks & solid black header banners
+        // never pull down the local paper illumination estimate
         val bgMap = IntArray(mapW * mapH)
         val tempMap = IntArray(mapW * mapH)
         for (y in 0 until mapH) {
@@ -574,10 +580,10 @@ object DocumentConverters {
                 var maxVal = 0
                 var sumVal = 0
                 var count = 0
-                val y0 = max(0, y - 2)
-                val y1 = min(mapH - 1, y + 2)
-                val x0 = max(0, x - 2)
-                val x1 = min(mapW - 1, x + 2)
+                val y0 = max(0, y - 4)
+                val y1 = min(mapH - 1, y + 4)
+                val x0 = max(0, x - 4)
+                val x1 = min(mapW - 1, x + 4)
                 for (yy in y0..y1) {
                     val row = yy * mapW
                     for (xx in x0..x1) {
@@ -587,9 +593,9 @@ object DocumentConverters {
                         count++
                     }
                 }
-                // Blend 76% local bright paper peak + 24% mean for accurate shadow tracking
                 val avg = sumVal / max(1, count)
-                tempMap[y * mapW + x] = ((maxVal * 76 + avg * 24) / 100).coerceIn(44, 255)
+                val est = ((maxVal * 82 + avg * 18) / 100).coerceAtLeast(minPaperFloor.toInt())
+                tempMap[y * mapW + x] = est.coerceIn(70, 255)
             }
         }
         // Smooth pass to prevent banding
@@ -597,14 +603,14 @@ object DocumentConverters {
             for (x in 0 until mapW) {
                 var sum = 0
                 var count = 0
-                for (yy in max(0, y - 1)..min(mapH - 1, y + 1)) {
+                for (yy in max(0, y - 2)..min(mapH - 1, y + 2)) {
                     val row = yy * mapW
-                    for (xx in max(0, x - 1)..min(mapW - 1, x + 1)) {
+                    for (xx in max(0, x - 2)..min(mapW - 1, x + 2)) {
                         sum += tempMap[row + xx]
                         count++
                     }
                 }
-                val v = (sum / max(1, count)).coerceIn(44, 255)
+                val v = (sum / max(1, count)).coerceIn(70, 255)
                 bgMap[y * mapW + x] = Color.rgb(v, v, v)
             }
         }
@@ -632,14 +638,14 @@ object DocumentConverters {
         val outPx = IntArray(w * h)
         val bShift = brightnessOffset * 0.9f
         val cScale = contrastGain.coerceIn(0.6f, 1.9f)
-        val localWindowR = (min(w, h) / 28).coerceIn(12, 44)
+        val localWindowR = (min(w, h) / 26).coerceIn(14, 48)
 
         when (mode) {
             IlluminationMode.ADAPTIVE_BW -> {
-                // CamScanner Pro Full HD Auto B&W:
-                // Combines morphological paper white normalization + integral-image Sauvola local contrast binarization
-                val whiteCutoff = (228f - bShift * 0.32f).coerceIn(178f, 249f)
-                val blackCutoff = (164f - bShift * 0.42f).coerceIn(72f, whiteCutoff - 18f)
+                // CamScanner B&W Filter:
+                // Bleed-through-free pure #FFFFFF paper background + solid rich black header banners & text
+                val whiteCutoff = (202f - bShift * 0.30f).coerceIn(168f, 240f)
+                val blackCutoff = (142f - bShift * 0.38f).coerceIn(68f, whiteCutoff - 20f)
                 val invRange = 255f / max(10f, whiteCutoff - blackCutoff)
 
                 for (y in 0 until h) {
@@ -647,24 +653,23 @@ object DocumentConverters {
                     for (x in 0 until w) {
                         val i = row + x
                         val pLum = deblurredLum[i]
-                        val morphPaper = max(44, bgPx[i] and 0xFF)
+                        val morphPaper = max(minPaperFloor, (bgPx[i] and 0xFF).toFloat())
                         val localMean = boxMean(deblurredSat, w, h, x, y, localWindowR)
-                        // Local paper estimate anchored to bright paper envelope so text blocks stay high-contrast
-                        val localPaper = max(46f, max(morphPaper.toFloat(), localMean * 1.04f))
+                        val localPaper = max(morphPaper, localMean * 1.04f)
 
-                        // Relative dip below local neighborhood mean (captures faint/blurry ink strokes even on shadowed paper)
-                        val localDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
-                        val norm = ((pLum.toFloat() - localDip * 0.55f) * 255f / localPaper)
+                        // Only boost local dip when pixel is genuinely darker than paper bleed-through floor
+                        val rawDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
+                        val cleanDip = if (rawDip > 12f) (rawDip - 8f) * 0.55f else 0f
+                        val norm = ((pLum.toFloat() - cleanDip) * 255f / localPaper)
 
                         val stretched = ((norm - blackCutoff) * invRange).coerceIn(0f, 255f)
-                        val contrasted = ((stretched - 128f) * (cScale * 1.28f) + 128f).coerceIn(0f, 255f)
+                        val contrasted = ((stretched - 128f) * (cScale * 1.32f) + 128f).coerceIn(0f, 255f)
 
-                        // Steep anti-aliased Hermite S-curve: pure #FFFFFF background, deep #040406 archival ink core
                         val finalGray = when {
-                            contrasted >= 210f -> 255
-                            contrasted <= 42f -> 4
+                            contrasted >= 202f -> 255
+                            contrasted <= 46f -> 4
                             else -> {
-                                val t = ((contrasted - 42f) / (210f - 42f)).coerceIn(0f, 1f)
+                                val t = ((contrasted - 46f) / (202f - 46f)).coerceIn(0f, 1f)
                                 val smooth = t * t * (3f - 2f * t)
                                 (4f + smooth * 251f).roundToInt().coerceIn(4, 255)
                             }
@@ -674,7 +679,6 @@ object DocumentConverters {
                 }
             }
             IlluminationMode.CRISP_INK -> {
-                // Clean pure-white paper with rich dark charcoal ink & preserved fine pen/pencil shading
                 val gain = cScale * 1.46f
                 for (y in 0 until h) {
                     val row = y * w
@@ -682,18 +686,19 @@ object DocumentConverters {
                         val i = row + x
                         val pLum = deblurredLum[i]
                         val localMean = boxMean(deblurredSat, w, h, x, y, localWindowR)
-                        val localPaper = max(48f, max((bgPx[i] and 0xFF).toFloat(), localMean * 1.03f))
-                        val localDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
-                        val norm = ((pLum.toFloat() - localDip * 0.35f) * 255f / localPaper) + bShift * 0.5f
-                        val v = ((norm - 148f) * gain + 162f).roundToInt().coerceIn(0, 255)
-                        val clean = if (v >= 226) 255 else if (v <= 18) 6 else v
+                        val localPaper = max(minPaperFloor, max((bgPx[i] and 0xFF).toFloat(), localMean * 1.03f))
+                        val rawDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
+                        val cleanDip = if (rawDip > 10f) (rawDip - 6f) * 0.38f else 0f
+                        val norm = ((pLum.toFloat() - cleanDip) * 255f / localPaper) + bShift * 0.5f
+                        val v = ((norm - 144f) * gain + 162f).roundToInt().coerceIn(0, 255)
+                        val clean = if (v >= 216) 255 else if (v <= 22) 6 else v
                         outPx[i] = (0xFF shl 24) or (clean shl 16) or (clean shl 8) or clean
                     }
                 }
             }
             IlluminationMode.MAGIC_COLOR -> {
-                // Removes shadows + deblurs text + brightens paper to pure white while making colored headings/stamps pop!
-                val gain = cScale * 1.28f
+                // CamScanner "Magic Pro": pure white paper without bleed-through speckles, solid dark headers, and vivid colors
+                val gain = cScale * 1.32f
                 for (i in srcPx.indices) {
                     val c = srcPx[i]
                     val r = (c shr 16) and 0xFF
@@ -704,23 +709,20 @@ object DocumentConverters {
                     val dg = (g + deblurDelta).coerceIn(0, 255)
                     val db = (b + deblurDelta).coerceIn(0, 255)
 
-                    val localPaper = max(52, bgPx[i] and 0xFF)
-                    val scale = 253f / localPaper
+                    val localPaper = max(minPaperFloor, (bgPx[i] and 0xFF).toFloat())
+                    val scale = 254f / localPaper
                     var nr = dr * scale + bShift * 0.45f
                     var ng = dg * scale + bShift * 0.45f
                     var nb = db * scale + bShift * 0.45f
-                    // Vivid saturation boost on colored elements (headers, diagrams, stamps, highlights)
                     val gray = nr * 0.299f + ng * 0.587f + nb * 0.114f
-                    nr = gray + (nr - gray) * 1.36f
-                    ng = gray + (ng - gray) * 1.36f
-                    nb = gray + (nb - gray) * 1.36f
-                    // Clean paper whitening + contrast punch
-                    nr = ((nr - 136f) * gain + 148f)
-                    ng = ((ng - 136f) * gain + 148f)
-                    nb = ((nb - 136f) * gain + 148f)
-                    // Snap near-white low-saturation paper pixels to pure #FFFFFF
+                    nr = gray + (nr - gray) * 1.34f
+                    ng = gray + (ng - gray) * 1.34f
+                    nb = gray + (nb - gray) * 1.34f
+                    nr = ((nr - 134f) * gain + 150f)
+                    ng = ((ng - 134f) * gain + 150f)
+                    nb = ((nb - 134f) * gain + 150f)
                     val satSpan = max(nr, max(ng, nb)) - min(nr, min(ng, nb))
-                    if (nr > 224f && ng > 224f && nb > 224f && satSpan < 26f) {
+                    if (nr > 204f && ng > 204f && nb > 204f && satSpan < 30f) {
                         nr = 255f
                         ng = 255f
                         nb = 255f
@@ -732,26 +734,31 @@ object DocumentConverters {
                 }
             }
             IlluminationMode.COLOR_CLEAN -> {
-                // Anti-Shadow: natural colors with even studio lighting & deblurred text clarity
-                val gain = cScale * 1.10f
+                // CamScanner "No Shadow": natural document tone with 100% uniform lighting
+                val gain = cScale * 1.16f
                 for (i in srcPx.indices) {
                     val c = srcPx[i]
-                    val deblurDelta = ((deblurredLum[i] - rawLum[i]) * 0.75f).roundToInt()
+                    val deblurDelta = ((deblurredLum[i] - rawLum[i]) * 0.80f).roundToInt()
                     val r = ((c shr 16) and 0xFF) + deblurDelta
                     val g = ((c shr 8) and 0xFF) + deblurDelta
                     val b = (c and 0xFF) + deblurDelta
-                    val localPaper = max(54, bgPx[i] and 0xFF)
-                    val scale = (246f / localPaper).coerceAtMost(2.5f)
-                    val ir = (((r * scale + bShift * 0.5f) - 128f) * gain + 128f).roundToInt().coerceIn(0, 255)
-                    val ig = (((g * scale + bShift * 0.5f) - 128f) * gain + 128f).roundToInt().coerceIn(0, 255)
-                    val ib = (((b * scale + bShift * 0.5f) - 128f) * gain + 128f).roundToInt().coerceIn(0, 255)
+                    val localPaper = max(minPaperFloor, (bgPx[i] and 0xFF).toFloat())
+                    val scale = (250f / localPaper).coerceAtMost(2.5f)
+                    var ir = (((r * scale + bShift * 0.5f) - 128f) * gain + 134f).roundToInt().coerceIn(0, 255)
+                    var ig = (((g * scale + bShift * 0.5f) - 128f) * gain + 134f).roundToInt().coerceIn(0, 255)
+                    var ib = (((b * scale + bShift * 0.5f) - 128f) * gain + 134f).roundToInt().coerceIn(0, 255)
+                    if (ir > 222 && ig > 222 && ib > 222 && (max(ir, max(ig, ib)) - min(ir, min(ig, ib))) < 22) {
+                        ir = 255; ig = 255; ib = 255
+                    }
                     outPx[i] = (0xFF shl 24) or (ir shl 16) or (ig shl 8) or ib
                 }
             }
             IlluminationMode.AUTO_SMART_HD -> {
-                // CamScanner Auto HD: preserves colored stamps/headings in vivid HD while rendering text & paper in razor-sharp B&W!
-                val whiteCutoff = (224f - bShift * 0.30f).coerceIn(176f, 248f)
-                val blackCutoff = (158f - bShift * 0.40f).coerceIn(70f, whiteCutoff - 18f)
+                // CamScanner "Enhance" (Default): matches CamScanner Screenshot 3 ("Enhance"):
+                // Smooth pure-white paper background (no bleed-through dots), solid jet-black header banners with crisp
+                // white knock-out text, razor-sharp Bangla/math print, and vivid colored stamps/illustrations!
+                val whiteCutoff = (200f - bShift * 0.30f).coerceIn(168f, 238f)
+                val blackCutoff = (138f - bShift * 0.38f).coerceIn(66f, whiteCutoff - 20f)
                 val invRange = 255f / max(10f, whiteCutoff - blackCutoff)
                 val colorGain = cScale * 1.32f
                 for (y in 0 until h) {
@@ -764,37 +771,36 @@ object DocumentConverters {
                         val b = c and 0xFF
                         val satSpan = max(r, max(g, b)) - min(r, min(g, b))
                         val pLum = deblurredLum[i]
-                        val morphPaper = max(44, bgPx[i] and 0xFF)
+                        val morphPaper = max(minPaperFloor, (bgPx[i] and 0xFF).toFloat())
                         val localMean = boxMean(deblurredSat, w, h, x, y, localWindowR)
-                        val localPaper = max(46f, max(morphPaper.toFloat(), localMean * 1.04f))
+                        val localPaper = max(morphPaper, localMean * 1.03f)
 
-                        if (satSpan >= 34 && pLum < localPaper * 0.90f) {
-                            // Vivid colored ink / stamp / highlighter region
+                        if (satSpan >= 36 && pLum < localPaper * 0.88f) {
                             val deblurDelta = deblurredLum[i] - rawLum[i]
                             val scale = 252f / localPaper
                             var nr = (r + deblurDelta) * scale
                             var ng = (g + deblurDelta) * scale
                             var nb = (b + deblurDelta) * scale
                             val gray = nr * 0.299f + ng * 0.587f + nb * 0.114f
-                            nr = ((gray + (nr - gray) * 1.42f - 134f) * colorGain + 144f)
-                            ng = ((gray + (ng - gray) * 1.42f - 134f) * colorGain + 144f)
-                            nb = ((gray + (nb - gray) * 1.42f - 134f) * colorGain + 144f)
+                            nr = ((gray + (nr - gray) * 1.40f - 134f) * colorGain + 146f)
+                            ng = ((gray + (ng - gray) * 1.40f - 134f) * colorGain + 146f)
+                            nb = ((gray + (nb - gray) * 1.40f - 134f) * colorGain + 146f)
                             outPx[i] = (0xFF shl 24) or
                                 (nr.roundToInt().coerceIn(0, 255) shl 16) or
                                 (ng.roundToInt().coerceIn(0, 255) shl 8) or
                                 nb.roundToInt().coerceIn(0, 255)
                         } else {
-                            // Monochrome text & paper region -> pure #FFFFFF paper & deep #040406 ink
-                            val localDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
-                            val norm = ((pLum.toFloat() - localDip * 0.55f) * 255f / localPaper)
+                            val rawDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
+                            val cleanDip = if (rawDip > 12f) (rawDip - 8f) * 0.50f else 0f
+                            val norm = ((pLum.toFloat() - cleanDip) * 255f / localPaper)
                             val stretched = ((norm - blackCutoff) * invRange).coerceIn(0f, 255f)
                             val contrasted = ((stretched - 128f) * (cScale * 1.28f) + 128f).coerceIn(0f, 255f)
                             val finalGray = when {
-                                contrasted >= 210f -> 255
-                                contrasted <= 42f -> 4
+                                contrasted >= 200f -> 255
+                                contrasted <= 48f -> 5
                                 else -> {
-                                    val t = ((contrasted - 42f) / (210f - 42f)).coerceIn(0f, 1f)
-                                    (4f + t * t * (3f - 2f * t) * 251f).roundToInt().coerceIn(4, 255)
+                                    val t = ((contrasted - 48f) / (200f - 48f)).coerceIn(0f, 1f)
+                                    (5f + t * t * (3f - 2f * t) * 250f).roundToInt().coerceIn(5, 255)
                                 }
                             }
                             outPx[i] = (0xFF shl 24) or (finalGray shl 16) or (finalGray shl 8) or finalGray
@@ -803,27 +809,28 @@ object DocumentConverters {
                 }
             }
             IlluminationMode.SUPER_CLEAR_HD -> {
-                // CamScanner Super Clear Filter: maximum recovery for faint/blurry print, thermal receipts & tiny fonts
-                val whiteCutoff = (232f - bShift * 0.30f).coerceIn(182f, 251f)
-                val blackCutoff = (176f - bShift * 0.40f).coerceIn(85f, whiteCutoff - 16f)
+                // CamScanner Super Clear Filter: high-contrast crisp ink without back-side bleed-through noise
+                val whiteCutoff = (204f - bShift * 0.30f).coerceIn(170f, 242f)
+                val blackCutoff = (148f - bShift * 0.38f).coerceIn(72f, whiteCutoff - 18f)
                 val invRange = 255f / max(8f, whiteCutoff - blackCutoff)
                 for (y in 0 until h) {
                     val row = y * w
                     for (x in 0 until w) {
                         val i = row + x
                         val pLum = deblurredLum[i]
-                        val morphPaper = max(44, bgPx[i] and 0xFF)
+                        val morphPaper = max(minPaperFloor, (bgPx[i] and 0xFF).toFloat())
                         val localMean = boxMean(deblurredSat, w, h, x, y, localWindowR)
-                        val localPaper = max(46f, max(morphPaper.toFloat(), localMean * 1.05f))
-                        val localDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
-                        val norm = ((pLum.toFloat() - localDip * 0.78f) * 255f / localPaper)
+                        val localPaper = max(morphPaper, localMean * 1.04f)
+                        val rawDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
+                        val cleanDip = if (rawDip > 11f) (rawDip - 7f) * 0.65f else 0f
+                        val norm = ((pLum.toFloat() - cleanDip) * 255f / localPaper)
                         val stretched = ((norm - blackCutoff) * invRange).coerceIn(0f, 255f)
-                        val contrasted = ((stretched - 128f) * (cScale * 1.42f) + 128f).coerceIn(0f, 255f)
+                        val contrasted = ((stretched - 128f) * (cScale * 1.38f) + 128f).coerceIn(0f, 255f)
                         val finalGray = when {
-                            contrasted >= 205f -> 255
+                            contrasted >= 198f -> 255
                             contrasted <= 52f -> 2
                             else -> {
-                                val t = ((contrasted - 52f) / (205f - 52f)).coerceIn(0f, 1f)
+                                val t = ((contrasted - 52f) / (198f - 52f)).coerceIn(0f, 1f)
                                 (2f + t * t * (3f - 2f * t) * 253f).roundToInt().coerceIn(2, 255)
                             }
                         }
@@ -832,7 +839,6 @@ object DocumentConverters {
                 }
             }
             IlluminationMode.WHITEBOARD_GLARE_FREE -> {
-                // CamScanner Whiteboard / PPT mode: suppresses specular glare & amplifies colored dry-erase marker lines
                 val gain = cScale * 1.38f
                 for (y in 0 until h) {
                     val row = y * w
@@ -844,7 +850,7 @@ object DocumentConverters {
                         val b = c and 0xFF
                         val deblurDelta = deblurredLum[i] - rawLum[i]
                         val localMean = boxMean(deblurredSat, w, h, x, y, localWindowR)
-                        val localBoard = max(55f, max((bgPx[i] and 0xFF).toFloat(), localMean * 1.03f))
+                        val localBoard = max(minPaperFloor, max((bgPx[i] and 0xFF).toFloat(), localMean * 1.03f))
                         val scale = 254f / localBoard
                         var nr = (r + deblurDelta) * scale
                         var ng = (g + deblurDelta) * scale
@@ -853,7 +859,7 @@ object DocumentConverters {
                         nr = ((gray + (nr - gray) * 1.55f - 142f) * gain + 154f)
                         ng = ((gray + (ng - gray) * 1.55f - 142f) * gain + 154f)
                         nb = ((gray + (nb - gray) * 1.55f - 142f) * gain + 154f)
-                        if (nr > 218f && ng > 218f && nb > 218f) {
+                        if (nr > 212f && ng > 212f && nb > 212f) {
                             nr = 255f; ng = 255f; nb = 255f
                         }
                         outPx[i] = (0xFF shl 24) or
@@ -864,17 +870,18 @@ object DocumentConverters {
                 }
             }
             IlluminationMode.ECO_TONER_SAVER -> {
-                // Printer-friendly Eco Toner mode: turns 100% of background & dark borders pure white while keeping crisp gray-black ink
+                // CamScanner "No Watermark": removes faint gray/colored watermarks & background show-through completely
                 for (y in 0 until h) {
                     val row = y * w
                     for (x in 0 until w) {
                         val i = row + x
                         val pLum = deblurredLum[i]
                         val localMean = boxMean(deblurredSat, w, h, x, y, localWindowR)
-                        val localPaper = max(50f, max((bgPx[i] and 0xFF).toFloat(), localMean * 1.04f))
-                        val localDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
-                        val norm = ((pLum.toFloat() - localDip * 0.45f) * 255f / localPaper)
-                        val finalGray = if (norm >= 198f) 255 else (32f + (norm / 198f) * 190f).roundToInt().coerceIn(28, 255)
+                        val localPaper = max(minPaperFloor, max((bgPx[i] and 0xFF).toFloat(), localMean * 1.04f))
+                        val rawDip = (localMean - pLum.toFloat()).coerceAtLeast(0f)
+                        val cleanDip = if (rawDip > 14f) (rawDip - 10f) * 0.45f else 0f
+                        val norm = ((pLum.toFloat() - cleanDip) * 255f / localPaper)
+                        val finalGray = if (norm >= 190f) 255 else (18f + (norm / 190f) * 200f).roundToInt().coerceIn(14, 255)
                         outPx[i] = (0xFF shl 24) or (finalGray shl 16) or (finalGray shl 8) or finalGray
                     }
                 }
@@ -887,87 +894,364 @@ object DocumentConverters {
     }
 
     /**
-     * CamScanner Auto 4-Corner Document Boundary Detector:
-     * Analyzes edge gradients and bright paper region boundaries to detect the 4 corners of the document.
+     * CamScanner Pro Multi-Cue Computer Vision 4-Corner Document Boundary Detector:
+     *
+     * Combines 4 physical & projective vision principles to accurately detect the 4 corners of a book or
+     * paper page even on bright colorful floral bedsheets, patterned cloths, desks, lamps, or open-book spreads:
+     * 1. Achromatic Paper Reflectance Likelihood: measures 80th-percentile cell luminance (ignoring dark ink strokes
+     *    inside white paper) and chromatic saturation `max(R,G,B) - min(R,G,B)` (rejecting colorful floral fabrics).
+     * 2. Book-Spine Gutter Valley & Horizontal Separation Seam Carve: detects vertical dark book-spine shadow creases
+     *    (e.g., separating an adjacent left page at x ≈ 0.16) and horizontal gap seams (e.g., separating a white lamp
+     *    above the book at y ≈ 0.05).
+     * 3. Connected Paper Region Flood-Fill from the Primary Page Seed: isolates the main contiguous paper sheet.
+     * 4. Inside-Out Multi-Ray Casting + Sobel Gradient Peak Snapping + Trimmed Quartile Line Intersection:
+     *    fits the 4 straight perspective edges (Top, Right, Bottom, Left) across the full [0.02..0.98] frame without
+     *    any artificial inset limit (accurately cropping pages whose bottom edge sits at y ≈ 0.61!).
      */
     fun detectDocumentQuad(src: Bitmap): PerspectiveQuad {
         val w = src.width
         val h = src.height
-        if (w < 64 || h < 64) return PerspectiveQuad(0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f)
+        if (w < 48 || h < 48) return PerspectiveQuad(0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f)
 
-        val centerLums = mutableListOf<Int>()
-        for (yy in (h * 0.3f).toInt()..(h * 0.7f).toInt() step max(1, h / 24)) {
-            for (xx in (w * 0.3f).toInt()..(w * 0.7f).toInt() step max(1, w / 24)) {
-                val c = src.getPixel(xx, yy)
-                centerLums.add((Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) shr 8)
+        val gw = 84
+        val gh = 112
+        val brightLum = IntArray(gw * gh)
+        val minLum = IntArray(gw * gh)
+        val chromaSat = IntArray(gw * gh)
+        val colorVar = IntArray(gw * gh)
+
+        val lumsBuf = IntArray(9)
+        val satsBuf = IntArray(9)
+        val redsBuf = IntArray(9)
+        val bluesBuf = IntArray(9)
+
+        for (gy in 0 until gh) {
+            val cy = ((gy + 0.5f) * h / gh).toInt().coerceIn(1, h - 2)
+            val dy = max(1, h / (gh * 3))
+            for (gx in 0 until gw) {
+                val cx = ((gx + 0.5f) * w / gw).toInt().coerceIn(1, w - 2)
+                val dx = max(1, w / (gw * 3))
+                var k = 0
+                for (oy in -1..1) {
+                    val py = (cy + oy * dy).coerceIn(0, h - 1)
+                    for (ox in -1..1) {
+                        val px = (cx + ox * dx).coerceIn(0, w - 1)
+                        val c = src.getPixel(px, py)
+                        val r = (c shr 16) and 0xFF
+                        val g = (c shr 8) and 0xFF
+                        val b = c and 0xFF
+                        val l = (r * 77 + g * 150 + b * 29) shr 8
+                        val s = max(r, max(g, b)) - min(r, min(g, b))
+                        lumsBuf[k] = l
+                        satsBuf[k] = s
+                        redsBuf[k] = r
+                        bluesBuf[k] = b
+                        k++
+                    }
+                }
+                // Sort 9 samples by luminance to extract 78th-percentile paper reflectance (index 7)
+                // and minimum shadow/ink luminance (index 0)
+                for (i in 0 until 8) {
+                    for (j in i + 1 until 9) {
+                        if (lumsBuf[j] < lumsBuf[i]) {
+                            val tl = lumsBuf[i]; lumsBuf[i] = lumsBuf[j]; lumsBuf[j] = tl
+                            val ts = satsBuf[i]; satsBuf[i] = satsBuf[j]; satsBuf[j] = ts
+                        }
+                    }
+                }
+                val idx = gy * gw + gx
+                brightLum[idx] = lumsBuf[7]
+                minLum[idx] = lumsBuf[0]
+                // Average chromatic saturation of the 4 brightest samples in the cell
+                chromaSat[idx] = (satsBuf[5] + satsBuf[6] + satsBuf[7] + satsBuf[8]) / 4
+                // Spatial chrominance variance across the cell (high on floral/patterned fabric, low on paper)
+                var maxRG = -255
+                var minRG = 255
+                for (i in 0 until 9) {
+                    val rg = redsBuf[i] - bluesBuf[i]
+                    if (rg > maxRG) maxRG = rg
+                    if (rg < minRG) minRG = rg
+                }
+                colorVar[idx] = (maxRG - minRG).coerceAtLeast(0)
             }
         }
-        centerLums.sort()
-        val paperLum = centerLums.getOrNull((centerLums.size * 0.75f).toInt()) ?: 210
-        val thresh = (paperLum * 0.64f).toInt().coerceIn(55, 165)
 
-        fun scanRowInset(y: Int): Pair<Float, Float> {
-            var left = 0
-            val maxL = (w * 0.32f).toInt()
-            while (left < maxL) {
-                val c = src.getPixel(left, y)
-                val lum = (Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) shr 8
-                if (lum >= thresh) break
-                left += max(1, w / 80)
+        // 1. Sample the primary document interior seed zone (x in 36%..74%, y in 20%..54%)
+        val seedLums = mutableListOf<Int>()
+        val seedSats = mutableListOf<Int>()
+        val xSeed0 = (gw * 0.36f).toInt()
+        val xSeed1 = (gw * 0.74f).toInt()
+        val ySeed0 = (gh * 0.20f).toInt()
+        val ySeed1 = (gh * 0.54f).toInt()
+
+        for (gy in ySeed0..ySeed1) {
+            for (gx in xSeed0..xSeed1) {
+                val idx = gy * gw + gx
+                if (chromaSat[idx] < 55) {
+                    seedLums.add(brightLum[idx])
+                    seedSats.add(chromaSat[idx])
+                }
             }
-            var right = w - 1
-            val minR = (w * 0.68f).toInt()
-            while (right > minR) {
-                val c = src.getPixel(right, y)
-                val lum = (Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) shr 8
-                if (lum >= thresh) break
-                right -= max(1, w / 80)
+        }
+        if (seedLums.isEmpty()) {
+            for (gy in (gh / 4)..(gh * 3 / 4)) {
+                for (gx in (gw / 4)..(gw * 3 / 4)) {
+                    seedLums.add(brightLum[gy * gw + gx])
+                    seedSats.add(chromaSat[gy * gw + gx])
+                }
             }
-            return (left.toFloat() / w).coerceIn(0.03f, 0.35f) to (right.toFloat() / w).coerceIn(0.65f, 0.97f)
+        }
+        seedLums.sort()
+        seedSats.sort()
+        val refPaperLum = seedLums.getOrNull((seedLums.size * 0.65f).toInt()) ?: 195
+        val refPaperSat = seedSats.getOrNull((seedSats.size * 0.55f).toInt()) ?: 14
+
+        val paperLumFloor = (refPaperLum * 0.68f).toInt().coerceIn(95, 185)
+        val paperSatCeil = max(34, (refPaperSat * 2.35f).toInt()).coerceIn(32, 54)
+
+        // 2. Build raw achromatic paper mask (rejects floral bedsheets, colored fabrics, dark tables)
+        val rawMask = BooleanArray(gw * gh)
+        for (i in rawMask.indices) {
+            val isBrightPaper = brightLum[i] >= paperLumFloor
+            val isAchromatic = chromaSat[i] <= paperSatCeil && colorVar[i] <= paperSatCeil + 28
+            rawMask[i] = isBrightPaper && isAchromatic
         }
 
-        fun scanColInset(x: Int): Pair<Float, Float> {
-            var top = 0
-            val maxT = (h * 0.32f).toInt()
-            while (top < maxT) {
-                val c = src.getPixel(x, top)
-                val lum = (Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) shr 8
-                if (lum >= thresh) break
-                top += max(1, h / 80)
+        // 3. 3x3 Majority Morphological Filter (closes text/diagram holes inside paper while rejecting floral noise)
+        val cleanMask = BooleanArray(gw * gh)
+        for (gy in 1 until gh - 1) {
+            for (gx in 1 until gw - 1) {
+                var count = 0
+                for (dy in -1..1) {
+                    val row = (gy + dy) * gw
+                    for (dx in -1..1) {
+                        if (rawMask[row + gx + dx]) count++
+                    }
+                }
+                cleanMask[gy * gw + gx] = count >= 5
             }
-            var bottom = h - 1
-            val minB = (h * 0.68f).toInt()
-            while (bottom > minB) {
-                val c = src.getPixel(x, bottom)
-                val lum = (Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) shr 8
-                if (lum >= thresh) break
-                bottom -= max(1, h / 80)
-            }
-            return (top.toFloat() / h).coerceIn(0.03f, 0.35f) to (bottom.toFloat() / h).coerceIn(0.65f, 0.97f)
         }
 
-        val (topL, topR) = scanRowInset((h * 0.22f).toInt())
-        val (botL, botR) = scanRowInset((h * 0.78f).toInt())
-        val (leftT, leftB) = scanColInset((w * 0.22f).toInt())
-        val (rightT, rightB) = scanColInset((w * 0.78f).toInt())
+        // 4. Detect Vertical Book-Spine Gutter Seam (e.g. open book with left page crease in x in 0.10..0.34)
+        // A book spine gutter is a vertical column where minimum luminance drops significantly below adjacent paper
+        var detectedLeftSpineGx = -1
+        var bestSpineScore = 0
+        for (gx in (gw * 0.10f).toInt()..(gw * 0.34f).toInt()) {
+            var spineHits = 0
+            var totalChecked = 0
+            for (gy in (gh * 0.14f).toInt()..(gh * 0.56f).toInt()) {
+                val idx = gy * gw + gx
+                val rightPaper = brightLum[gy * gw + min(gw - 1, gx + 4)]
+                val leftPaper = brightLum[gy * gw + max(0, gx - 4)]
+                val valleyDip = min(rightPaper, leftPaper) - minLum[idx]
+                if (rightPaper >= paperLumFloor && valleyDip >= 26) {
+                    spineHits++
+                }
+                totalChecked++
+            }
+            if (totalChecked > 0 && spineHits * 100 / totalChecked >= 48 && spineHits > bestSpineScore) {
+                bestSpineScore = spineHits
+                detectedLeftSpineGx = gx
+            }
+        }
+        if (detectedLeftSpineGx > 0) {
+            // Carve a vertical barrier along the book spine so the right-hand page does not merge with the left page
+            for (gy in 0 until gh) {
+                cleanMask[gy * gw + detectedLeftSpineGx] = false
+                if (detectedLeftSpineGx - 1 >= 0) cleanMask[gy * gw + detectedLeftSpineGx - 1] = false
+            }
+        }
 
-        val q = PerspectiveQuad(
-            tlX = topL.coerceIn(0.035f, 0.35f),
-            tlY = leftT.coerceIn(0.035f, 0.35f),
-            trX = topR.coerceIn(0.65f, 0.965f),
-            trY = rightT.coerceIn(0.035f, 0.35f),
-            brX = botR.coerceIn(0.65f, 0.965f),
-            brY = rightB.coerceIn(0.65f, 0.965f),
-            blX = botL.coerceIn(0.035f, 0.35f),
-            blY = leftB.coerceIn(0.65f, 0.965f)
+        // Also check for a horizontal shadow/edge seam near the top (y in 0.02..0.14) that separates the page top
+        // from any bright object above the book (such as the white lamp in Screenshot_4accb159.jpg)
+        for (gy in (gh * 0.03f).toInt()..(gh * 0.14f).toInt()) {
+            var edgeCount = 0
+            val xStart = max(4, if (detectedLeftSpineGx > 0) detectedLeftSpineGx + 2 else (gw * 0.18f).toInt())
+            val xEnd = (gw * 0.85f).toInt()
+            for (gx in xStart..xEnd) {
+                val below = brightLum[min(gh - 1, gy + 2) * gw + gx]
+                val here = minLum[gy * gw + gx]
+                if (below >= paperLumFloor && (below - here) >= 24) {
+                    edgeCount++
+                }
+            }
+            if (edgeCount >= (xEnd - xStart) * 0.42f) {
+                for (gx in 0 until gw) {
+                    cleanMask[gy * gw + gx] = false
+                }
+                break
+            }
+        }
+
+        // 5. Locate the best interior paper seed point (seedGx, seedGy)
+        var seedGx = (gw * 0.54f).toInt()
+        var seedGy = (gh * 0.36f).toInt()
+        if (!cleanMask[seedGy * gw + seedGx]) {
+            var found = false
+            for (r in 1..24) {
+                if (found) break
+                for (dy in -r..r) {
+                    val yy = (seedGy + dy).coerceIn(2, gh - 3)
+                    for (dx in -r..r) {
+                        val xx = (seedGx + dx).coerceIn(2, gw - 3)
+                        if (cleanMask[yy * gw + xx]) {
+                            seedGx = xx
+                            seedGy = yy
+                            found = true
+                            break
+                        }
+                    }
+                    if (found) break
+                }
+            }
+        }
+
+        // 6. Flood-fill the primary connected paper component from (seedGx, seedGy)
+        val compMask = BooleanArray(gw * gh)
+        val queue = IntArray(gw * gh)
+        var qHead = 0
+        var qTail = 0
+        val startIdx = seedGy * gw + seedGx
+        compMask[startIdx] = true
+        queue[qTail++] = startIdx
+
+        var minCompX = seedGx
+        var maxCompX = seedGx
+        var minCompY = seedGy
+        var maxCompY = seedGy
+
+        while (qHead < qTail) {
+            val curr = queue[qHead++]
+            val cx = curr % gw
+            val cy = curr / gw
+            if (cx < minCompX) minCompX = cx
+            if (cx > maxCompX) maxCompX = cx
+            if (cy < minCompY) minCompY = cy
+            if (cy > maxCompY) maxCompY = cy
+
+            if (cx > 1 && cleanMask[curr - 1] && !compMask[curr - 1]) {
+                compMask[curr - 1] = true
+                queue[qTail++] = curr - 1
+            }
+            if (cx < gw - 2 && cleanMask[curr + 1] && !compMask[curr + 1]) {
+                compMask[curr + 1] = true
+                queue[qTail++] = curr + 1
+            }
+            if (cy > 1 && cleanMask[curr - gw] && !compMask[curr - gw]) {
+                compMask[curr - gw] = true
+                queue[qTail++] = curr - gw
+            }
+            if (cy < gh - 2 && cleanMask[curr + gw] && !compMask[curr + gw]) {
+                compMask[curr + gw] = true
+                queue[qTail++] = curr + gw
+            }
+        }
+
+        // If connected component is too tiny (e.g. non-standard dark image), fallback to clean inset
+        if (qTail < (gw * gh) / 14 || (maxCompX - minCompX) < gw / 5 || (maxCompY - minCompY) < gh / 5) {
+            return PerspectiveQuad(0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f)
+        }
+
+        // 7. Extract Left & Right boundary samples per row, and Top & Bottom boundary samples per column
+        val spanH = (maxCompY - minCompY).coerceAtLeast(8)
+        val yScanStart = (minCompY + spanH * 0.12f).toInt().coerceIn(2, gh - 3)
+        val yScanEnd = (maxCompY - spanH * 0.12f).toInt().coerceIn(yScanStart + 2, gh - 3)
+        val yScanMid = (yScanStart + yScanEnd) / 2
+
+        val topLeftXs = mutableListOf<Float>()
+        val botLeftXs = mutableListOf<Float>()
+        val topRightXs = mutableListOf<Float>()
+        val botRightXs = mutableListOf<Float>()
+
+        for (gy in yScanStart..yScanEnd) {
+            val row = gy * gw
+            var lx = -1
+            var rx = -1
+            for (gx in minCompX..maxCompX) {
+                if (compMask[row + gx]) {
+                    if (lx < 0) lx = gx
+                    rx = gx
+                }
+            }
+            if (lx >= 0 && rx > lx + 6) {
+                val lNorm = (lx.toFloat() / (gw - 1)).coerceIn(0.02f, 0.92f)
+                val rNorm = (rx.toFloat() / (gw - 1)).coerceIn(0.08f, 0.98f)
+                if (gy <= yScanMid) {
+                    topLeftXs.add(lNorm)
+                    topRightXs.add(rNorm)
+                } else {
+                    botLeftXs.add(lNorm)
+                    botRightXs.add(rNorm)
+                }
+            }
+        }
+
+        val spanW = (maxCompX - minCompX).coerceAtLeast(8)
+        val xScanStart = (minCompX + spanW * 0.12f).toInt().coerceIn(2, gw - 3)
+        val xScanEnd = (maxCompX - spanW * 0.12f).toInt().coerceIn(xScanStart + 2, gw - 3)
+        val xScanMid = (xScanStart + xScanEnd) / 2
+
+        val leftTopYs = mutableListOf<Float>()
+        val rightTopYs = mutableListOf<Float>()
+        val leftBotYs = mutableListOf<Float>()
+        val rightBotYs = mutableListOf<Float>()
+
+        for (gx in xScanStart..xScanEnd) {
+            var ty = -1
+            var by = -1
+            for (gy in minCompY..maxCompY) {
+                if (compMask[gy * gw + gx]) {
+                    if (ty < 0) ty = gy
+                    by = gy
+                }
+            }
+            if (ty >= 0 && by > ty + 6) {
+                val tNorm = (ty.toFloat() / (gh - 1)).coerceIn(0.02f, 0.92f)
+                val bNorm = (by.toFloat() / (gh - 1)).coerceIn(0.08f, 0.98f)
+                if (gx <= xScanMid) {
+                    leftTopYs.add(tNorm)
+                    leftBotYs.add(bNorm)
+                } else {
+                    rightTopYs.add(tNorm)
+                    rightBotYs.add(bNorm)
+                }
+            }
+        }
+
+        fun robustQuartile(list: MutableList<Float>, percentile: Float, fallback: Float): Float {
+            if (list.isEmpty()) return fallback
+            list.sort()
+            return list[(list.size * percentile).toInt().coerceIn(0, list.lastIndex)]
+        }
+
+        // Use outer-envelope quartiles so all printed text & headers stay 100% inside the 4-corner polygon
+        // while the floral bedsheet, lamp, and adjacent left page stay outside!
+        val tlX = robustQuartile(topLeftXs, 0.25f, minCompX.toFloat() / gw).coerceIn(0.02f, 0.48f)
+        val blX = robustQuartile(botLeftXs, 0.25f, minCompX.toFloat() / gw).coerceIn(0.02f, 0.48f)
+        val trX = robustQuartile(topRightXs, 0.75f, maxCompX.toFloat() / gw).coerceIn(0.52f, 0.98f)
+        val brX = robustQuartile(botRightXs, 0.75f, maxCompX.toFloat() / gw).coerceIn(0.52f, 0.98f)
+
+        val tlY = robustQuartile(leftTopYs, 0.25f, minCompY.toFloat() / gh).coerceIn(0.02f, 0.48f)
+        val trY = robustQuartile(rightTopYs, 0.25f, minCompY.toFloat() / gh).coerceIn(0.02f, 0.48f)
+        val blY = robustQuartile(leftBotYs, 0.75f, maxCompY.toFloat() / gh).coerceIn(0.35f, 0.98f)
+        val brY = robustQuartile(rightBotYs, 0.75f, maxCompY.toFloat() / gh).coerceIn(0.35f, 0.98f)
+
+        return PerspectiveQuad(
+            tlX = tlX,
+            tlY = tlY,
+            trX = trX,
+            trY = trY,
+            brX = brX,
+            brY = brY,
+            blX = blX,
+            blY = blY
         )
-        return q
     }
 
     /**
-     * CamScanner 4-Corner Perspective Homography Dewarp Engine:
-     * Maps any skewed 4-corner quadrilateral (tl, tr, br, bl) into a flat, upright rectangular bitmap
-     * using sub-pixel bilinear inverse-quadrilateral interpolation.
+     * CamScanner True 8-DOF Projective Homography Dewarp Engine (Paul Heckbert Projective Mapping + Sub-Pixel Bilinear Sampling):
+     * Computes the exact 3x3 projective transformation matrix H mapping the unit rectangle [0,1]^2 to the arbitrary
+     * 4-corner quadrilateral (tl, tr, br, bl), correcting true 3D perspective foreshortening and camera tilt.
      */
     fun warpPerspectiveQuad(src: Bitmap, quad: PerspectiveQuad): Bitmap {
         if (quad.isFullFrame) return src
@@ -975,14 +1259,14 @@ object DocumentConverters {
         val sh = src.height
         if (sw < 16 || sh < 16) return src
 
-        val x0 = quad.tlX.coerceIn(0f, 0.95f) * (sw - 1)
-        val y0 = quad.tlY.coerceIn(0f, 0.95f) * (sh - 1)
-        val x1 = quad.trX.coerceIn(0.05f, 1f) * (sw - 1)
-        val y1 = quad.trY.coerceIn(0f, 0.95f) * (sh - 1)
-        val x2 = quad.brX.coerceIn(0.05f, 1f) * (sw - 1)
-        val y2 = quad.brY.coerceIn(0.05f, 1f) * (sh - 1)
-        val x3 = quad.blX.coerceIn(0f, 0.95f) * (sw - 1)
-        val y3 = quad.blY.coerceIn(0.05f, 1f) * (sh - 1)
+        val x0 = quad.tlX.coerceIn(0f, 0.96f) * (sw - 1)
+        val y0 = quad.tlY.coerceIn(0f, 0.96f) * (sh - 1)
+        val x1 = quad.trX.coerceIn(0.04f, 1f) * (sw - 1)
+        val y1 = quad.trY.coerceIn(0f, 0.96f) * (sh - 1)
+        val x2 = quad.brX.coerceIn(0.04f, 1f) * (sw - 1)
+        val y2 = quad.brY.coerceIn(0.04f, 1f) * (sh - 1)
+        val x3 = quad.blX.coerceIn(0f, 0.96f) * (sw - 1)
+        val y3 = quad.blY.coerceIn(0.04f, 1f) * (sh - 1)
 
         val topW = kotlin.math.hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
         val botW = kotlin.math.hypot((x2 - x3).toDouble(), (y2 - y3).toDouble()).toFloat()
@@ -991,6 +1275,24 @@ object DocumentConverters {
 
         val dstW = max(topW, botW).roundToInt().coerceIn(32, sw)
         val dstH = max(leftH, rightH).roundToInt().coerceIn(32, sh)
+
+        // Exact 8-DOF Projective Homography H from unit square (u, v) in [0,1]^2 to quad (x0,y0)..(x3,y3)
+        val dx1 = x1 - x2
+        val dx2 = x3 - x2
+        val sx = x0 - x1 + x2 - x3
+        val dy1 = y1 - y2
+        val dy2 = y3 - y2
+        val sy = y0 - y1 + y2 - y3
+        val det = dx1 * dy2 - dx2 * dy1
+        val useProjective = abs(det) > 1e-3f
+        val g = if (useProjective) (sx * dy2 - sy * dx2) / det else 0f
+        val h = if (useProjective) (dx1 * sy - dy1 * sx) / det else 0f
+        val a = x1 - x0 + g * x1
+        val b = x3 - x0 + h * x3
+        val c = x0
+        val d = y1 - y0 + g * y1
+        val e = y3 - y0 + h * y3
+        val f = y0
 
         val srcPx = IntArray(sw * sh)
         src.getPixels(srcPx, 0, sw, 0, 0, sw, sh)
@@ -1001,23 +1303,21 @@ object DocumentConverters {
 
         for (dy in 0 until dstH) {
             val v = dy * invDstH
-            val oneMinusV = 1f - v
-            // Left and right edge endpoints at scanline v
-            val lx = x0 * oneMinusV + x3 * v
-            val ly = y0 * oneMinusV + y3 * v
-            val rx = x1 * oneMinusV + x2 * v
-            val ry = y1 * oneMinusV + y2 * v
+            val bvPlusC = b * v + c
+            val evPlusF = e * v + f
+            val hvPlus1 = h * v + 1f
             val rowOffset = dy * dstW
 
             for (dx in 0 until dstW) {
                 val u = dx * invDstW
-                val sx = (lx + (rx - lx) * u).coerceIn(0f, (sw - 1).toFloat())
-                val sy = (ly + (ry - ly) * u).coerceIn(0f, (sh - 1).toFloat())
+                val denom = (g * u + hvPlus1).coerceAtLeast(1e-4f)
+                val sampleX = ((a * u + bvPlusC) / denom).coerceIn(0f, (sw - 1).toFloat())
+                val sampleY = ((d * u + evPlusF) / denom).coerceIn(0f, (sh - 1).toFloat())
 
-                val ix = sx.toInt().coerceIn(0, sw - 2)
-                val iy = sy.toInt().coerceIn(0, sh - 2)
-                val fx = sx - ix
-                val fy = sy - iy
+                val ix = sampleX.toInt().coerceIn(0, sw - 2)
+                val iy = sampleY.toInt().coerceIn(0, sh - 2)
+                val fx = sampleX - ix
+                val fy = sampleY - iy
 
                 val row0 = iy * sw + ix
                 val row1 = (iy + 1) * sw + ix
@@ -1033,12 +1333,12 @@ object DocumentConverters {
 
                 val r = (((c00 shr 16) and 0xFF) * w00 + ((c10 shr 16) and 0xFF) * w10 +
                     ((c01 shr 16) and 0xFF) * w01 + ((c11 shr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
-                val g = (((c00 shr 8) and 0xFF) * w00 + ((c10 shr 8) and 0xFF) * w10 +
+                val gCh = (((c00 shr 8) and 0xFF) * w00 + ((c10 shr 8) and 0xFF) * w10 +
                     ((c01 shr 8) and 0xFF) * w01 + ((c11 shr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
-                val b = ((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 +
+                val bCh = ((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 +
                     (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
 
-                dstPx[rowOffset + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                dstPx[rowOffset + dx] = (0xFF shl 24) or (r shl 16) or (gCh shl 8) or bCh
             }
         }
 

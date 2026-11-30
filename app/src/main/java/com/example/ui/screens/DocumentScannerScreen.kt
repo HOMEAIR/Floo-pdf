@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -57,6 +59,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
@@ -64,7 +67,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
@@ -74,10 +79,11 @@ import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -104,12 +110,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -126,6 +130,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.converter.DocumentConverters
 import com.example.converter.EditableImagePage
+import com.example.converter.PerspectiveQuad
 import com.example.converter.ScannerFilterMode
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
@@ -134,23 +139,26 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
-import kotlin.math.sin
+import kotlin.math.min
 
 private enum class LiveScanMode(
     val label: String,
     val subtitle: String,
-    val insetX: Float,
-    val insetY: Float,
+    val defaultQuad: PerspectiveQuad,
     val icon: ImageVector,
     val defaultFilter: ScannerFilterMode
 ) {
-    BATCH("Batch 500+", "Continuous Multi-Page HD Scan", 0.072f, 0.090f, Icons.Default.Collections, ScannerFilterMode.BLACK_AND_WHITE),
-    SINGLE("Single", "Instant Capture & Crop Workbench", 0.072f, 0.090f, Icons.Default.DocumentScanner, ScannerFilterMode.BLACK_AND_WHITE),
-    BOOK("Book", "Auto 2-Page Spine Split (L + R)", 0.048f, 0.070f, Icons.Default.MenuBook, ScannerFilterMode.BLACK_AND_WHITE),
-    ID_CARD("ID Card", "Front + Back 1:1 A4 Sheet Merge", 0.085f, 0.255f, Icons.Default.Badge, ScannerFilterMode.AUTO_ENHANCE_HD),
-    WHITEBOARD("Whiteboard", "Glare-Free Board & PPT Rectifier", 0.060f, 0.140f, Icons.Default.Slideshow, ScannerFilterMode.WHITEBOARD),
-    RECEIPT("Receipt", "Thermal Faded Ink Super Clear", 0.145f, 0.075f, Icons.Default.ReceiptLong, ScannerFilterMode.SUPER_CLEAR),
-    CLEAN_ERASE("Clean Notes", "Remove Stains & Save Toner", 0.072f, 0.090f, Icons.Default.CleaningServices, ScannerFilterMode.ECO_TONER)
+    TEXT("Text", "OCR Text & Searchable Scan", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.TextFields, ScannerFilterMode.AUTO_ENHANCE_HD),
+    TO_WORD("To Word", "Editable Document Scan", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.Description, ScannerFilterMode.AUTO_ENHANCE_HD),
+    SIGN("Sign", "Stamp & Signature Scan", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.Draw, ScannerFilterMode.AUTO_ENHANCE_HD),
+    SCAN("Scan", "CamScanner Auto-Crop & Enhance", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.DocumentScanner, ScannerFilterMode.AUTO_ENHANCE_HD),
+    BATCH("Batch 500+", "Continuous Multi-Page HD Scan", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.Collections, ScannerFilterMode.AUTO_ENHANCE_HD),
+    SINGLE("Single", "Instant Capture & Crop Workbench", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.DocumentScanner, ScannerFilterMode.AUTO_ENHANCE_HD),
+    CLEAN_ERASE("Smart Erase", "Remove Stains & Watermarks", PerspectiveQuad(0.10f, 0.08f, 0.90f, 0.08f, 0.90f, 0.86f, 0.10f, 0.86f), Icons.Default.CleaningServices, ScannerFilterMode.ECO_TONER),
+    ID_CARD("ID Cards", "Front + Back 1:1 A4 Sheet Merge", PerspectiveQuad(0.10f, 0.24f, 0.90f, 0.24f, 0.90f, 0.72f, 0.10f, 0.72f), Icons.Default.Badge, ScannerFilterMode.AUTO_ENHANCE_HD),
+    BOOK("Book", "Auto 2-Page Spine Split (L + R)", PerspectiveQuad(0.06f, 0.08f, 0.94f, 0.08f, 0.94f, 0.88f, 0.06f, 0.88f), Icons.Default.MenuBook, ScannerFilterMode.AUTO_ENHANCE_HD),
+    WHITEBOARD("Whiteboard", "Glare-Free Board & PPT Rectifier", PerspectiveQuad(0.08f, 0.14f, 0.92f, 0.14f, 0.92f, 0.82f, 0.08f, 0.82f), Icons.Default.Slideshow, ScannerFilterMode.WHITEBOARD),
+    RECEIPT("Receipt", "Thermal Faded Ink Super Clear", PerspectiveQuad(0.16f, 0.08f, 0.84f, 0.08f, 0.84f, 0.88f, 0.16f, 0.88f), Icons.Default.ReceiptLong, ScannerFilterMode.SUPER_CLEAR)
 }
 
 private enum class CamScannerFlashState(val label: String, val icon: ImageVector) {
@@ -161,9 +169,9 @@ private enum class CamScannerFlashState(val label: String, val icon: ImageVector
 }
 
 private enum class ScanResolutionPreset(val badge: String, val maxDecodePx: Int) {
-    FHD_1080P("HD 1080p", 1920),
-    QHD_2K("2K Super", 2400),
-    UHD_4K("4K Ultra HD", 3000)
+    FHD_1080P("HD", 1920),
+    QHD_2K("2K", 2400),
+    UHD_4K("4K", 3000)
 }
 
 private enum class IdCardSubtype(val label: String, val headerTitle: String) {
@@ -177,16 +185,12 @@ private val CamScannerTeal = Color(0xFF00C99D)
 private val CamScannerTealDark = Color(0xFF009E7A)
 
 /**
- * Full CamScanner Pro Live Scanner:
- * - Complete Top Action Bar: Back, 4-State Flash/Torch, HD/2K/4K Resolution Selector, Auto-Capture Radar,
- *   Grid + Dual-Axis Spirit Level Horizon Bubble, Auto-Crop/Dewarp, and Expandable More Settings Drawer
- *   (Timer Off/3s/5s/10s, 100% HD Deblur, Shutter Sound, Orientation).
- * - Live Viewfinder Overlays: Animated 4-Corner Teal Magnetic Polygon Tracker + 4 Mid-Edge Handles,
- *   Book Mode 2-Page Spine Split Divider (with L→R / R→L Reading Order), ID Card 2-Step Front+Back A4 Combiner
- *   (ID Card / Passport / License / Biz Card), Whiteboard Glare Removal, Receipt Super Clear, and Clean Notes.
- * - Floating Side Controls: 1.0x / 1.5x / 2.0x / 3.0x Zoom Stack + Exposure Compensation (EV) Control.
- * - Bottom CamScanner Deck: Batch 500+ Filmstrip, 11 Signature Filters, 7-Mode Carousel, Gallery 500+ Import,
- *   Teal-Ring Shutter Button, and Stacked Thumbnail + Checkmark Next/Edit Button.
+ * Full CamScanner Pro Live Scanner (matching CamScanner Screenshots 6 & 7):
+ * - Real-time CameraX `ImageAnalysis` 4-corner document boundary tracker that dynamically wraps the
+ *   CamScanner Teal Polygon (`#00C99D`) around the tilted book or paper page on patterned/floral backgrounds.
+ * - Floating `Single | Batch` pill toggle above the bottom deck + 500+ Batch Filmstrip.
+ * - Complete CamScanner Mode Carousel (`Text`, `To Word`, `Sign`, `Scan`, `Batch 500+`, `Single`, `Smart Erase`, `ID Cards`, `Book`, `Whiteboard`, `Receipt`).
+ * - Bottom Shutter Row: `All Features`, Teal-Ring White Shutter, `Import Images` (500+), and `Next (X)`.
  */
 @Composable
 fun DocumentScannerScreen(
@@ -206,8 +210,9 @@ fun DocumentScannerScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
-    var scanMode by remember { mutableStateOf(LiveScanMode.BATCH) }
-    var activeFilter by remember { mutableStateOf(ScannerFilterMode.BLACK_AND_WHITE) }
+    var scanMode by remember { mutableStateOf(LiveScanMode.SCAN) }
+    var isBatchCapture by remember { mutableStateOf(true) }
+    var activeFilter by remember { mutableStateOf(ScannerFilterMode.AUTO_ENHANCE_HD) }
     var flashState by remember { mutableStateOf(CamScannerFlashState.OFF) }
     var resolutionPreset by remember { mutableStateOf(ScanResolutionPreset.UHD_4K) }
     var autoCropEnabled by remember { mutableStateOf(true) }
@@ -220,11 +225,16 @@ fun DocumentScannerScreen(
     var timerSecondsOption by remember { mutableIntStateOf(0) } // 0, 3, 5, 10
     var countdownSec by remember { mutableIntStateOf(0) }
     var cameraZoomRatio by remember { mutableFloatStateOf(1f) }
-    var exposureEvStep by remember { mutableIntStateOf(0) } // -2, -1, 0, +1, +2
+    var exposureEvStep by remember { mutableIntStateOf(0) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
     var flashShutterAlpha by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+
+    // Live real-time 4-corner document polygon detected by CameraX ImageAnalysis
+    var liveDetectedQuad by remember {
+        mutableStateOf(PerspectiveQuad(0.14f, 0.07f, 0.89f, 0.08f, 0.87f, 0.72f, 0.13f, 0.71f))
+    }
 
     // Book Mode & ID Card Mode Specialized States
     var bookRightToLeft by remember { mutableStateOf(false) }
@@ -341,9 +351,9 @@ fun DocumentScannerScreen(
                     sharpen = sharpenVal
                 )
                 viewModel.showBanner(
-                    "Scanned #${capturedPages.size + 1}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} • ${activeFilter.displayName} (${resolutionPreset.badge})"
+                    "Auto-Cropped #${capturedPages.size + 1}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} • ${activeFilter.displayName}"
                 )
-                if (scanMode == LiveScanMode.SINGLE) {
+                if (!isBatchCapture || scanMode == LiveScanMode.SINGLE) {
                     viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF)
                 }
             }
@@ -403,7 +413,7 @@ fun DocumentScannerScreen(
         }
     }
 
-    // CamScanner Auto-Capture Radar Loop ("Searching for document... Hold Steady")
+    // CamScanner Auto-Capture Radar Loop
     LaunchedEffect(autoCaptureRadarEnabled, isCapturing, countdownSec, hasCameraPermission) {
         if (!autoCaptureRadarEnabled || !hasCameraPermission || isCapturing || countdownSec > 0) {
             autoCaptureLockProgress = 0f
@@ -417,8 +427,7 @@ fun DocumentScannerScreen(
             if (p >= 1f) {
                 autoCaptureLockProgress = 0f
                 executeActualCapture()
-                // Brief pause before next auto-capture in Batch mode; turn off after 1 shot in Single mode
-                if (scanMode == LiveScanMode.SINGLE) {
+                if (!isBatchCapture || scanMode == LiveScanMode.SINGLE) {
                     autoCaptureRadarEnabled = false
                 } else {
                     delay(1500L)
@@ -437,35 +446,26 @@ fun DocumentScannerScreen(
         }
     }
 
-    // Smooth animated laser scan line & magnetic corner breathing animation
-    val infiniteTransition = rememberInfiniteTransition(label = "camscanner_beam_anim")
-    val beamProgress by infiniteTransition.animateFloat(
+    // Smoothly animated 4-corner coordinates for the live CamScanner Teal Magnetic Polygon
+    val targetQuad = if (autoCropEnabled) liveDetectedQuad else scanMode.defaultQuad
+    val animTlX by animateFloatAsState(targetQuad.tlX, tween(220, easing = FastOutSlowInEasing), label = "tlX")
+    val animTlY by animateFloatAsState(targetQuad.tlY, tween(220, easing = FastOutSlowInEasing), label = "tlY")
+    val animTrX by animateFloatAsState(targetQuad.trX, tween(220, easing = FastOutSlowInEasing), label = "trX")
+    val animTrY by animateFloatAsState(targetQuad.trY, tween(220, easing = FastOutSlowInEasing), label = "trY")
+    val animBrX by animateFloatAsState(targetQuad.brX, tween(220, easing = FastOutSlowInEasing), label = "brX")
+    val animBrY by animateFloatAsState(targetQuad.brY, tween(220, easing = FastOutSlowInEasing), label = "brY")
+    val animBlX by animateFloatAsState(targetQuad.blX, tween(220, easing = FastOutSlowInEasing), label = "blX")
+    val animBlY by animateFloatAsState(targetQuad.blY, tween(220, easing = FastOutSlowInEasing), label = "blY")
+
+    val infiniteTransition = rememberInfiniteTransition(label = "camscanner_pulse")
+    val pulsePhase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2100, easing = LinearEasing),
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "scan_beam_y"
-    )
-    val magneticJitter by infiniteTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "magnetic_corner_track"
-    )
-    val guideInsetX by animateFloatAsState(
-        targetValue = scanMode.insetX,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "guide_inset_x"
-    )
-    val guideInsetY by animateFloatAsState(
-        targetValue = scanMode.insetY,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "guide_inset_y"
+        label = "pulse_phase"
     )
 
     Box(
@@ -474,7 +474,6 @@ fun DocumentScannerScreen(
             .background(Color(0xFF0A0D12))
     ) {
         if (!hasCameraPermission) {
-            // Permission Request Card
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -508,7 +507,7 @@ fun DocumentScannerScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Allow camera access to use 500+ Batch Scan, 4-Corner Auto Perspective Dewarp, Book 2-Page Split, ID Card Front+Back A4 Combiner, and 100% HD Deblur B&W.",
+                    text = "Allow camera access to use 500+ Batch Scan, Live 4-Corner Auto Perspective Dewarp, Book 2-Page Split, ID Card Front+Back A4 Combiner, and 100% HD Deblur.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.80f)
                 )
@@ -543,7 +542,7 @@ fun DocumentScannerScreen(
                 }
             }
         } else {
-            // 1. Full-Bleed Live CameraX Viewfinder with Tap-to-Focus & Pinch-to-Zoom
+            // 1. Live CameraX Viewfinder with Real-Time 4-Corner Document Boundary Detection
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -593,12 +592,37 @@ fun DocumentScannerScreen(
                                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                         .build()
                                     imageCapture = capture
+
+                                    // Real-Time 4-Corner Document Boundary Analyzer (runs every ~240ms)
+                                    var lastAnalyzeMs = 0L
+                                    val analysis = ImageAnalysis.Builder()
+                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                        .build()
+                                        .also { analyzerUseCase ->
+                                            analyzerUseCase.setAnalyzer(cameraExecutor) { proxy ->
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastAnalyzeMs >= 240L) {
+                                                    lastAnalyzeMs = now
+                                                    val miniBmp = yuvImageProxyToTinyRgbBitmap(proxy)
+                                                    if (miniBmp != null) {
+                                                        val detected = DocumentConverters.detectDocumentQuad(miniBmp)
+                                                        miniBmp.recycle()
+                                                        ContextCompat.getMainExecutor(ctx).execute {
+                                                            liveDetectedQuad = detected
+                                                        }
+                                                    }
+                                                }
+                                                proxy.close()
+                                            }
+                                        }
+
                                     provider.unbindAll()
                                     boundCamera = provider.bindToLifecycle(
                                         lifecycleOwner,
                                         CameraSelector.DEFAULT_BACK_CAMERA,
                                         preview,
-                                        capture
+                                        capture,
+                                        analysis
                                     )
                                 } catch (e: Exception) {
                                     cameraError = e.message ?: "Camera unavailable"
@@ -625,138 +649,72 @@ fun DocumentScannerScreen(
                     }
                 }
 
-                // 2. CamScanner 4-Corner Teal Magnetic Polygon, Mode Guides, Spirit Level & Laser Beam
+                // 2. CamScanner Live 4-Corner Teal Magnetic Polygon Overlay (matching Screenshot 6)
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val left = size.width * guideInsetX
-                    val top = size.height * (guideInsetY + 0.065f)
-                    val right = size.width * (1f - guideInsetX)
-                    val bottom = size.height * (1f - guideInsetY - 0.185f)
-                    val frameW = (right - left).coerceAtLeast(40f)
-                    val frameH = (bottom - top).coerceAtLeast(40f)
+                    val topOffset = size.height * 0.08f
+                    val availH = size.height * 0.68f
+                    val tl = Offset(size.width * animTlX, topOffset + availH * animTlY)
+                    val tr = Offset(size.width * animTrX, topOffset + availH * animTrY)
+                    val br = Offset(size.width * animBrX, topOffset + availH * animBrY)
+                    val bl = Offset(size.width * animBlX, topOffset + availH * animBlY)
 
-                    // Vignette dim outside scan frame
-                    val dimColor = Color.Black.copy(alpha = 0.38f)
-                    drawRect(dimColor, Offset.Zero, Size(size.width, top))
-                    drawRect(dimColor, Offset(0f, bottom), Size(size.width, size.height - bottom))
-                    drawRect(dimColor, Offset(0f, top), Size(left, frameH))
-                    drawRect(dimColor, Offset(right, top), Size(size.width - right, frameH))
+                    if (autoCropEnabled || autoCaptureRadarEnabled || scanMode == LiveScanMode.BOOK || scanMode == LiveScanMode.ID_CARD) {
+                        val polyPath = Path().apply {
+                            moveTo(tl.x, tl.y)
+                            lineTo(tr.x, tr.y)
+                            lineTo(br.x, br.y)
+                            lineTo(bl.x, bl.y)
+                            close()
+                        }
+                        // CamScanner signature translucent teal fill & 2.5dp bright teal border
+                        drawPath(
+                            path = polyPath,
+                            color = CamScannerTeal.copy(alpha = 0.16f + pulsePhase * 0.04f)
+                        )
+                        drawPath(
+                            path = polyPath,
+                            color = CamScannerTeal,
+                            style = Stroke(width = 2.6.dp.toPx())
+                        )
 
-                    // CamScanner Live Magnetic 4-Corner Polygon Overlay (when Auto-Crop or Auto-Capture is active)
-                    val jx = if (autoCropEnabled || autoCaptureRadarEnabled) magneticJitter * 3.dp.toPx() else 0f
-                    val jy = if (autoCropEnabled || autoCaptureRadarEnabled) sin(beamProgress * 3.14f) * 2.5f.dp.toPx() else 0f
-                    val tl = Offset(left + jx, top + jy)
-                    val tr = Offset(right - jx, top - jy * 0.5f)
-                    val br = Offset(right - jx * 0.6f, bottom - jy)
-                    val bl = Offset(left + jx * 0.6f, bottom + jy * 0.5f)
-
-                    val polyPath = Path().apply {
-                        moveTo(tl.x, tl.y)
-                        lineTo(tr.x, tr.y)
-                        lineTo(br.x, br.y)
-                        lineTo(bl.x, bl.y)
-                        close()
-                    }
-                    // Subtle CamScanner teal fill tint inside detected document polygon
-                    drawPath(
-                        path = polyPath,
-                        color = CamScannerTeal.copy(alpha = if (autoCaptureRadarEnabled) 0.14f else 0.07f)
-                    )
-                    drawPath(
-                        path = polyPath,
-                        color = CamScannerTeal.copy(alpha = 0.88f),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-
-                    // 4 Corner Nodes + 4 Mid-Edge Magnetic Handles (CamScanner signature 8-handle look)
-                    val handleRadius = 5.5.dp.toPx()
-                    val corners = listOf(tl, tr, br, bl)
-                    corners.forEach { pt ->
-                        drawCircle(Color.White, radius = handleRadius + 2.dp.toPx(), center = pt)
-                        drawCircle(CamScannerTeal, radius = handleRadius, center = pt)
-                    }
-                    val midPoints = listOf(
-                        Offset((tl.x + tr.x) / 2f, (tl.y + tr.y) / 2f),
-                        Offset((tr.x + br.x) / 2f, (tr.y + br.y) / 2f),
-                        Offset((bl.x + br.x) / 2f, (bl.y + br.y) / 2f),
-                        Offset((tl.x + bl.x) / 2f, (tl.y + bl.y) / 2f)
-                    )
-                    midPoints.forEach { mp ->
-                        drawCircle(Color.White, radius = 3.5.dp.toPx(), center = mp)
+                        // 4 Corner Nodes
+                        val corners = listOf(tl, tr, br, bl)
+                        val rCorner = 5.dp.toPx()
+                        corners.forEach { pt ->
+                            drawCircle(Color.White, radius = rCorner + 1.8.dp.toPx(), center = pt)
+                            drawCircle(CamScannerTeal, radius = rCorner, center = pt)
+                        }
                     }
 
                     // Book Mode Center Spine Dashed Divider Line
                     if (scanMode == LiveScanMode.BOOK) {
-                        val midX = (left + right) / 2f
+                        val midTop = Offset((tl.x + tr.x) / 2f, (tl.y + tr.y) / 2f)
+                        val midBot = Offset((bl.x + br.x) / 2f, (bl.y + br.y) / 2f)
                         drawLine(
                             color = Color(0xFFFACC15),
-                            start = Offset(midX, top + 6f),
-                            end = Offset(midX, bottom - 6f),
+                            start = midTop,
+                            end = midBot,
                             strokeWidth = 2.2.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
                         )
                     }
 
-                    // Optional 3x3 Alignment Grid & CamScanner Electronic Spirit Level Horizon Bubble
+                    // Optional 3x3 Alignment Grid & Spirit Level Bubble
                     if (showGridAndLevel) {
-                        val gridColor = Color.White.copy(alpha = 0.32f)
+                        val gridColor = Color.White.copy(alpha = 0.28f)
                         for (i in 1..2) {
-                            val gx = left + frameW * (i / 3f)
-                            val gy = top + frameH * (i / 3f)
-                            drawLine(gridColor, Offset(gx, top), Offset(gx, bottom), strokeWidth = 1.dp.toPx())
-                            drawLine(gridColor, Offset(left, gy), Offset(right, gy), strokeWidth = 1.dp.toPx())
+                            val gx = size.width * (i / 3f)
+                            val gy = topOffset + availH * (i / 3f)
+                            drawLine(gridColor, Offset(gx, topOffset), Offset(gx, topOffset + availH), strokeWidth = 1.dp.toPx())
+                            drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1.dp.toPx())
                         }
-                        // Center Spirit Level Bubble & Crosshair
-                        val cx = (left + right) / 2f
-                        val cy = (top + bottom) / 2f
-                        val levelRadius = 26.dp.toPx()
-                        drawCircle(
-                            color = Color.Black.copy(alpha = 0.40f),
-                            radius = levelRadius,
-                            center = Offset(cx, cy)
-                        )
-                        drawCircle(
-                            color = CamScannerTeal,
-                            radius = levelRadius,
-                            center = Offset(cx, cy),
-                            style = Stroke(width = 1.8.dp.toPx())
-                        )
-                        drawLine(
-                            color = CamScannerTeal.copy(alpha = 0.7f),
-                            start = Offset(cx - levelRadius * 0.75f, cy),
-                            end = Offset(cx + levelRadius * 0.75f, cy),
-                            strokeWidth = 1.2.dp.toPx()
-                        )
-                        drawLine(
-                            color = CamScannerTeal.copy(alpha = 0.7f),
-                            start = Offset(cx, cy - levelRadius * 0.75f),
-                            end = Offset(cx, cy + levelRadius * 0.75f),
-                            strokeWidth = 1.2.dp.toPx()
-                        )
-                        drawCircle(
-                            color = CamScannerTeal,
-                            radius = 5.dp.toPx(),
-                            center = Offset(cx + jx * 0.4f, cy + jy * 0.4f)
-                        )
+                        val cx = size.width / 2f
+                        val cy = topOffset + availH / 2f
+                        val levelRadius = 24.dp.toPx()
+                        drawCircle(Color.Black.copy(alpha = 0.40f), radius = levelRadius, center = Offset(cx, cy))
+                        drawCircle(CamScannerTeal, radius = levelRadius, center = Offset(cx, cy), style = Stroke(width = 1.8.dp.toPx()))
+                        drawCircle(CamScannerTeal, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
                     }
-
-                    // Live Animated Laser Sweep Beam
-                    val beamY = top + frameH * beamProgress
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                CamScannerTeal.copy(alpha = 0.90f),
-                                Color(0xFF34D399),
-                                CamScannerTeal.copy(alpha = 0.90f),
-                                Color.Transparent
-                            ),
-                            startX = left,
-                            endX = right
-                        ),
-                        start = Offset(left + 8f, beamY),
-                        end = Offset(right - 8f, beamY),
-                        strokeWidth = 2.2.dp.toPx()
-                    )
 
                     // Tap-to-Focus Reticle Ring
                     focusPoint?.let { fp ->
@@ -774,16 +732,15 @@ fun DocumentScannerScreen(
                     }
                 }
 
-                // Mode-Specific Interactive Floating Overlays inside Viewfinder
+                // Mode-Specific Floating Pills (Auto-Capture Radar, Book L→R/R→L, ID Card Front/Back)
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(top = 96.dp, start = 16.dp, end = 16.dp),
+                        .padding(top = 64.dp, start = 16.dp, end = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Auto-Capture Radar Status Pill
                     AnimatedVisibility(visible = autoCaptureRadarEnabled) {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
@@ -803,9 +760,9 @@ fun DocumentScannerScreen(
                                 )
                                 Text(
                                     text = if (autoCaptureLockProgress < 0.55f) {
-                                        "Searching for document… Align edges"
+                                        "Auto-Detecting Document Edges…"
                                     } else {
-                                        "Document locked • Hold steady (${(autoCaptureLockProgress * 100).toInt()}%)"
+                                        "Document Locked • Hold Steady (${(autoCaptureLockProgress * 100).toInt()}%)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
@@ -817,7 +774,6 @@ fun DocumentScannerScreen(
                         }
                     }
 
-                    // Book Mode 2-Page Spine Split Indicator & L→R / R→L Reading Order Toggle
                     AnimatedVisibility(visible = scanMode == LiveScanMode.BOOK) {
                         Surface(
                             onClick = { bookRightToLeft = !bookRightToLeft },
@@ -846,7 +802,6 @@ fun DocumentScannerScreen(
                         }
                     }
 
-                    // ID Card Mode Type Selector & 2-Step Front/Back Prompt
                     AnimatedVisibility(visible = scanMode == LiveScanMode.ID_CARD) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -921,7 +876,7 @@ fun DocumentScannerScreen(
                     }
                 }
 
-                // Right-Edge Floating CamScanner Zoom Stack & Exposure (EV) Bar
+                // Right-Edge Compact Zoom & EV Control (shown when tapped or in drawer, plus quick 1x/2x pill)
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -934,19 +889,19 @@ fun DocumentScannerScreen(
                         Surface(
                             onClick = { cameraZoomRatio = z },
                             shape = CircleShape,
-                            color = if (active) CamScannerTealDark else Color.Black.copy(alpha = 0.58f),
+                            color = if (active) CamScannerTealDark else Color.Black.copy(alpha = 0.50f),
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .border(
                                     1.dp,
-                                    if (active) CamScannerTeal else Color.White.copy(alpha = 0.25f),
+                                    if (active) CamScannerTeal else Color.White.copy(alpha = 0.22f),
                                     CircleShape
                                 )
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = String.format(Locale.US, "%.1fx", z),
-                                    fontSize = 10.sp,
+                                    fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     maxLines = 1,
@@ -956,7 +911,6 @@ fun DocumentScannerScreen(
                         }
                     }
 
-                    // Exposure Compensation (EV) Cycle Button
                     Surface(
                         onClick = {
                             exposureEvStep = when (exposureEvStep) {
@@ -968,19 +922,19 @@ fun DocumentScannerScreen(
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (exposureEvStep != 0) Color(0xFFD97706).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.58f),
+                        color = if (exposureEvStep != 0) Color(0xFFD97706).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.50f),
                         modifier = Modifier
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
                             .testTag("scanner_ev_exposure_button")
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Icon(Icons.Default.Exposure, contentDescription = "Exposure EV", tint = Color.White, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Exposure, contentDescription = "Exposure EV", tint = Color.White, modifier = Modifier.size(14.dp))
                             Text(
-                                text = if (exposureEvStep > 0) "+$exposureEvStep EV" else "$exposureEvStep EV",
-                                fontSize = 9.sp,
+                                text = if (exposureEvStep > 0) "+$exposureEvStep" else "$exposureEvStep",
+                                fontSize = 8.sp,
                                 color = Color.White,
                                 maxLines = 1,
                                 softWrap = false
@@ -1015,18 +969,14 @@ fun DocumentScannerScreen(
                 }
             }
 
-            // 3. Top CamScanner Pro Action Bar + Expandable Quick Settings Drawer
+            // 3. Top CamScanner Action Bar (matching CamScanner Screenshots 6 & 7: X | Flash | Sparkle Auto-Crop | HD | Grid | Auto | ⋮)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.45f), Color.Transparent)
-                        )
-                    )
+                    .background(Color(0xE60B0F14))
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -1034,86 +984,70 @@ fun DocumentScannerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Back / Close
+                    // Close / Back ('X' icon like CamScanner)
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier.minimumInteractiveComponentSize().testTag("scanner_back_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
                     }
 
-                    // Flash / Torch 4-State Cycle Pill
-                    Surface(
+                    // Flash / Torch 4-State Cycle Icon
+                    IconButton(
                         onClick = {
                             val nextOrd = (flashState.ordinal + 1) % CamScannerFlashState.entries.size
                             flashState = CamScannerFlashState.entries[nextOrd]
                         },
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (flashState != CamScannerFlashState.OFF) Color(0xFFF59E0B).copy(alpha = 0.26f) else Color.White.copy(alpha = 0.12f),
                         modifier = Modifier.testTag("scanner_torch_toggle")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = flashState.icon,
-                                contentDescription = "Flash mode",
-                                tint = if (flashState != CamScannerFlashState.OFF) Color(0xFFFACC15) else Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = flashState.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Icon(
+                            imageVector = flashState.icon,
+                            contentDescription = "Flash mode",
+                            tint = if (flashState != CamScannerFlashState.OFF) Color(0xFFFACC15) else Color.White
+                        )
                     }
 
-                    // HD / 2K / 4K Resolution Selector Pill
+                    // Sparkle Auto-Crop & Enhance Toggle (with teal dot badge like CamScanner Screenshot 6)
+                    IconButton(
+                        onClick = { autoCropEnabled = !autoCropEnabled },
+                        modifier = Modifier.testTag("scanner_auto_crop_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoFixHigh,
+                            contentDescription = "Auto crop borders",
+                            tint = if (autoCropEnabled) CamScannerTeal else Color.White.copy(alpha = 0.60f)
+                        )
+                    }
+
+                    // HD / 2K / 4K Badge Button (matching CamScanner '[HD]' box in Screenshot 6)
                     Surface(
                         onClick = {
                             val nextOrd = (resolutionPreset.ordinal + 1) % ScanResolutionPreset.entries.size
                             resolutionPreset = ScanResolutionPreset.entries[nextOrd]
                         },
-                        shape = RoundedCornerShape(16.dp),
-                        color = CamScannerTeal.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Transparent,
                         modifier = Modifier
-                            .border(1.dp, CamScannerTeal.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                            .border(1.5.dp, Color.White, RoundedCornerShape(6.dp))
                             .testTag("scanner_resolution_toggle")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(Icons.Default.Hd, contentDescription = null, tint = CamScannerTeal, modifier = Modifier.size(15.dp))
-                            Text(
-                                text = resolutionPreset.badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Text(
+                            text = resolutionPreset.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
 
-                    // Auto-Capture Radar Toggle Pill (CamScanner "Auto / Manual")
+                    // Auto-Capture Radar Toggle
                     Surface(
                         onClick = { autoCaptureRadarEnabled = !autoCaptureRadarEnabled },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = if (autoCaptureRadarEnabled) CamScannerTealDark else Color.White.copy(alpha = 0.12f),
-                        modifier = Modifier
-                            .border(
-                                1.dp,
-                                if (autoCaptureRadarEnabled) CamScannerTeal else Color.White.copy(alpha = 0.22f),
-                                RoundedCornerShape(16.dp)
-                            )
-                            .testTag("scanner_auto_capture_toggle")
+                        modifier = Modifier.testTag("scanner_auto_capture_toggle")
                     ) {
                         Text(
                             text = if (autoCaptureRadarEnabled) "Auto ON" else "Auto",
@@ -1122,109 +1056,33 @@ fun DocumentScannerScreen(
                             color = Color.White,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Auto-Crop & 4-Corner Dewarp Toggle
-                        IconButton(
-                            onClick = { autoCropEnabled = !autoCropEnabled },
-                            modifier = Modifier.size(36.dp).testTag("scanner_auto_crop_toggle")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoFixHigh,
-                                contentDescription = "Auto crop borders",
-                                tint = if (autoCropEnabled) CamScannerTeal else Color.White.copy(alpha = 0.65f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        // Grid + Electronic Spirit Level Toggle
-                        IconButton(
-                            onClick = { showGridAndLevel = !showGridAndLevel },
-                            modifier = Modifier.size(36.dp).testTag("scanner_grid_toggle")
-                        ) {
-                            Icon(
-                                imageVector = if (showGridAndLevel) Icons.Default.GridOn else Icons.Default.GridOff,
-                                contentDescription = "Toggle grid and spirit level",
-                                tint = if (showGridAndLevel) CamScannerTeal else Color.White.copy(alpha = 0.75f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        // More CamScanner Settings Drawer Toggle
-                        IconButton(
-                            onClick = { showMoreSettingsDrawer = !showMoreSettingsDrawer },
-                            modifier = Modifier.size(36.dp).testTag("scanner_more_settings_toggle")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreHoriz,
-                                contentDescription = "More scanner settings",
-                                tint = if (showMoreSettingsDrawer) CamScannerTeal else Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Live Batch 500+ & CamScanner 100% HD Deblur Status Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = { hdDeblurEnabled = !hdDeblurEnabled },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (hdDeblurEnabled) CamScannerTealDark.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .border(
-                                1.dp,
-                                if (hdDeblurEnabled) CamScannerTeal else Color.White.copy(alpha = 0.22f),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .testTag("scanner_hd_deblur_toggle")
+                    // Grid & Spirit Level Toggle
+                    IconButton(
+                        onClick = { showGridAndLevel = !showGridAndLevel },
+                        modifier = Modifier.size(36.dp).testTag("scanner_grid_toggle")
                     ) {
-                        Text(
-                            text = "Batch: ${capturedPages.size}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} • ${if (hdDeblurEnabled) "100% HD Deblur ON" else "Deblur OFF"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        Icon(
+                            imageVector = if (showGridAndLevel) Icons.Default.GridOn else Icons.Default.GridOff,
+                            contentDescription = "Toggle grid and level",
+                            tint = if (showGridAndLevel) CamScannerTeal else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    // Quick Timer Chip (Off -> 3s -> 5s -> 10s)
-                    Surface(
-                        onClick = {
-                            timerSecondsOption = when (timerSecondsOption) {
-                                0 -> 3
-                                3 -> 5
-                                5 -> 10
-                                else -> 0
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (timerSecondsOption > 0) Color(0xFFF97316).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
-                            .testTag("scanner_timer_toggle")
+                    // 3-Dot Vertical Menu ('⋮' like CamScanner Screenshot 6)
+                    IconButton(
+                        onClick = { showMoreSettingsDrawer = !showMoreSettingsDrawer },
+                        modifier = Modifier.size(36.dp).testTag("scanner_more_settings_toggle")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.Timer, contentDescription = "Timer", tint = Color.White, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = if (timerSecondsOption == 0) "Timer Off" else "${timerSecondsOption}s Timer",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "More scanner settings",
+                            tint = if (showMoreSettingsDrawer) CamScannerTeal else Color.White
+                        )
                     }
                 }
 
@@ -1232,27 +1090,101 @@ fun DocumentScannerScreen(
                 AnimatedVisibility(visible = showMoreSettingsDrawer) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0xEE111827),
+                        color = Color(0xF2111827),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                             .border(1.dp, CamScannerTeal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "CamScanner Pro Camera Settings",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = CamScannerTeal,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "CamScanner Pro Engine • Batch ${capturedPages.size}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CamScannerTeal,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Surface(
+                                    onClick = { hdDeblurEnabled = !hdDeblurEnabled },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (hdDeblurEnabled) CamScannerTealDark else Color.White.copy(alpha = 0.12f),
+                                    modifier = Modifier.testTag("scanner_hd_deblur_toggle")
+                                ) {
+                                    Text(
+                                        text = if (hdDeblurEnabled) "100% HD Deblur ON" else "Deblur OFF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            // Default Filter Selector inside Drawer
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(ScannerFilterMode.entries) { filter ->
+                                    val selected = activeFilter == filter
+                                    Surface(
+                                        onClick = { activeFilter = filter },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (selected) CamScannerTealDark else Color.White.copy(alpha = 0.10f),
+                                        modifier = Modifier.border(
+                                            1.dp,
+                                            if (selected) CamScannerTeal else Color.Transparent,
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                    ) {
+                                        Text(
+                                            text = filter.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                // Shutter Sound & Haptic Toggle
+                                // Timer Chip
+                                Surface(
+                                    onClick = {
+                                        timerSecondsOption = when (timerSecondsOption) {
+                                            0 -> 3
+                                            3 -> 5
+                                            5 -> 10
+                                            else -> 0
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (timerSecondsOption > 0) Color(0xFFF97316).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.10f),
+                                    modifier = Modifier.weight(1f).testTag("scanner_timer_toggle")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Default.Timer, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = if (timerSecondsOption == 0) "Timer Off" else "${timerSecondsOption}s Timer",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+
+                                // Sound Toggle
                                 Surface(
                                     onClick = { soundEnabled = !soundEnabled },
                                     shape = RoundedCornerShape(10.dp),
@@ -1268,7 +1200,7 @@ fun DocumentScannerScreen(
                                             imageVector = if (soundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
                                             contentDescription = null,
                                             tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(15.dp)
                                         )
                                         Text(
                                             text = if (soundEnabled) "Sound ON" else "Muted",
@@ -1279,7 +1211,8 @@ fun DocumentScannerScreen(
                                         )
                                     }
                                 }
-                                // Quick Add Sample HD Scan Page for Instant Testing
+
+                                // Sample Test Page Button
                                 Surface(
                                     onClick = {
                                         viewModel.addSampleScannedImagePage()
@@ -1292,11 +1225,11 @@ fun DocumentScannerScreen(
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.DocumentScanner, contentDescription = null, tint = CamScannerTeal, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.DocumentScanner, contentDescription = null, tint = CamScannerTeal, modifier = Modifier.size(15.dp))
                                         Text(
-                                            text = "+ Test HD Page",
+                                            text = "+Sample",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             maxLines = 1,
@@ -1310,286 +1243,377 @@ fun DocumentScannerScreen(
                 }
             }
 
-            // 4. Bottom CamScanner Capture Deck (Filmstrip + 11 Filters + 7 Modes + Main Shutter Row)
+            // 4. Bottom CamScanner Deck (Floating 'Single | Batch' Pill + Batch Filmstrip + Mode Carousel + Shutter Deck)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f), Color(0xF8090C10))
-                        )
-                    )
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(top = 10.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .align(Alignment.BottomCenter),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Live Captured Page Mini Strip (when batch scanning up to 500+ pages)
-                AnimatedVisibility(visible = capturedPages.isNotEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        itemsIndexed(capturedPages, key = { _, it -> it.id }) { idx, pg ->
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp, 60.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(1.5.dp, CamScannerTeal, RoundedCornerShape(8.dp))
-                                    .clickable { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) }
-                            ) {
-                                Image(
-                                    bitmap = pg.rawBitmap.asImageBitmap(),
-                                    contentDescription = "Captured page ${idx + 1}",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .background(Color.Black.copy(alpha = 0.72f))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}",
-                                        fontSize = 9.sp,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.78f))
-                                        .clickable { viewModel.removeImagePage(pg.id) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Remove page",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Row 1: Complete CamScanner Filter Strip (Auto HD, B&W Pro HD, Super Clear, Magic Color, Whiteboard, etc.)
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                // Floating CamScanner "Single | Batch" Pill Toggle right above the dark deck (matching Screenshot 6 & 7!)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
                 ) {
-                    items(ScannerFilterMode.entries) { filter ->
-                        val selected = activeFilter == filter
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Surface(
-                            onClick = { activeFilter = filter },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (selected) CamScannerTealDark else Color.White.copy(alpha = 0.13f),
-                            modifier = Modifier.border(
-                                1.dp,
-                                if (selected) CamScannerTeal else Color.Transparent,
-                                RoundedCornerShape(18.dp)
-                            )
+                            onClick = {
+                                isBatchCapture = false
+                                scanMode = LiveScanMode.SINGLE
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (!isBatchCapture) CamScannerTealDark else Color.Transparent,
+                            modifier = Modifier.testTag("scanner_pill_single")
                         ) {
                             Text(
-                                text = filter.displayName,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                text = "Single",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (!isBatchCapture) FontWeight.Bold else FontWeight.Normal,
+                                color = if (!isBatchCapture) Color.White else Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                isBatchCapture = true
+                                if (scanMode == LiveScanMode.SINGLE) scanMode = LiveScanMode.BATCH
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isBatchCapture) CamScannerTealDark else Color.Transparent,
+                            modifier = Modifier.testTag("scanner_pill_batch")
+                        ) {
+                            Text(
+                                text = if (capturedPages.isEmpty()) "Batch" else "Batch (${capturedPages.size}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isBatchCapture) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isBatchCapture) Color.White else Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                             )
                         }
                     }
                 }
 
-                // Row 2: Complete CamScanner Camera Mode Carousel (Batch 500+, Single, Book, ID Card, Whiteboard, Receipt, Clean)
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(LiveScanMode.entries) { mode ->
-                        val isSel = scanMode == mode
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Surface(
-                                onClick = {
-                                    scanMode = mode
-                                    activeFilter = mode.defaultFilter
-                                    if (mode != LiveScanMode.ID_CARD) {
-                                        pendingIdCardFrontBitmap = null
-                                    }
-                                },
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (isSel) CamScannerTeal.copy(alpha = 0.24f) else Color.Transparent,
-                                modifier = Modifier
-                                    .border(
-                                        1.dp,
-                                        if (isSel) CamScannerTeal else Color.White.copy(alpha = 0.16f),
-                                        RoundedCornerShape(18.dp)
-                                    )
-                                    .testTag("scanner_mode_${mode.name.lowercase()}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = mode.icon,
-                                        contentDescription = null,
-                                        tint = if (isSel) CamScannerTeal else Color.White.copy(alpha = 0.75f),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = mode.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSel) CamScannerTeal else Color.White.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                            if (isSel) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(CamScannerTeal)
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.height(5.dp))
-                            }
-                        }
-                    }
-                }
-
-                // Row 3: Main CamScanner Shutter Row (Import 500+ Gallery | Teal-Ring Shutter | Stacked Page Edit Button)
-                Row(
+                // Main Solid Dark CamScanner Bottom Deck
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 22.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(Color(0xF50B0F14))
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = 8.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Left: Import 500+ Gallery Button
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Surface(
-                            onClick = onRequestPickImages,
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White.copy(alpha = 0.15f),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                                .testTag("scanner_import_gallery")
+                    // Live Captured Page Mini Strip (when batch scanning up to 500+ pages)
+                    AnimatedVisibility(visible = capturedPages.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.AddPhotoAlternate,
-                                    contentDescription = "Import 500+ from gallery",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(23.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Import 500+",
-                            fontSize = 10.sp,
-                            color = Color.White.copy(alpha = 0.80f),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-
-                    // Center: CamScanner Signature Teal-Ring Shutter Button
-                    Box(
-                        modifier = Modifier
-                            .size(78.dp)
-                            .clip(CircleShape)
-                            .border(4.dp, CamScannerTeal, CircleShape)
-                            .padding(6.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isCapturing || countdownSec > 0) CamScannerTealDark else Color.White
-                            )
-                            .clickable(enabled = !isCapturing) { triggerShutter() }
-                            .testTag("scanner_shutter_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when {
-                            timerSecondsOption > 0 -> {
-                                Icon(
-                                    imageVector = Icons.Default.Timer,
-                                    contentDescription = "Timed capture",
-                                    tint = if (countdownSec > 0) Color.White else CamScannerTealDark,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                            scanMode == LiveScanMode.BOOK -> {
-                                Text(
-                                    text = "2P",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = CamScannerTealDark
-                                )
-                            }
-                            scanMode == LiveScanMode.ID_CARD -> {
-                                Text(
-                                    text = if (pendingIdCardFrontBitmap == null) "1/2" else "2/2",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = CamScannerTealDark
-                                )
-                            }
-                            else -> {
+                            itemsIndexed(capturedPages, key = { _, it -> it.id }) { idx, pg ->
                                 Box(
                                     modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(CamScannerTeal.copy(alpha = 0.25f))
-                                )
+                                        .size(44.dp, 56.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .border(1.5.dp, CamScannerTeal, RoundedCornerShape(7.dp))
+                                        .clickable { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) }
+                                ) {
+                                    Image(
+                                        bitmap = pg.rawBitmap.asImageBitmap(),
+                                        contentDescription = "Captured page ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}",
+                                            fontSize = 9.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.78f))
+                                            .clickable { viewModel.removeImagePage(pg.id) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove page",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Right: CamScanner Stacked Thumbnail & Green Checkmark Review Button
-                    if (capturedPages.isNotEmpty()) {
-                        Button(
-                            onClick = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CamScannerTealDark),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.testTag("scanner_done_review_button")
+                    // CamScanner Mode Carousel: Text | To Word | Sign | Scan | Batch 500+ | Single | Smart Erase | ID Cards | Book
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(LiveScanMode.entries) { mode ->
+                            val isSel = scanMode == mode
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable {
+                                        scanMode = mode
+                                        activeFilter = mode.defaultFilter
+                                        if (mode == LiveScanMode.SINGLE) isBatchCapture = false
+                                        if (mode == LiveScanMode.BATCH) isBatchCapture = true
+                                        if (mode != LiveScanMode.ID_CARD) {
+                                            pendingIdCardFrontBitmap = null
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp)
+                                    .testTag("scanner_mode_${mode.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) CamScannerTeal else Color.White.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                if (isSel) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp, 3.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(CamScannerTeal)
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Main CamScanner Bottom Shutter Row (matching Screenshot 6 & 7: All Features | Teal-Ring Shutter | Import Images | Import Files / Next)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Left: All Features Button
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.clickable { showMoreSettingsDrawer = !showMoreSettingsDrawer }
                         ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.10f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Apps,
+                                    contentDescription = "All Features",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                             Text(
-                                text = "Next (${capturedPages.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
+                                text = "All Features",
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.85f),
                                 maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                         }
-                    } else {
-                        Spacer(modifier = Modifier.width(56.dp))
+
+                        // Center: CamScanner Signature Teal-Ring White Shutter Button
+                        Box(
+                            modifier = Modifier
+                                .size(74.dp)
+                                .clip(CircleShape)
+                                .border(4.dp, CamScannerTeal, CircleShape)
+                                .padding(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isCapturing || countdownSec > 0) CamScannerTealDark else Color.White
+                                )
+                                .clickable(enabled = !isCapturing) { triggerShutter() }
+                                .testTag("scanner_shutter_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                timerSecondsOption > 0 -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Timer,
+                                        contentDescription = "Timed capture",
+                                        tint = if (countdownSec > 0) Color.White else CamScannerTealDark,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                                scanMode == LiveScanMode.BOOK -> {
+                                    Text(
+                                        text = "2P",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = CamScannerTealDark
+                                    )
+                                }
+                                scanMode == LiveScanMode.ID_CARD -> {
+                                    Text(
+                                        text = if (pendingIdCardFrontBitmap == null) "1/2" else "2/2",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = CamScannerTealDark
+                                    )
+                                }
+                            }
+                        }
+
+                        // Right 1: Import Images (500+)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .clickable { onRequestPickImages() }
+                                .testTag("scanner_import_gallery")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.10f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AddPhotoAlternate,
+                                    contentDescription = "Import Images",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Text(
+                                text = "Import Images",
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        // Right 2: Next (X) / Review Workbench Button when pages exist
+                        if (capturedPages.isNotEmpty()) {
+                            Button(
+                                onClick = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = CamScannerTealDark),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.testTag("scanner_done_review_button")
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Next (${capturedPages.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Fast downscaled YUV_420_888 -> RGB converter for real-time 4-corner document tracking in the live camera viewfinder.
+ */
+private fun yuvImageProxyToTinyRgbBitmap(image: ImageProxy): Bitmap? {
+    return try {
+        val planes = image.planes
+        if (planes.isEmpty()) return null
+        val srcW = image.width
+        val srcH = image.height
+        if (srcW < 32 || srcH < 32) return null
+
+        val yPlane = planes[0]
+        val yBuf = yPlane.buffer
+        val yRowStride = yPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+
+        val hasChroma = planes.size >= 3
+        val uBuf = if (hasChroma) planes[1].buffer else null
+        val vBuf = if (hasChroma) planes[2].buffer else null
+        val uvRowStride = if (hasChroma) planes[1].rowStride else 0
+        val uvPixelStride = if (hasChroma) planes[1].pixelStride else 0
+
+        val dstW = 84
+        val dstH = 112
+        val rot = image.imageInfo.rotationDegrees
+        val px = IntArray(dstW * dstH)
+
+        for (dy in 0 until dstH) {
+            val normY = (dy + 0.5f) / dstH
+            for (dx in 0 until dstW) {
+                val normX = (dx + 0.5f) / dstW
+                val (uNorm, vNorm) = when (rot) {
+                    90 -> normY to (1f - normX)
+                    180 -> (1f - normX) to (1f - normY)
+                    270 -> (1f - normY) to normX
+                    else -> normX to normY
+                }
+                val sx = (uNorm * (srcW - 1)).toInt().coerceIn(0, srcW - 1)
+                val sy = (vNorm * (srcH - 1)).toInt().coerceIn(0, srcH - 1)
+
+                val yIdx = sy * yRowStride + sx * yPixelStride
+                val yVal = if (yIdx in 0 until yBuf.limit()) (yBuf.get(yIdx).toInt() and 0xFF) else 128
+
+                var r = yVal
+                var g = yVal
+                var b = yVal
+                if (hasChroma && uBuf != null && vBuf != null) {
+                    val uvX = sx / 2
+                    val uvY = sy / 2
+                    val uvIdx = uvY * uvRowStride + uvX * uvPixelStride
+                    if (uvIdx in 0 until min(uBuf.limit(), vBuf.limit())) {
+                        val uVal = (uBuf.get(uvIdx).toInt() and 0xFF) - 128
+                        val vVal = (vBuf.get(uvIdx).toInt() and 0xFF) - 128
+                        r = (yVal + (1.370705f * vVal).toInt()).coerceIn(0, 255)
+                        g = (yVal - (0.698001f * vVal + 0.337633f * uVal).toInt()).coerceIn(0, 255)
+                        b = (yVal + (1.732446f * uVal).toInt()).coerceIn(0, 255)
+                    }
+                }
+                px[dy * dstW + dx] = AndroidColor.rgb(r, g, b)
+            }
+        }
+        val bmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(px, 0, dstW, 0, 0, dstW, dstH)
+        bmp
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -1599,7 +1623,6 @@ private fun imageProxyToRotatedBitmap(image: ImageProxy, maxDim: Int = 2800): Bi
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
 
-        // Decode at Full HD / 4K resolution (up to 3000px) so 500+ batch pages remain razor-sharp and memory-safe
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
         var sampleSize = 1

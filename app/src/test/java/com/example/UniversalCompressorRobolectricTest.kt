@@ -233,6 +233,7 @@ class UniversalCompressorRobolectricTest {
         val page = com.example.converter.EditableImagePage(
             rawBitmap = raw,
             filterMode = com.example.converter.ScannerFilterMode.BLACK_AND_WHITE,
+            autoEdgeCrop = false,
             deblur = 1.0f,
             sharpen = 0.85f
         )
@@ -250,10 +251,52 @@ class UniversalCompressorRobolectricTest {
         assertTrue("Expected deep black ink on bright half but got $brightStrokeOut", brightStrokeOut <= 35)
         assertTrue("Expected deep black ink on shadowed half but got $shadowedStrokeOut", shadowedStrokeOut <= 35)
 
-        // 3. Verify CamScanner 4-Corner Perspective Quad Auto-Detection & Homography Dewarp
-        val quad = com.example.converter.DocumentConverters.detectDocumentQuad(raw)
-        val warped = com.example.converter.DocumentConverters.warpPerspectiveQuad(raw, quad)
-        assertTrue(warped.width >= 32 && warped.height >= 32)
+        // 3. Verify CamScanner Multi-Cue 4-Corner Auto-Crop on a Textbook Page over a Colorful Floral Bedsheet
+        //    with an adjacent left book page across a vertical spine at x=0.18 and bottom cloth below y=0.62
+        val sceneW = 360
+        val sceneH = 480
+        val floralScene = Bitmap.createBitmap(sceneW, sceneH, Bitmap.Config.ARGB_8888)
+        for (y in 0 until sceneH) {
+            for (x in 0 until sceneW) {
+                // Default background: bright colorful pink/green floral bedsheet
+                val isPinkFlower = ((x / 12 + y / 12) % 2 == 0)
+                val floralColor = if (isPinkFlower) Color.rgb(225, 110, 135) else Color.rgb(120, 185, 115)
+                floralScene.setPixel(x, y, floralColor)
+            }
+        }
+        // Adjacent left book page (x in 0.04..0.17, y in 0.08..0.62) separated by dark book spine at x in 0.17..0.19
+        val pageTop = (sceneH * 0.08f).toInt()
+        val pageBot = (sceneH * 0.62f).toInt()
+        val spineX = (sceneW * 0.18f).toInt()
+        val pageRight = (sceneW * 0.88f).toInt()
+        for (y in pageTop..pageBot) {
+            for (x in (sceneW * 0.04f).toInt() until spineX - 2) {
+                floralScene.setPixel(x, y, Color.rgb(232, 230, 225))
+            }
+            // Dark book spine crease
+            for (x in (spineX - 2)..(spineX + 2)) {
+                floralScene.setPixel(x, y, Color.rgb(65, 62, 60))
+            }
+            // Main right-hand textbook page
+            for (x in (spineX + 3)..pageRight) {
+                floralScene.setPixel(x, y, Color.rgb(236, 236, 234))
+            }
+        }
+        // Draw solid black header box ("ভেক্টর ক্যালকুলাস" banner) inside the main page
+        for (y in (pageTop + 28)..(pageTop + 56)) {
+            for (x in (spineX + 25)..(pageRight - 25)) {
+                floralScene.setPixel(x, y, Color.rgb(18, 18, 20))
+            }
+        }
+
+        val detectedQuad = com.example.converter.DocumentConverters.detectDocumentQuad(floralScene)
+        // Must crop out the left book spine (tlX >= 0.14), floral right border (trX <= 0.93), and bottom floral bedsheet (brY <= 0.68)!
+        assertTrue("Expected tlX to stop at book spine (>= 0.14) but got ${detectedQuad.tlX}", detectedQuad.tlX >= 0.14f)
+        assertTrue("Expected trX to crop floral right border (<= 0.93) but got ${detectedQuad.trX}", detectedQuad.trX <= 0.93f)
+        assertTrue("Expected brY to crop bottom floral bedsheet (<= 0.68) but got ${detectedQuad.brY}", detectedQuad.brY <= 0.68f)
+
+        val warped = com.example.converter.DocumentConverters.warpPerspectiveQuad(floralScene, detectedQuad)
+        assertTrue(warped.width >= 150 && warped.height >= 150)
 
         // 4. Verify CamScanner Book Mode 2-Page Auto-Splitter (L->R and R->L)
         val (leftPage, rightPage) = com.example.converter.DocumentConverters.splitBookSpreadIntoTwoPages(raw, rightToLeft = false)
@@ -266,7 +309,7 @@ class UniversalCompressorRobolectricTest {
         assertEquals(1400, a4IdSheet.width)
         assertEquals(1980, a4IdSheet.height)
 
-        // 6. Verify CamScanner Anti-Counterfeit Watermark & All Signature Filters (Auto HD, Super Clear, Whiteboard, Save Ink)
+        // 6. Verify CamScanner Anti-Counterfeit Watermark & All Signature Filters
         for (filter in listOf(
             com.example.converter.ScannerFilterMode.AUTO_ENHANCE_HD,
             com.example.converter.ScannerFilterMode.SUPER_CLEAR,
