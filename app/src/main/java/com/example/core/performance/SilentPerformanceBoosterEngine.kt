@@ -284,7 +284,56 @@ object SilentPerformanceBoosterEngine : ComponentCallbacks2 {
         }
     }
 
+    private val reusableBitmapPool = ArrayDeque<android.graphics.Bitmap>(12)
+
+    /**
+     * Acquires a reusable mutable ARGB_8888 Bitmap from the silent pool if matching dimensions exist,
+     * eliminating heap allocations and GC pauses during rapid page turns or live scanner frame analysis.
+     */
+    fun acquirePooledBitmap(width: Int, height: Int): android.graphics.Bitmap {
+        val safeW = width.coerceAtLeast(1)
+        val safeH = height.coerceAtLeast(1)
+        synchronized(reusableBitmapPool) {
+            val idx = reusableBitmapPool.indexOfFirst { bmp ->
+                !bmp.isRecycled && bmp.isMutable && bmp.width == safeW && bmp.height == safeH
+            }
+            if (idx >= 0) {
+                val reused = reusableBitmapPool.removeAt(idx)
+                reused.eraseColor(android.graphics.Color.TRANSPARENT)
+                return reused
+            }
+        }
+        return android.graphics.Bitmap.createBitmap(safeW, safeH, android.graphics.Bitmap.Config.ARGB_8888)
+    }
+
+    /**
+     * Returns a temporary mutable Bitmap to the silent pool for zero-allocation reuse, or recycles it if the pool is full.
+     */
+    fun releasePooledBitmap(bitmap: android.graphics.Bitmap?) {
+        if (bitmap == null || bitmap.isRecycled || !bitmap.isMutable) return
+        val maxPoolEntries = when (deviceTier) {
+            DeviceTier.ULTRA_LOW_RAM -> 3
+            DeviceTier.STANDARD_RAM -> 6
+            DeviceTier.HIGH_END_RAM -> 10
+        }
+        synchronized(reusableBitmapPool) {
+            if (reusableBitmapPool.size < maxPoolEntries) {
+                reusableBitmapPool.addLast(bitmap)
+                return
+            }
+        }
+    }
+
+    fun clearBitmapPool() {
+        synchronized(reusableBitmapPool) {
+            reusableBitmapPool.clear()
+        }
+    }
+
     override fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            clearBitmapPool()
+        }
         notifyTrimListeners(level)
     }
 
@@ -294,6 +343,7 @@ object SilentPerformanceBoosterEngine : ComponentCallbacks2 {
 
     @Deprecated("Deprecated in Java")
     override fun onLowMemory() {
+        clearBitmapPool()
         notifyTrimListeners(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 }

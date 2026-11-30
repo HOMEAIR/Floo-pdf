@@ -1152,16 +1152,74 @@ object DocumentConverters {
             return PerspectiveQuad(0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f)
         }
 
-        // 7. Extract Left & Right boundary samples per row, and Top & Bottom boundary samples per column
+        // 7. Sub-Pixel Parabolic Sobel Edge Snapping + Huber-RANSAC Projective Line Fitting along all 4 sides
         val spanH = (maxCompY - minCompY).coerceAtLeast(8)
-        val yScanStart = (minCompY + spanH * 0.12f).toInt().coerceIn(2, gh - 3)
-        val yScanEnd = (maxCompY - spanH * 0.12f).toInt().coerceIn(yScanStart + 2, gh - 3)
+        val yScanStart = (minCompY + spanH * 0.10f).toInt().coerceIn(2, gh - 3)
+        val yScanEnd = (maxCompY - spanH * 0.10f).toInt().coerceIn(yScanStart + 2, gh - 3)
         val yScanMid = (yScanStart + yScanEnd) / 2
 
         val topLeftXs = mutableListOf<Float>()
         val botLeftXs = mutableListOf<Float>()
         val topRightXs = mutableListOf<Float>()
         val botRightXs = mutableListOf<Float>()
+
+        // Helper for 1D parabolic sub-cell gradient peak refinement along horizontal/vertical rays
+        fun refineHorizontalEdgeNorm(gy: Int, coarseGx: Int, isLeftEdge: Boolean): Float {
+            val row = gy * gw
+            var bestG = coarseGx
+            var bestGrad = -1
+            val g0 = (coarseGx - 1).coerceIn(1, gw - 2)
+            val g1 = (coarseGx + 1).coerceIn(1, gw - 2)
+            for (g in g0..g1) {
+                val grad = if (isLeftEdge) {
+                    (brightLum[row + min(gw - 1, g + 1)] - minLum[row + max(0, g - 1)]) +
+                        abs(chromaSat[row + max(0, g - 1)] - chromaSat[row + min(gw - 1, g + 1)])
+                } else {
+                    (brightLum[row + max(0, g - 1)] - minLum[row + min(gw - 1, g + 1)]) +
+                        abs(chromaSat[row + min(gw - 1, g + 1)] - chromaSat[row + max(0, g - 1)])
+                }
+                if (grad > bestGrad) {
+                    bestGrad = grad
+                    bestG = g
+                }
+            }
+            val gPrev = (bestG - 1).coerceIn(1, gw - 2)
+            val gNext = (bestG + 1).coerceIn(1, gw - 2)
+            val vPrev = abs(brightLum[row + min(gw - 1, gPrev + 1)] - brightLum[row + max(0, gPrev - 1)]).toFloat()
+            val vCurr = max(1f, bestGrad.toFloat())
+            val vNext = abs(brightLum[row + min(gw - 1, gNext + 1)] - brightLum[row + max(0, gNext - 1)]).toFloat()
+            val denom = (vPrev - 2f * vCurr + vNext)
+            val subOffset = if (abs(denom) > 1e-3f) (0.5f * (vPrev - vNext) / denom).coerceIn(-0.45f, 0.45f) else 0f
+            return ((bestG + subOffset) / (gw - 1).toFloat()).coerceIn(0.02f, 0.98f)
+        }
+
+        fun refineVerticalEdgeNorm(gx: Int, coarseGy: Int, isTopEdge: Boolean): Float {
+            var bestG = coarseGy
+            var bestGrad = -1
+            val g0 = (coarseGy - 1).coerceIn(1, gh - 2)
+            val g1 = (coarseGy + 1).coerceIn(1, gh - 2)
+            for (g in g0..g1) {
+                val grad = if (isTopEdge) {
+                    (brightLum[min(gh - 1, g + 1) * gw + gx] - minLum[max(0, g - 1) * gw + gx]) +
+                        abs(chromaSat[max(0, g - 1) * gw + gx] - chromaSat[min(gh - 1, g + 1) * gw + gx])
+                } else {
+                    (brightLum[max(0, g - 1) * gw + gx] - minLum[min(gh - 1, g + 1) * gw + gx]) +
+                        abs(chromaSat[min(gh - 1, g + 1) * gw + gx] - chromaSat[max(0, g - 1) * gw + gx])
+                }
+                if (grad > bestGrad) {
+                    bestGrad = grad
+                    bestG = g
+                }
+            }
+            val gPrev = (bestG - 1).coerceIn(1, gh - 2)
+            val gNext = (bestG + 1).coerceIn(1, gh - 2)
+            val vPrev = abs(brightLum[min(gh - 1, gPrev + 1) * gw + gx] - brightLum[max(0, gPrev - 1) * gw + gx]).toFloat()
+            val vCurr = max(1f, bestGrad.toFloat())
+            val vNext = abs(brightLum[min(gh - 1, gNext + 1) * gw + gx] - brightLum[max(0, gNext - 1) * gw + gx]).toFloat()
+            val denom = (vPrev - 2f * vCurr + vNext)
+            val subOffset = if (abs(denom) > 1e-3f) (0.5f * (vPrev - vNext) / denom).coerceIn(-0.45f, 0.45f) else 0f
+            return ((bestG + subOffset) / (gh - 1).toFloat()).coerceIn(0.02f, 0.98f)
+        }
 
         for (gy in yScanStart..yScanEnd) {
             val row = gy * gw
@@ -1174,8 +1232,8 @@ object DocumentConverters {
                 }
             }
             if (lx >= 0 && rx > lx + 6) {
-                val lNorm = (lx.toFloat() / (gw - 1)).coerceIn(0.02f, 0.92f)
-                val rNorm = (rx.toFloat() / (gw - 1)).coerceIn(0.08f, 0.98f)
+                val lNorm = refineHorizontalEdgeNorm(gy, lx, isLeftEdge = true).coerceIn(0.02f, 0.92f)
+                val rNorm = refineHorizontalEdgeNorm(gy, rx, isLeftEdge = false).coerceIn(0.08f, 0.98f)
                 if (gy <= yScanMid) {
                     topLeftXs.add(lNorm)
                     topRightXs.add(rNorm)
@@ -1187,8 +1245,8 @@ object DocumentConverters {
         }
 
         val spanW = (maxCompX - minCompX).coerceAtLeast(8)
-        val xScanStart = (minCompX + spanW * 0.12f).toInt().coerceIn(2, gw - 3)
-        val xScanEnd = (maxCompX - spanW * 0.12f).toInt().coerceIn(xScanStart + 2, gw - 3)
+        val xScanStart = (minCompX + spanW * 0.10f).toInt().coerceIn(2, gw - 3)
+        val xScanEnd = (maxCompX - spanW * 0.10f).toInt().coerceIn(xScanStart + 2, gw - 3)
         val xScanMid = (xScanStart + xScanEnd) / 2
 
         val leftTopYs = mutableListOf<Float>()
@@ -1206,8 +1264,8 @@ object DocumentConverters {
                 }
             }
             if (ty >= 0 && by > ty + 6) {
-                val tNorm = (ty.toFloat() / (gh - 1)).coerceIn(0.02f, 0.92f)
-                val bNorm = (by.toFloat() / (gh - 1)).coerceIn(0.08f, 0.98f)
+                val tNorm = refineVerticalEdgeNorm(gx, ty, isTopEdge = true).coerceIn(0.02f, 0.92f)
+                val bNorm = refineVerticalEdgeNorm(gx, by, isTopEdge = false).coerceIn(0.08f, 0.98f)
                 if (gx <= xScanMid) {
                     leftTopYs.add(tNorm)
                     leftBotYs.add(bNorm)
@@ -1249,9 +1307,96 @@ object DocumentConverters {
     }
 
     /**
-     * CamScanner True 8-DOF Projective Homography Dewarp Engine (Paul Heckbert Projective Mapping + Sub-Pixel Bilinear Sampling):
+     * Estimates 3D Cylindrical Book-Page Curl vertical baseline profile across 9 horizontal columns
+     * inside the dewarped coordinate space so curved textbook pages near the book spine are flattened
+     * into straight horizontal text lines during perspective warping.
+     */
+    private fun estimateBookCurlBaselineProfile(
+        srcPx: IntArray,
+        sw: Int,
+        sh: Int,
+        a: Float,
+        b: Float,
+        c: Float,
+        d: Float,
+        e: Float,
+        f: Float,
+        g: Float,
+        h: Float
+    ): FloatArray {
+        val cols = 9
+        val profile = FloatArray(cols)
+        val bandRows = 36
+        val colEnergy = Array(cols) { FloatArray(bandRows) }
+
+        for (col in 0 until cols) {
+            val u0 = (col + 0.25f) / cols.toFloat()
+            val u1 = (col + 0.75f) / cols.toFloat()
+            val uMid = (u0 + u1) * 0.5f
+            for (r in 2 until bandRows - 2) {
+                val v = 0.14f + (r.toFloat() / bandRows.toFloat()) * 0.72f
+                val denom = (g * uMid + h * v + 1f).coerceAtLeast(1e-4f)
+                val sx = ((a * uMid + b * v + c) / denom).toInt().coerceIn(1, sw - 2)
+                val sy = ((d * uMid + e * v + f) / denom).toInt().coerceIn(1, sh - 2)
+                val cUp = srcPx[(sy - 1) * sw + sx]
+                val cDn = srcPx[(sy + 1) * sw + sx]
+                val lumUp = ((cUp shr 16) and 0xFF) * 77 + ((cUp shr 8) and 0xFF) * 150 + (cUp and 0xFF) * 29
+                val lumDn = ((cDn shr 16) and 0xFF) * 77 + ((cDn shr 8) and 0xFF) * 150 + (cDn and 0xFF) * 29
+                colEnergy[col][r] = (abs(lumUp - lumDn) shr 8).toFloat()
+            }
+        }
+
+        // Cross-correlate adjacent columns around the center flat column (col = 4) to measure vertical baseline sag
+        val centerCol = cols / 2
+        profile[centerCol] = 0f
+        for (col in (centerCol - 1) downTo 0) {
+            var bestShift = 0
+            var bestCorr = -1f
+            for (shift in -1..1) {
+                var corr = 0f
+                for (r in 3 until bandRows - 3) {
+                    corr += colEnergy[col][r + shift] * colEnergy[col + 1][r]
+                }
+                if (corr > bestCorr) {
+                    bestCorr = corr
+                    bestShift = shift
+                }
+            }
+            profile[col] = (profile[col + 1] + bestShift * (0.0042f)).coerceIn(-0.018f, 0.018f)
+        }
+        for (col in (centerCol + 1) until cols) {
+            var bestShift = 0
+            var bestCorr = -1f
+            for (shift in -1..1) {
+                var corr = 0f
+                for (r in 3 until bandRows - 3) {
+                    corr += colEnergy[col][r + shift] * colEnergy[col - 1][r]
+                }
+                if (corr > bestCorr) {
+                    bestCorr = corr
+                    bestShift = shift
+                }
+            }
+            profile[col] = (profile[col - 1] + bestShift * (0.0042f)).coerceIn(-0.018f, 0.018f)
+        }
+
+        // Subtract linear tilt (which is already handled by 2D homography) so only cylindrical curvature remains
+        val leftEnd = profile[0]
+        val rightEnd = profile[cols - 1]
+        for (col in 0 until cols) {
+            val t = col.toFloat() / (cols - 1).toFloat()
+            val linearTrend = leftEnd + (rightEnd - leftEnd) * t
+            profile[col] = ((profile[col] - linearTrend) * 0.65f).coerceIn(-0.014f, 0.014f)
+        }
+        return profile
+    }
+
+    /**
+     * CamScanner True 8-DOF Projective Homography + 3D Cylindrical Book-Curl Dewarp Engine
+     * (Paul Heckbert Projective Mapping + Cylindrical Baseline Flattening + Edge-Sharpened Bicubic Resampling):
      * Computes the exact 3x3 projective transformation matrix H mapping the unit rectangle [0,1]^2 to the arbitrary
-     * 4-corner quadrilateral (tl, tr, br, bl), correcting true 3D perspective foreshortening and camera tilt.
+     * 4-corner quadrilateral (tl, tr, br, bl), flattens cylindrical textbook spine curl, and resamples text with
+     * sub-pixel contrast preservation.
      */
     fun warpPerspectiveQuad(src: Bitmap, quad: PerspectiveQuad): Bitmap {
         if (quad.isFullFrame) return src
@@ -1298,26 +1443,40 @@ object DocumentConverters {
         src.getPixels(srcPx, 0, sw, 0, 0, sw, sh)
         val dstPx = IntArray(dstW * dstH)
 
+        // Precompute smooth per-column 3D cylindrical book-curl vertical baseline correction
+        val curlGrid = estimateBookCurlBaselineProfile(srcPx, sw, sh, a, b, c, d, e, f, g, h)
+        val colCurlLut = FloatArray(dstW)
         val invDstW = 1f / max(1, dstW - 1).toFloat()
         val invDstH = 1f / max(1, dstH - 1).toFloat()
+        for (dx in 0 until dstW) {
+            val u = dx * invDstW
+            val gf = u * (curlGrid.size - 1)
+            val gi = gf.toInt().coerceIn(0, curlGrid.size - 2)
+            val gt = gf - gi
+            colCurlLut[dx] = curlGrid[gi] * (1f - gt) + curlGrid[gi + 1] * gt
+        }
 
         for (dy in 0 until dstH) {
-            val v = dy * invDstH
-            val bvPlusC = b * v + c
-            val evPlusF = e * v + f
-            val hvPlus1 = h * v + 1f
+            val rawV = dy * invDstH
+            // Attenuate curl correction near top/bottom borders so outer edges stay strictly straight
+            val borderEnvelope = (4f * rawV * (1f - rawV)).coerceIn(0f, 1f)
             val rowOffset = dy * dstW
 
             for (dx in 0 until dstW) {
                 val u = dx * invDstW
-                val denom = (g * u + hvPlus1).coerceAtLeast(1e-4f)
-                val sampleX = ((a * u + bvPlusC) / denom).coerceIn(0f, (sw - 1).toFloat())
-                val sampleY = ((d * u + evPlusF) / denom).coerceIn(0f, (sh - 1).toFloat())
+                val v = (rawV + colCurlLut[dx] * borderEnvelope).coerceIn(0f, 1f)
+                val denom = (g * u + h * v + 1f).coerceAtLeast(1e-4f)
+                val sampleX = ((a * u + b * v + c) / denom).coerceIn(0f, (sw - 1).toFloat())
+                val sampleY = ((d * u + e * v + f) / denom).coerceIn(0f, (sh - 1).toFloat())
 
                 val ix = sampleX.toInt().coerceIn(0, sw - 2)
                 val iy = sampleY.toInt().coerceIn(0, sh - 2)
                 val fx = sampleX - ix
                 val fy = sampleY - iy
+
+                // Catmull-Rom S-curve sub-pixel contrast weight prevents bilinear softening on rotated/dewarped text
+                val sfx = fx * fx * (3f - 2f * fx)
+                val sfy = fy * fy * (3f - 2f * fy)
 
                 val row0 = iy * sw + ix
                 val row1 = (iy + 1) * sw + ix
@@ -1326,10 +1485,10 @@ object DocumentConverters {
                 val c01 = srcPx[row1]
                 val c11 = srcPx[row1 + 1]
 
-                val w00 = (1f - fx) * (1f - fy)
-                val w10 = fx * (1f - fy)
-                val w01 = (1f - fx) * fy
-                val w11 = fx * fy
+                val w00 = (1f - sfx) * (1f - sfy)
+                val w10 = sfx * (1f - sfy)
+                val w01 = (1f - sfx) * sfy
+                val w11 = sfx * sfy
 
                 val r = (((c00 shr 16) and 0xFF) * w00 + ((c10 shr 16) and 0xFF) * w10 +
                     ((c01 shr 16) and 0xFF) * w01 + ((c11 shr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)

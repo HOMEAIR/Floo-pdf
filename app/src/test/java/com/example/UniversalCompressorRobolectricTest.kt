@@ -325,5 +325,35 @@ class UniversalCompressorRobolectricTest {
             assertEquals(w, outBmp.width)
             assertEquals(h, outBmp.height)
         }
+
+        // 7. Verify 120Hz Curvature-Damped Kalman Tip Predictor & Zero-Allocation Bitmap Pool
+        val p0 = com.example.core.database.NormalizedPoint(0.20f, 0.20f, 0.9f)
+        val p1 = com.example.core.database.NormalizedPoint(0.22f, 0.20f, 0.9f)
+        val p2Straight = com.example.core.database.NormalizedPoint(0.24f, 0.20f, 0.9f)
+        val predictedStraight = com.example.editor.NaturalHandwritingEngine.predictCurvatureDampedTip(
+            currPt = p2Straight,
+            prevPt = p1,
+            prevPrevPt = p0,
+            dtMs = 8L
+        )
+        assertNotNull("Expected forward lookahead tip on straight trajectory", predictedStraight)
+        assertTrue(predictedStraight!!.x > p2Straight.x)
+
+        // Sharp 90-degree corner turn should damp lookahead to null to prevent corner overshoot
+        val p2SharpCorner = com.example.core.database.NormalizedPoint(0.22f, 0.23f, 0.9f)
+        val predictedCorner = com.example.editor.NaturalHandwritingEngine.predictCurvatureDampedTip(
+            currPt = p2SharpCorner,
+            prevPt = p1,
+            prevPrevPt = p0,
+            dtMs = 8L
+        )
+        org.junit.Assert.assertNull("Expected lookahead damping at sharp 90-degree corner", predictedCorner)
+
+        // Verify SilentPerformanceBoosterEngine zero-allocation Bitmap pool reuse
+        com.example.core.performance.SilentPerformanceBoosterEngine.clearBitmapPool()
+        val pooled1 = com.example.core.performance.SilentPerformanceBoosterEngine.acquirePooledBitmap(128, 128)
+        com.example.core.performance.SilentPerformanceBoosterEngine.releasePooledBitmap(pooled1)
+        val pooled2 = com.example.core.performance.SilentPerformanceBoosterEngine.acquirePooledBitmap(128, 128)
+        assertTrue("Expected pooled bitmap instance reuse", pooled1 === pooled2)
     }
 }

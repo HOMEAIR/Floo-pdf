@@ -2325,22 +2325,18 @@ fun PdfAnnotationCanvas(
                                 livePoints.add(currNorm)
                             }
                             timedInkPoints.add(TimedInkPoint(currNorm.x, currNorm.y, sampleTimeMs))
+                            val prevForPred = lastPt
                             lastPt = currNorm
                             lastTimeMs = sampleTimeMs
 
-                            // Clamped 1-Frame Hardware Lookahead Prediction (never overshoots corners)
-                            if (isFinalFrameSample && dist > 0.0014f && dist < 0.045f) {
-                                val predDx = (vx * 0.36f).coerceIn(-0.016f, 0.016f)
-                                val predDy = (vy * 0.36f).coerceIn(-0.016f, 0.016f)
-                                predictedLiveTipNorm = NormalizedPoint(
-                                    x = currNorm.x + predDx,
-                                    y = currNorm.y + predDy,
-                                    pressure = (smoothedPressure * 0.88f).coerceAtLeast(0.28f),
-                                    tilt = frameTilt,
-                                    orientation = frameOrient
+                            // 120Hz Curvature-Damped Hardware Lookahead Prediction (zero latency on straight/smooth curves, zero overshoot on sharp corners)
+                            if (isFinalFrameSample) {
+                                predictedLiveTipNorm = NaturalHandwritingEngine.predictCurvatureDampedTip(
+                                    currPt = currNorm,
+                                    prevPt = prevForPred,
+                                    prevPrevPt = prevPrev,
+                                    dtMs = dtMs
                                 )
-                            } else if (isFinalFrameSample) {
-                                predictedLiveTipNorm = null
                             }
                             scheduleDrawAndHoldShapeCheck(currNorm)
 
