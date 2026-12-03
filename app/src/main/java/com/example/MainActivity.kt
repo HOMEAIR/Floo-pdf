@@ -73,6 +73,7 @@ import com.example.ui.screens.FolioVideoSplashOverlay
 import com.example.ui.screens.ImageToPdfScreen
 import com.example.ui.screens.PdfManagementStudioScreen
 import com.example.ui.screens.ReaderEditorScreen
+import com.example.ui.screens.WordStudioScreen
 import com.example.ui.theme.FolioMotion
 import com.example.ui.theme.FolioTheme
 import com.example.viewmodel.AppScreen
@@ -338,6 +339,34 @@ fun FolioAppRoot(
         }
     }
 
+    // 4b. SAF Word Studio Importer & Exporter (.docx / .doc / .rtf / .txt)
+    val importWordStudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importWordFileToStudio(uri)
+        }
+    }
+
+    val saveDocxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportActiveWordDocToUri(uri)
+        }
+    }
+
+    var pendingWordPhotoAfterIndex by remember { mutableStateOf<Int?>(null) }
+    val pickWordPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.insertPhotoIntoActiveWordDoc(uri, pendingWordPhotoAfterIndex)
+        }
+    }
+
     // 5. Zero-Permission Media & Document Pickers for 0..100% Universal Compressor
     val pickCompressorPhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -420,7 +449,18 @@ fun FolioAppRoot(
                         onRequestOpenPdfPicker = {
                             openPdfLauncher.launch(arrayOf("application/pdf"))
                         },
-                        onRequestPickCompressorMedia = triggerCompressorPicker
+                        onRequestPickCompressorMedia = triggerCompressorPicker,
+                        onRequestImportWordDoc = {
+                            importWordStudioLauncher.launch(
+                                arrayOf(
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/msword",
+                                    "application/rtf",
+                                    "text/rtf",
+                                    "text/plain"
+                                )
+                            )
+                        }
                     )
                 }
 
@@ -547,6 +587,33 @@ fun FolioAppRoot(
                         onShareResult = { viewModel.shareCompressedMediaResult(it) },
                         onSaveCompressedPdfToLibrary = { res, overwrite ->
                             viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
+                        },
+                        onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
+                    )
+                }
+
+                AppScreen.WORD_STUDIO -> {
+                    WordStudioScreen(
+                        viewModel = viewModel,
+                        onRequestSaveDocx = { suggestedName ->
+                            saveDocxLauncher.launch(suggestedName)
+                        },
+                        onRequestImportWordDoc = {
+                            importWordStudioLauncher.launch(
+                                arrayOf(
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/msword",
+                                    "application/rtf",
+                                    "text/rtf",
+                                    "text/plain"
+                                )
+                            )
+                        },
+                        onRequestPickWordPhoto = { afterIdx ->
+                            pendingWordPhotoAfterIndex = afterIdx
+                            pickWordPhotoLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
                         },
                         onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
                     )

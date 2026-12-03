@@ -1832,28 +1832,36 @@ class PdfEngine(private val context: Context) {
                     val cx = anchor.x * width
                     val cy = anchor.y * height
 
-                    // Uploaded Transparent PNG Custom Stamp / Official Seal
+                    // Uploaded Transparent PNG Custom Stamp / Official Seal OR Copied Region Image Snippet
                     if (TransparentAssetProcessor.isImageEncoded(ann.textContent)) {
                         val imgPath = TransparentAssetProcessor.extractImagePath(ann.textContent)
                         val stampBmp = loadOverlayBitmap(imgPath)
                         if (stampBmp != null && !stampBmp.isRecycled) {
-                            val bmpAspect = stampBmp.width.toFloat() / stampBmp.height.toFloat().coerceAtLeast(1f)
-                            val maxDim = width * 0.30f * ann.scaleFactor
-                            val drawW: Float
-                            val drawH: Float
-                            if (bmpAspect >= 1f) {
-                                drawW = maxDim
-                                drawH = maxDim / bmpAspect
+                            val dstRect = if (points.size >= 2) {
+                                val minX = points.minOf { it.x } * width
+                                val maxX = points.maxOf { it.x } * width
+                                val minY = points.minOf { it.y } * height
+                                val maxY = points.maxOf { it.y } * height
+                                RectF(minX, minY, max(maxX, minX + 4f), max(maxY, minY + 4f))
                             } else {
-                                drawH = maxDim
-                                drawW = maxDim * bmpAspect
+                                val bmpAspect = stampBmp.width.toFloat() / stampBmp.height.toFloat().coerceAtLeast(1f)
+                                val maxDim = width * 0.30f * ann.scaleFactor
+                                val drawW: Float
+                                val drawH: Float
+                                if (bmpAspect >= 1f) {
+                                    drawW = maxDim
+                                    drawH = maxDim / bmpAspect
+                                } else {
+                                    drawH = maxDim
+                                    drawW = maxDim * bmpAspect
+                                }
+                                RectF(
+                                    cx - drawW * 0.5f,
+                                    cy - drawH * 0.5f,
+                                    cx + drawW * 0.5f,
+                                    cy + drawH * 0.5f
+                                )
                             }
-                            val dstRect = RectF(
-                                cx - drawW * 0.5f,
-                                cy - drawH * 0.5f,
-                                cx + drawW * 0.5f,
-                                cy + drawH * 0.5f
-                            )
                             val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                                 alpha = (ann.opacity * 255).toInt().coerceIn(40, 255)
                             }
@@ -2164,6 +2172,114 @@ class PdfEngine(private val context: Context) {
             }
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    /**
+     * Extracts readable PDF text (Bangla & English, NFC-normalized) strictly inside the normalized
+     * marquee selection rectangle [leftNorm..rightNorm, topNorm..bottomNorm].
+     */
+    suspend fun extractTextInNormalizedRect(
+        filePath: String,
+        pageIndex: Int,
+        leftNorm: Float,
+        topNorm: Float,
+        rightNorm: Float,
+        bottomNorm: Float
+    ): String = withContext(Dispatchers.IO) {
+        val file = File(filePath)
+        if (!file.exists()) return@withContext ""
+        val l = min(leftNorm, rightNorm).coerceIn(0f, 1f)
+        val r = max(leftNorm, rightNorm).coerceIn(0f, 1f)
+        val t = min(topNorm, bottomNorm).coerceIn(0f, 1f)
+        val b = max(topNorm, bottomNorm).coerceIn(0f, 1f)
+        if (r - l < 0.004f || b - t < 0.004f) return@withContext ""
+
+        try {
+            val capturedLines = mutableListOf<String>()
+            PDDocument.load(file).use { doc ->
+                if (pageIndex < 0 || pageIndex >= doc.numberOfPages) return@withContext ""
+                val page = doc.getPage(pageIndex)
+                val box = page.cropBox ?: page.mediaBox ?: PDRectangle.A4
+                val pageW = box.width.coerceAtLeast(1f)
+                val pageH = box.height.coerceAtLeast(1f)
+
+                val stripper = object : PDFTextStripper() {
+                    override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+                        if (textPositions.isNullOrEmpty()) return
+                        val sb = StringBuilder()
+                        for (tp in textPositions) {
+                            val gx = (tp.xDirAdj + tp.widthDirAdj * 0.5f) / pageW
+                            val gy = (tp.yDirAdj - tp.heightDir * 0.35f) / pageH
+                            if (gx in (l - 0.008f)..(r + 0.008f) && gy in (t - 0.008f)..(b + 0.008f)) {
+                                val glyph = tp.unicode ?: ""
+                                if (glyph.isNotEmpty()) sb.append(glyph)
+                            }
+                        }
+                        val piece = sb.toString().trim()
+                        if (piece.isNotEmpty()) {
+                            capturedLines.add(piece)
+                        }
+                    }
+                }.apply {
+                    sortByPosition = true
+                    startPage = pageIndex + 1
+                    endPage = pageIndex + 1
+                }
+                stripper.getText(doc)
+            }
+            val joined = capturedLines.joinToString("\n")
+                .replace(Regex("[ \\t]+"), " ")
+                .trim()
+            runCatching { Normalizer.normalize(joined, Normalizer.Form.NFC) }.getOrDefault(joined)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Captures a high-resolution rasterized screenshot (PNG) of any selected rectangle on a PDF page,
+     * compositing both the underlying HD PDF content AND any annotations drawn inside that area.
+     */
+    suspend fun captureNormalizedRegionSnapshot(
+        filePath: String,
+        pageIndex: Int,
+        leftNorm: Float,
+        topNorm: Float,
+        rightNorm: Float,
+        bottomNorm: Float,
+        pageAnnotations: List<AnnotationEntity>,
+        targetPageWidthPx: Int = 2200
+    ): File? = withContext(Dispatchers.IO) {
+        val l = min(leftNorm, rightNorm).coerceIn(0f, 0.99f)
+        val r = max(leftNorm, rightNorm).coerceIn(l + 0.01f, 1f)
+        val t = min(topNorm, bottomNorm).coerceIn(0f, 0.99f)
+        val b = max(topNorm, bottomNorm).coerceIn(t + 0.01f, 1f)
+
+        try {
+            val fullBmp = renderPage(
+                filePath = filePath,
+                pageIndex = pageIndex,
+                targetWidthPx = targetPageWidthPx.coerceIn(1080, 2600),
+                annotations = pageAnnotations,
+                useCache = false
+            )
+            if (fullBmp.isRecycled || fullBmp.width < 4 || fullBmp.height < 4) return@withContext null
+            val pxL = (l * fullBmp.width).toInt().coerceIn(0, fullBmp.width - 2)
+            val pxT = (t * fullBmp.height).toInt().coerceIn(0, fullBmp.height - 2)
+            val pxW = ((r - l) * fullBmp.width).toInt().coerceIn(2, fullBmp.width - pxL)
+            val pxH = ((b - t) * fullBmp.height).toInt().coerceIn(2, fullBmp.height - pxT)
+            val cropped = Bitmap.createBitmap(fullBmp, pxL, pxT, pxW, pxH)
+
+            val clipDir = File(context.filesDir, "clipboard_snippets").apply { mkdirs() }
+            val outFile = File(clipDir, "clip_${System.currentTimeMillis()}.png")
+            FileOutputStream(outFile).use { out ->
+                cropped.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (cropped !== fullBmp) cropped.recycle()
+            outFile
+        } catch (_: Exception) {
+            null
         }
     }
 

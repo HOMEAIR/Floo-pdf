@@ -1,12 +1,17 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.speech.tts.TextToSpeech
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.converter.CompressInputItem
@@ -43,6 +48,8 @@ import com.example.core.database.UserSettingsState
 import com.example.core.sound.PhysicalSoundEngine
 import com.example.editor.AutoCleanHandwritingEngine
 import com.example.editor.AutoCleanLanguageMode
+import com.example.editor.FolioClipboardItem
+import com.example.editor.FolioClipboardTransform
 import com.example.editor.SamsungHandwritingAligner
 import com.example.editor.TimedInkPoint
 import com.example.editor.TimedInkStroke
@@ -55,6 +62,11 @@ import com.example.pdf.engine.PositionedTextLine
 import com.example.pdf.engine.SampleLibraryGenerator
 import com.example.pdf.engine.TocItem
 import com.example.ui.theme.FolioThemeMode
+import com.example.word.WordDocEngine
+import com.example.word.WordDocTemplates
+import com.example.word.WordDocumentData
+import com.example.word.WordParagraph
+import com.example.word.WordTemplateKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -79,12 +91,14 @@ enum class AppScreen {
     DOCUMENT_SCANNER,
     DOC_TO_PDF,
     PDF_MANAGEMENT_STUDIO,
-    UNIVERSAL_COMPRESSOR
+    UNIVERSAL_COMPRESSOR,
+    WORD_STUDIO
 }
 
 enum class DashboardSection(val title: String) {
     RECENT("Recent"),
     ALL_PDFS("All PDFs"),
+    WORD_DOCS("Word"),
     STARRED("Starred"),
     FOLDERS("Folders"),
     COMPRESSOR("Compress"),
@@ -268,6 +282,22 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedAnnotationId = MutableStateFlow<Long?>(null)
     val selectedAnnotationId: StateFlow<Long?> = _selectedAnnotationId.asStateFlow()
 
+    // Universal Cross-Page & Cross-Document Clipboard + PDF Region Selection
+    private val _selectedPdfRegionRect = MutableStateFlow<RectF?>(null)
+    val selectedPdfRegionRect: StateFlow<RectF?> = _selectedPdfRegionRect.asStateFlow()
+
+    private val _multiSelectedAnnotationIds = MutableStateFlow<Set<Long>>(emptySet())
+    val multiSelectedAnnotationIds: StateFlow<Set<Long>> = _multiSelectedAnnotationIds.asStateFlow()
+
+    private val _clipboardHistory = MutableStateFlow<List<FolioClipboardItem>>(emptyList())
+    val clipboardHistory: StateFlow<List<FolioClipboardItem>> = _clipboardHistory.asStateFlow()
+
+    private val _activeClipboardItem = MutableStateFlow<FolioClipboardItem?>(null)
+    val activeClipboardItem: StateFlow<FolioClipboardItem?> = _activeClipboardItem.asStateFlow()
+
+    private val _isTapToPasteArmed = MutableStateFlow(false)
+    val isTapToPasteArmed: StateFlow<Boolean> = _isTapToPasteArmed.asStateFlow()
+
     private val _hasUnsavedSessionEdits = MutableStateFlow(false)
     val hasUnsavedSessionEdits: StateFlow<Boolean> = _hasUnsavedSessionEdits.asStateFlow()
 
@@ -356,21 +386,37 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
         // Hydrate restored active document after OS process death (e.g. after switching across 3-4+ apps)
         if (initialSession.activeDocumentId != null &&
-            (initialSession.screen == AppScreen.READER_EDITOR || initialSession.screen == AppScreen.PDF_MANAGEMENT_STUDIO)
+            (initialSession.screen == AppScreen.READER_EDITOR ||
+                initialSession.screen == AppScreen.PDF_MANAGEMENT_STUDIO ||
+                initialSession.screen == AppScreen.WORD_STUDIO)
         ) {
             viewModelScope.launch {
                 val doc = dao.getDocumentById(initialSession.activeDocumentId)
                 if (doc != null && File(doc.filePath).exists()) {
-                    val isEncrypted = pdfEngine.isPdfPasswordProtected(File(doc.filePath))
-                    val safePage = initialSession.pageIndex.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-                    _currentPageIndex.value = safePage
-                    if (isEncrypted) {
-                        _requiresPasswordUnlock.value = true
-                        _unlockedSessionFilePath.value = null
+                    if (doc.category == DocumentCategory.WORD_DOC.name || initialSession.screen == AppScreen.WORD_STUDIO) {
+                        val loadedWord = withContext(Dispatchers.IO) {
+                            WordDocEngine.loadWordDocJson(File(doc.filePath))
+                        }
+                        if (loadedWord != null) {
+                            _activeWordDocId.value = doc.id
+                            _activeWordDoc.value = loadedWord
+                            _currentScreen.value = AppScreen.WORD_STUDIO
+                        } else {
+                            _currentScreen.value = AppScreen.DASHBOARD
+                            persistSessionNow()
+                        }
                     } else {
-                        _requiresPasswordUnlock.value = false
-                        _unlockedSessionFilePath.value = doc.filePath
-                        refreshActiveDocumentAssistants(doc.filePath, safePage)
+                        val isEncrypted = pdfEngine.isPdfPasswordProtected(File(doc.filePath))
+                        val safePage = initialSession.pageIndex.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
+                        _currentPageIndex.value = safePage
+                        if (isEncrypted) {
+                            _requiresPasswordUnlock.value = true
+                            _unlockedSessionFilePath.value = null
+                        } else {
+                            _requiresPasswordUnlock.value = false
+                            _unlockedSessionFilePath.value = doc.filePath
+                            refreshActiveDocumentAssistants(doc.filePath, safePage)
+                        }
                     }
                 } else {
                     _activeDocumentId.value = null
@@ -428,9 +474,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun persistSessionNow() {
+        val persistedDocId = if (_currentScreen.value == AppScreen.WORD_STUDIO) {
+            _activeWordDocId.value
+        } else {
+            _activeDocumentId.value
+        }
         sessionCache.saveSession(
             screen = _currentScreen.value,
-            activeDocumentId = _activeDocumentId.value,
+            activeDocumentId = persistedDocId,
             pageIndex = _currentPageIndex.value,
             dashboardSection = _dashboardSection.value,
             selectedFolder = _selectedFolderFilter.value,
@@ -495,8 +546,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 if (mime.contains("pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)) {
                     importAndOpenPdfUri(uri)
                 } else {
-                    // Word / TXT / RTF document opened via Folio PDF
-                    importExternalDocumentForConversion(uri)
+                    // Word / DOCX / DOC / TXT / RTF document opened directly in Word Studio
+                    importWordFileToStudio(uri)
                 }
             }
             Intent.ACTION_SEND -> {
@@ -579,6 +630,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun openDocument(docId: Long,openInManagementStudio: Boolean = false) {
         viewModelScope.launch {
             val doc = dao.getDocumentById(docId) ?: return@launch
+            if (doc.category == DocumentCategory.WORD_DOC.name && !openInManagementStudio) {
+                openWordDocument(docId)
+                return@launch
+            }
             val file = File(doc.filePath)
             val isEncrypted = pdfEngine.isPdfPasswordProtected(file)
 
@@ -589,6 +644,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _canRedo.value = false
             _activeTool.value = AnnotationToolType.NONE
             _selectedAnnotationId.value = null
+            _selectedPdfRegionRect.value = null
+            _multiSelectedAnnotationIds.value = emptySet()
+            _isTapToPasteArmed.value = false
             _hasUnsavedSessionEdits.value = false
             sessionSnapshotDocId = docId
             sessionInitialAnnotations = initialAnns
@@ -685,6 +743,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (clamped == _currentPageIndex.value && !playSound) return
         _currentPageIndex.value = clamped
         _selectedAnnotationId.value = null
+        _selectedPdfRegionRect.value = null
+        _multiSelectedAnnotationIds.value = emptySet()
         persistSessionNow()
         if (playSound) {
             soundEngine.playPageTurn(isFastTurn)
@@ -826,6 +886,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _activeTool.value = tool
         if (tool != AnnotationToolType.SELECT) {
             _selectedAnnotationId.value = null
+            _selectedPdfRegionRect.value = null
+            _multiSelectedAnnotationIds.value = emptySet()
+        }
+        if (tool != AnnotationToolType.SELECT && tool != AnnotationToolType.NONE) {
+            _isTapToPasteArmed.value = false
         }
         // Disable laser pointer when picking an ink/annotation tool
         if (tool != AnnotationToolType.NONE && _laserPointerEnabled.value) {
@@ -1242,6 +1307,412 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectAnnotation(annotation: AnnotationEntity?) {
         _selectedAnnotationId.value = annotation?.id
+    }
+
+    fun updateSelectedPdfRegion(rect: RectF?, selectedIds: List<Long>) {
+        _selectedPdfRegionRect.value = rect
+        _multiSelectedAnnotationIds.value = selectedIds.toSet()
+    }
+
+    fun updateMultiSelection(annotations: List<AnnotationEntity>) {
+        _multiSelectedAnnotationIds.value = annotations.map { it.id }.toSet()
+    }
+
+    fun clearPdfSelection() {
+        _selectedAnnotationId.value = null
+        _selectedPdfRegionRect.value = null
+        _multiSelectedAnnotationIds.value = emptySet()
+    }
+
+    private fun pushClipboardItem(item: FolioClipboardItem) {
+        _activeClipboardItem.value = item
+        val updated = (listOf(item) + _clipboardHistory.value.filterNot { it.id == item.id }).take(12)
+        _clipboardHistory.value = updated
+    }
+
+    fun selectClipboardItem(item: FolioClipboardItem) {
+        _activeClipboardItem.value = item
+        _isTapToPasteArmed.value = true
+        soundEngine.triggerHaptic(8L, 50)
+        showBanner("Ready to paste '${item.label}' — tap any page")
+    }
+
+    fun toggleTapToPasteArmed(forced: Boolean? = null) {
+        if (_activeClipboardItem.value == null) {
+            _isTapToPasteArmed.value = false
+            return
+        }
+        val next = forced ?: !_isTapToPasteArmed.value
+        _isTapToPasteArmed.value = next
+        soundEngine.triggerHaptic(8L, 45)
+        if (next) {
+            showBanner("Tap anywhere on any page to paste")
+        }
+    }
+
+    fun dismissActiveClipboard() {
+        _activeClipboardItem.value = null
+        _isTapToPasteArmed.value = false
+    }
+
+    /**
+     * Copies all PDF text AND/OR typed annotations inside [rectNorm] (or from selected text annotations)
+     * into both the Android system clipboard and Folio's cross-page clipboard.
+     */
+    fun copySelectedTextOrRegionText(
+        context: Context,
+        rectNorm: RectF?,
+        selectedAnnotations: List<AnnotationEntity>
+    ) {
+        val doc = activeDocument.value ?: return
+        val page = _currentPageIndex.value
+        val filePath = getEffectiveActiveFilePath() ?: doc.filePath
+        viewModelScope.launch {
+            val annTexts = selectedAnnotations.mapNotNull { ann ->
+                when (ann.toolType) {
+                    AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name ->
+                        TextEditPayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotBlank() }
+                    AnnotationToolType.STICKY_NOTE.name ->
+                        ann.textContent.trim().takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }
+            val pdfRegionText = if (rectNorm != null) {
+                pdfEngine.extractTextInNormalizedRect(
+                    filePath = filePath,
+                    pageIndex = page,
+                    leftNorm = rectNorm.left,
+                    topNorm = rectNorm.top,
+                    rightNorm = rectNorm.right,
+                    bottomNorm = rectNorm.bottom
+                )
+            } else {
+                ""
+            }
+            val combined = (listOf(pdfRegionText) + annTexts)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString("\n")
+                .trim()
+
+            if (combined.isBlank()) {
+                showBanner("No selectable text found here — try Copy Image for scanned pages.")
+                return@launch
+            }
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Folio Copied Text", combined))
+            val preview = combined.replace('\n', ' ').take(34)
+            pushClipboardItem(
+                FolioClipboardItem.TextClip(
+                    id = "txt_${System.nanoTime()}",
+                    label = if (combined.length > 34) "$preview…" else preview,
+                    text = combined
+                )
+            )
+            _isTapToPasteArmed.value = false
+            soundEngine.triggerHaptic(12L, 70)
+            showBanner("Copied text — switch to any page & Paste!")
+        }
+    }
+
+    /**
+     * Captures the exact selected region [rectNorm] (combining HD PDF page content + annotations) as a
+     * crisp PNG image snippet and places it on Folio's cross-page clipboard + Android system clipboard.
+     */
+    fun copyRegionAsImage(context: Context, rectNorm: RectF) {
+        val doc = activeDocument.value ?: return
+        val page = _currentPageIndex.value
+        val filePath = getEffectiveActiveFilePath() ?: doc.filePath
+        val pageAnns = activeAnnotations.value.filter { it.pageIndex == page }
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val snapshotFile = pdfEngine.captureNormalizedRegionSnapshot(
+                filePath = filePath,
+                pageIndex = page,
+                leftNorm = rectNorm.left,
+                topNorm = rectNorm.top,
+                rightNorm = rectNorm.right,
+                bottomNorm = rectNorm.bottom,
+                pageAnnotations = pageAnns
+            )
+            val regionText = pdfEngine.extractTextInNormalizedRect(
+                filePath = filePath,
+                pageIndex = page,
+                leftNorm = rectNorm.left,
+                topNorm = rectNorm.top,
+                rightNorm = rectNorm.right,
+                bottomNorm = rectNorm.bottom
+            )
+            _isBusyProcessing.value = false
+            if (snapshotFile == null || !snapshotFile.exists()) {
+                showBanner("Unable to capture selected area.")
+                return@launch
+            }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(snapshotFile.absolutePath, opts)
+            val aspect = if (opts.outHeight > 0) {
+                (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.15f, 6.0f)
+            } else {
+                1.0f
+            }
+            val wNorm = (rectNorm.right - rectNorm.left).coerceIn(0.10f, 0.90f)
+            val hNorm = (rectNorm.bottom - rectNorm.top).coerceIn(0.05f, 0.88f)
+            runCatching {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    snapshotFile
+                )
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "Folio Snapshot", uri))
+            }
+            pushClipboardItem(
+                FolioClipboardItem.ImageSnippetClip(
+                    id = "img_${System.nanoTime()}",
+                    label = "Snapshot (P.${page + 1})",
+                    imagePath = snapshotFile.absolutePath,
+                    widthNorm = wNorm,
+                    heightNorm = hNorm,
+                    aspectRatio = aspect,
+                    extractedText = regionText
+                )
+            )
+            _isTapToPasteArmed.value = false
+            soundEngine.triggerHaptic(14L, 75)
+            showBanner("Copied area as HD image — go to any page & Paste!")
+        }
+    }
+
+    /**
+     * Copies selected handwriting strokes, shapes, stamps, text boxes, or signatures while preserving
+     * exact relative coordinates and styling for cross-page/cross-document pasting.
+     */
+    fun copySelectedAnnotationsToClipboard(
+        selectedAnnotations: List<AnnotationEntity>,
+        fallbackRectNorm: RectF? = null
+    ) {
+        if (selectedAnnotations.isEmpty()) return
+        // Resolve canonical page-local records from Room/StateFlow so 2-page spread coordinates are never distorted
+        val selectedIds = selectedAnnotations.map { it.id }.toSet()
+        val canonical = activeAnnotations.value.filter { it.id in selectedIds }.ifEmpty { selectedAnnotations }
+        val (normalized, wNorm, hNorm) = FolioClipboardTransform.normalizeAnnotationsForClipboard(
+            annotations = canonical,
+            fallbackBoundsNorm = fallbackRectNorm
+        )
+        val extracted = canonical.mapNotNull { ann ->
+            when (ann.toolType) {
+                AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name ->
+                    TextEditPayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotBlank() }
+                AnnotationToolType.STICKY_NOTE.name ->
+                    ann.textContent.trim().takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }.joinToString("\n")
+        val label = if (canonical.size == 1) {
+            val toolName = runCatching { AnnotationToolType.valueOf(canonical.first().toolType).displayName }
+                .getOrDefault("Selection")
+            "$toolName Clip"
+        } else {
+            "${canonical.size} Items Clip"
+        }
+        pushClipboardItem(
+            FolioClipboardItem.AnnotationsClip(
+                id = "ann_${System.nanoTime()}",
+                label = label,
+                annotations = normalized,
+                widthNorm = wNorm,
+                heightNorm = hNorm,
+                extractedText = extracted
+            )
+        )
+        _isTapToPasteArmed.value = false
+        soundEngine.triggerHaptic(12L, 70)
+        showBanner("Copied ${canonical.size} selected item(s) — switch page & Paste!")
+    }
+
+    /**
+     * Converts a selected rectangular PDF area directly into crisp highlighter bands.
+     */
+    fun highlightPdfRegion(rectNorm: RectF) {
+        val doc = activeDocument.value ?: return
+        val page = _currentPageIndex.value
+        val l = minOf(rectNorm.left, rectNorm.right).coerceIn(0.01f, 0.98f)
+        val r = maxOf(rectNorm.left, rectNorm.right).coerceIn(l + 0.02f, 0.99f)
+        val t = minOf(rectNorm.top, rectNorm.bottom).coerceIn(0.01f, 0.98f)
+        val b = maxOf(rectNorm.top, rectNorm.bottom).coerceIn(t + 0.015f, 0.99f)
+        val midY = (t + b) * 0.5f
+        val strokeWidth = ((b - t) * 720f).coerceIn(14f, 44f)
+        val ann = AnnotationEntity(
+            documentId = doc.id,
+            pageIndex = page,
+            toolType = AnnotationToolType.HIGHLIGHTER.name,
+            colorArgb = toolColors[AnnotationToolType.HIGHLIGHTER] ?: 0xFFFDE047.toInt(),
+            strokeWidth = strokeWidth,
+            opacity = 0.28f,
+            pointsEncoded = NormalizedPoint.encodeList(
+                listOf(NormalizedPoint(l, midY, 1.0f), NormalizedPoint(r, midY, 1.0f))
+            ),
+            scaleFactor = 1.0f
+        )
+        commitAnnotation(ann)
+        _selectedPdfRegionRect.value = null
+        soundEngine.triggerHaptic(10L, 60)
+        showBanner("Highlighted selected area")
+    }
+
+    /**
+     * Pastes [overrideItem] or the active Folio clipboard item onto the current page (or [targetCenterNorm]),
+     * automatically entering SELECT mode on the pasted object so the user can immediately drag, resize, or zoom!
+     */
+    fun pasteClipboardItemOnPage(
+        targetCenterNorm: NormalizedPoint? = null,
+        overrideItem: FolioClipboardItem? = null
+    ) {
+        val doc = activeDocument.value ?: return
+        val item = overrideItem ?: _activeClipboardItem.value ?: return
+        val page = _currentPageIndex.value
+        val isNotebook = doc.category == DocumentCategory.NOTEBOOK.name
+        val center = targetCenterNorm ?: NormalizedPoint(0.50f, 0.45f, 1.0f)
+
+        val toInsert: List<AnnotationEntity> = when (item) {
+            is FolioClipboardItem.AnnotationsClip -> FolioClipboardTransform.buildPastedAnnotations(
+                clip = item,
+                targetDocId = doc.id,
+                targetPageIndex = page,
+                targetCenterNorm = center,
+                clampToPage = !isNotebook
+            )
+            is FolioClipboardItem.ImageSnippetClip -> listOf(
+                FolioClipboardTransform.buildPastedImageAnnotation(
+                    clip = item,
+                    targetDocId = doc.id,
+                    targetPageIndex = page,
+                    targetCenterNorm = center,
+                    clampToPage = !isNotebook
+                )
+            )
+            is FolioClipboardItem.TextClip -> listOf(
+                FolioClipboardTransform.buildPastedTextAnnotation(
+                    text = item.text,
+                    targetDocId = doc.id,
+                    targetPageIndex = page,
+                    targetCenterNorm = center,
+                    clampToPage = !isNotebook
+                )
+            )
+        }
+        if (toInsert.isEmpty()) return
+
+        viewModelScope.launch {
+            ensureSessionSnapshotCaptured(doc.id)
+            val newIds = dao.insertAnnotations(toInsert)
+            val inserted = toInsert.zip(newIds) { ann, id -> ann.copy(id = id) }
+            undoStack.addLast(UndoEntry.Insert(inserted))
+            redoStack.clear()
+            _canUndo.value = undoStack.isNotEmpty()
+            _canRedo.value = false
+            _hasUnsavedSessionEdits.value = true
+            invalidateCacheForAnnotationEdit(doc.id, page)
+
+            _isTapToPasteArmed.value = false
+            _selectedPdfRegionRect.value = null
+            _activeTool.value = AnnotationToolType.SELECT
+            _multiSelectedAnnotationIds.value = inserted.map { it.id }.toSet()
+            _selectedAnnotationId.value = inserted.firstOrNull()?.id
+            soundEngine.triggerHaptic(14L, 75)
+            showBanner("Pasted '${item.label}' onto page ${page + 1} — drag or resize anytime!")
+        }
+    }
+
+    /**
+     * Reads the Android system ClipboardManager (text or image URI) so content copied from outside Folio
+     * (browsers, WhatsApp, Notes, screenshot tools) can also be pasted anywhere onto any PDF page!
+     */
+    fun pasteFromSystemClipboard(
+        context: Context,
+        targetCenterNorm: NormalizedPoint? = null
+    ) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            _activeClipboardItem.value?.let {
+                pasteClipboardItemOnPage(targetCenterNorm, it)
+            } ?: showBanner("Clipboard is empty. Copy PDF text, an image, or ink first.")
+            return
+        }
+        val firstItem = clip.getItemAt(0)
+        val uri = firstItem.uri
+        if (uri != null) {
+            viewModelScope.launch {
+                _isBusyProcessing.value = true
+                val copiedFile = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val bmp = BitmapFactory.decodeStream(input) ?: return@runCatching null
+                            val dir = File(appContext.filesDir, "clipboard_snippets").apply { mkdirs() }
+                            val f = File(dir, "sysclip_${System.currentTimeMillis()}.png")
+                            java.io.FileOutputStream(f).use { fos ->
+                                bmp.compress(Bitmap.CompressFormat.PNG, 96, fos)
+                            }
+                            bmp.recycle()
+                            f
+                        }
+                    }.getOrNull()
+                }
+                _isBusyProcessing.value = false
+                if (copiedFile != null) {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(copiedFile.absolutePath, opts)
+                    val aspect = if (opts.outHeight > 0) (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.2f, 5f) else 1f
+                    val imgClip = FolioClipboardItem.ImageSnippetClip(
+                        id = "sysimg_${System.nanoTime()}",
+                        label = "Clipboard Image",
+                        imagePath = copiedFile.absolutePath,
+                        widthNorm = 0.45f,
+                        heightNorm = (0.45f / aspect).coerceIn(0.08f, 0.65f),
+                        aspectRatio = aspect
+                    )
+                    pushClipboardItem(imgClip)
+                    pasteClipboardItemOnPage(targetCenterNorm, imgClip)
+                    return@launch
+                }
+                val txt = firstItem.coerceToText(context)?.toString()?.trim().orEmpty()
+                if (txt.isNotBlank()) {
+                    val txtClip = FolioClipboardItem.TextClip(
+                        id = "systxt_${System.nanoTime()}",
+                        label = txt.take(32),
+                        text = txt
+                    )
+                    pushClipboardItem(txtClip)
+                    pasteClipboardItemOnPage(targetCenterNorm, txtClip)
+                } else {
+                    _activeClipboardItem.value?.let { pasteClipboardItemOnPage(targetCenterNorm, it) }
+                        ?: showBanner("Nothing pasteable in system clipboard.")
+                }
+            }
+            return
+        }
+
+        val text = firstItem.coerceToText(context)?.toString()?.trim().orEmpty()
+        if (text.isNotBlank()) {
+            val activeTxt = _activeClipboardItem.value as? FolioClipboardItem.TextClip
+            if (activeTxt != null && activeTxt.text == text) {
+                pasteClipboardItemOnPage(targetCenterNorm, activeTxt)
+            } else {
+                val txtClip = FolioClipboardItem.TextClip(
+                    id = "systxt_${System.nanoTime()}",
+                    label = if (text.length > 32) "${text.take(32)}…" else text,
+                    text = text
+                )
+                pushClipboardItem(txtClip)
+                pasteClipboardItemOnPage(targetCenterNorm, txtClip)
+            }
+        } else {
+            _activeClipboardItem.value?.let {
+                pasteClipboardItemOnPage(targetCenterNorm, it)
+            } ?: showBanner("Clipboard is empty.")
+        }
     }
 
     fun commitAnnotation(annotation: AnnotationEntity) {
@@ -2856,6 +3327,404 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateStylusPalmRejection(enabled: Boolean) {
         viewModelScope.launch { preferences.setStylusPalmRejection(enabled) }
+    }
+
+    // ==================== WORD STUDIO (MICROSOFT WORD / WPS DOC EDITOR) ====================
+
+    private val _activeWordDocId = MutableStateFlow<Long?>(null)
+    val activeWordDocId: StateFlow<Long?> = _activeWordDocId.asStateFlow()
+
+    private val _activeWordDoc = MutableStateFlow(WordDocTemplates.create(WordTemplateKind.BLANK))
+    val activeWordDoc: StateFlow<WordDocumentData> = _activeWordDoc.asStateFlow()
+
+    private val _hasUnsavedWordEdits = MutableStateFlow(false)
+    val hasUnsavedWordEdits: StateFlow<Boolean> = _hasUnsavedWordEdits.asStateFlow()
+
+    private val wordUndoStack = ArrayDeque<WordDocumentData>()
+    private val wordRedoStack = ArrayDeque<WordDocumentData>()
+    private val _wordCanUndo = MutableStateFlow(false)
+    val wordCanUndo: StateFlow<Boolean> = _wordCanUndo.asStateFlow()
+    private val _wordCanRedo = MutableStateFlow(false)
+    val wordCanRedo: StateFlow<Boolean> = _wordCanRedo.asStateFlow()
+
+    private fun refreshWordUndoFlags() {
+        _wordCanUndo.value = wordUndoStack.isNotEmpty()
+        _wordCanRedo.value = wordRedoStack.isNotEmpty()
+    }
+
+    fun createNewWordDocument(template: WordTemplateKind = WordTemplateKind.BLANK) {
+        soundEngine.triggerHaptic(10L, 60)
+        viewModelScope.launch {
+            val data = WordDocTemplates.create(template)
+            val docsDir = File(appContext.filesDir, "word_docs").apply { mkdirs() }
+            val safeName = data.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "Document" }
+            val file = File(docsDir, "${safeName}_${System.currentTimeMillis()}.foliodoc")
+            withContext(Dispatchers.IO) {
+                WordDocEngine.saveWordDocJson(file, data)
+            }
+            val stats = data.computeStats()
+            val docId = dao.insertDocument(
+                DocumentEntity(
+                    title = data.title,
+                    filePath = file.absolutePath,
+                    folderName = "Word Docs",
+                    pageCount = stats.estimatedPages,
+                    currentPage = 0,
+                    fileSizeBytes = file.length(),
+                    category = DocumentCategory.WORD_DOC.name,
+                    coverColorHex = template.accentHex
+                )
+            )
+            wordUndoStack.clear()
+            wordRedoStack.clear()
+            refreshWordUndoFlags()
+            _activeWordDocId.value = docId
+            _activeWordDoc.value = data
+            _hasUnsavedWordEdits.value = false
+            _currentScreen.value = AppScreen.WORD_STUDIO
+            persistSessionNow()
+        }
+    }
+
+    fun openWordDocument(docId: Long) {
+        viewModelScope.launch {
+            val doc = dao.getDocumentById(docId) ?: return@launch
+            val loaded = withContext(Dispatchers.IO) {
+                WordDocEngine.loadWordDocJson(File(doc.filePath))
+            } ?: WordDocumentData(title = doc.title)
+
+            wordUndoStack.clear()
+            wordRedoStack.clear()
+            refreshWordUndoFlags()
+            _activeWordDocId.value = doc.id
+            _activeWordDoc.value = loaded
+            _hasUnsavedWordEdits.value = false
+            dao.updateDocument(doc.copy(lastOpenedAt = System.currentTimeMillis()))
+            _currentScreen.value = AppScreen.WORD_STUDIO
+            persistSessionNow()
+        }
+    }
+
+    fun updateActiveWordDoc(data: WordDocumentData, recordUndo: Boolean = true) {
+        val current = _activeWordDoc.value
+        if (current == data) return
+        if (recordUndo) {
+            if (wordUndoStack.size >= 45) wordUndoStack.removeFirst()
+            wordUndoStack.addLast(current)
+            wordRedoStack.clear()
+            refreshWordUndoFlags()
+        }
+        _activeWordDoc.value = data
+        _hasUnsavedWordEdits.value = true
+    }
+
+    fun undoWordEdit() {
+        if (wordUndoStack.isEmpty()) return
+        soundEngine.triggerHaptic(8L, 45)
+        val prev = wordUndoStack.removeLast()
+        wordRedoStack.addLast(_activeWordDoc.value)
+        _activeWordDoc.value = prev
+        _hasUnsavedWordEdits.value = true
+        refreshWordUndoFlags()
+    }
+
+    fun redoWordEdit() {
+        if (wordRedoStack.isEmpty()) return
+        soundEngine.triggerHaptic(8L, 45)
+        val next = wordRedoStack.removeLast()
+        wordUndoStack.addLast(_activeWordDoc.value)
+        _activeWordDoc.value = next
+        _hasUnsavedWordEdits.value = true
+        refreshWordUndoFlags()
+    }
+
+    fun saveActiveWordDocument(showToast: Boolean = true) {
+        viewModelScope.launch {
+            val docId = _activeWordDocId.value
+            val data = _activeWordDoc.value
+            val docsDir = File(appContext.filesDir, "word_docs").apply { mkdirs() }
+            val existing = if (docId != null) dao.getDocumentById(docId) else null
+            val targetFile = if (existing != null) {
+                File(existing.filePath)
+            } else {
+                val safeName = data.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "Document" }
+                File(docsDir, "${safeName}_${System.currentTimeMillis()}.foliodoc")
+            }
+            val saved = withContext(Dispatchers.IO) {
+                WordDocEngine.saveWordDocJson(targetFile, data)
+            }
+            if (saved) {
+                val stats = data.computeStats()
+                val now = System.currentTimeMillis()
+                if (existing != null) {
+                    dao.updateDocument(
+                        existing.copy(
+                            title = data.title.ifBlank { existing.title },
+                            pageCount = stats.estimatedPages,
+                            fileSizeBytes = targetFile.length(),
+                            lastOpenedAt = now
+                        )
+                    )
+                } else {
+                    val newId = dao.insertDocument(
+                        DocumentEntity(
+                            title = data.title.ifBlank { "Untitled Document" },
+                            filePath = targetFile.absolutePath,
+                            folderName = "Word Docs",
+                            pageCount = stats.estimatedPages,
+                            currentPage = 0,
+                            fileSizeBytes = targetFile.length(),
+                            lastOpenedAt = now,
+                            category = DocumentCategory.WORD_DOC.name,
+                            coverColorHex = 0xFF2563EB
+                        )
+                    )
+                    _activeWordDocId.value = newId
+                }
+                _hasUnsavedWordEdits.value = false
+                persistSessionNow()
+                if (showToast) showBanner("Saved '${data.title}'")
+            } else if (showToast) {
+                showBanner("Failed to save document.")
+            }
+        }
+    }
+
+    fun importWordFileToStudio(uri: Uri) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val fileName = pdfEngine.resolveDisplayName(uri) ?: "Document.docx"
+            val importedData = WordDocEngine.importFromUri(appContext, uri, fileName)
+            if (importedData != null) {
+                val docsDir = File(appContext.filesDir, "word_docs").apply { mkdirs() }
+                val safeName = importedData.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "Document" }
+                val file = File(docsDir, "${safeName}_${System.currentTimeMillis()}.foliodoc")
+                withContext(Dispatchers.IO) {
+                    WordDocEngine.saveWordDocJson(file, importedData)
+                }
+                val stats = importedData.computeStats()
+                val docId = dao.insertDocument(
+                    DocumentEntity(
+                        title = importedData.title,
+                        filePath = file.absolutePath,
+                        folderName = "Word Docs",
+                        pageCount = stats.estimatedPages,
+                        currentPage = 0,
+                        fileSizeBytes = file.length(),
+                        category = DocumentCategory.WORD_DOC.name,
+                        coverColorHex = 0xFF2563EB
+                    )
+                )
+                wordUndoStack.clear()
+                wordRedoStack.clear()
+                refreshWordUndoFlags()
+                _activeWordDocId.value = docId
+                _activeWordDoc.value = importedData
+                _hasUnsavedWordEdits.value = false
+                _isBusyProcessing.value = false
+                _currentScreen.value = AppScreen.WORD_STUDIO
+                persistSessionNow()
+                showBanner("Opened '$fileName' in Word Studio")
+            } else {
+                _isBusyProcessing.value = false
+                showBanner("Could not read '$fileName' as a Word/text document.")
+            }
+        }
+    }
+
+    fun insertPhotoIntoActiveWordDoc(uri: Uri, insertAfterIndex: Int? = null) {
+        viewModelScope.launch {
+            val pair = withContext(Dispatchers.IO) {
+                WordDocEngine.copyImageUriToInternalWordMedia(appContext, uri)
+            }
+            if (pair == null) {
+                showBanner("Could not load selected image.")
+                return@launch
+            }
+            val current = _activeWordDoc.value
+            val list = current.paragraphs.toMutableList()
+            val idx = if (insertAfterIndex != null && insertAfterIndex in list.indices) {
+                insertAfterIndex + 1
+            } else {
+                list.size
+            }
+            list.add(idx, WordParagraph(imagePath = pair.first, imageAspectRatio = pair.second))
+            if (idx == list.lastIndex) {
+                list.add(WordParagraph(text = ""))
+            }
+            updateActiveWordDoc(current.copy(paragraphs = list), recordUndo = true)
+            showBanner("Inserted image into document")
+        }
+    }
+
+    fun pasteClipboardIntoActiveWordDoc(context: Context, insertAfterIndex: Int? = null) {
+        val clip = _activeClipboardItem.value
+        val current = _activeWordDoc.value
+        val list = current.paragraphs.toMutableList()
+        val insertIdx = if (insertAfterIndex != null && insertAfterIndex in list.indices) {
+            insertAfterIndex + 1
+        } else {
+            list.size
+        }
+
+        when (clip) {
+            is FolioClipboardItem.ImageSnippetClip -> {
+                viewModelScope.launch {
+                    val copied = withContext(Dispatchers.IO) {
+                        WordDocEngine.copyInternalBitmapPathToWordMedia(appContext, clip.imagePath)
+                    }
+                    if (copied != null) {
+                        val updated = _activeWordDoc.value
+                        val updatedList = updated.paragraphs.toMutableList()
+                        val safeIdx = insertIdx.coerceIn(0, updatedList.size)
+                        updatedList.add(safeIdx, WordParagraph(imagePath = copied.first, imageAspectRatio = copied.second))
+                        updateActiveWordDoc(updated.copy(paragraphs = updatedList), recordUndo = true)
+                        showBanner("Pasted copied image snippet into Word doc")
+                    } else {
+                        showBanner("Copied image snippet is no longer available.")
+                    }
+                }
+                return
+            }
+
+            is FolioClipboardItem.TextClip -> {
+                val lines = clip.text.replace("\r\n", "\n").split("\n").filter { it.isNotBlank() }
+                if (lines.isNotEmpty()) {
+                    lines.forEachIndexed { offset, line ->
+                        list.add((insertIdx + offset).coerceIn(0, list.size), WordParagraph(text = line))
+                    }
+                    updateActiveWordDoc(current.copy(paragraphs = list), recordUndo = true)
+                    showBanner("Pasted copied text into Word doc")
+                    return
+                }
+            }
+
+            is FolioClipboardItem.AnnotationsClip -> {
+                val extractedTexts = clip.annotations.mapNotNull { ann ->
+                    when (ann.toolType) {
+                        AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name ->
+                            TextEditPayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotEmpty() }
+                        AnnotationToolType.STICKY_NOTE.name ->
+                            ann.textContent.trim().takeIf { it.isNotEmpty() }
+                        else -> null
+                    }
+                }.ifEmpty {
+                    listOfNotNull(clip.extractedText.trim().takeIf { it.isNotEmpty() })
+                }
+                if (extractedTexts.isNotEmpty()) {
+                    extractedTexts.forEachIndexed { offset, txt ->
+                        list.add((insertIdx + offset).coerceIn(0, list.size), WordParagraph(text = txt))
+                    }
+                    updateActiveWordDoc(current.copy(paragraphs = list), recordUndo = true)
+                    showBanner("Pasted copied content into Word doc")
+                    return
+                }
+            }
+
+            null -> {}
+        }
+
+        // Fallback to Android system clipboard text
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val sysText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+        if (!sysText.isNullOrBlank()) {
+            val lines = sysText.replace("\r\n", "\n").split("\n").filter { it.isNotBlank() }
+            lines.forEachIndexed { offset, line ->
+                list.add((insertIdx + offset).coerceIn(0, list.size), WordParagraph(text = line))
+            }
+            updateActiveWordDoc(current.copy(paragraphs = list), recordUndo = true)
+            showBanner("Pasted clipboard text into Word doc")
+        } else {
+            showBanner("Clipboard is empty — copy text or an area from a PDF first.")
+        }
+    }
+
+    fun exportActiveWordDocToUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val data = _activeWordDoc.value
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        WordDocEngine.exportToDocxStream(data, out)
+                        true
+                    } ?: false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            _isBusyProcessing.value = false
+            showBanner(if (ok) "Saved '${data.title}.docx'" else "Failed to export .docx file.")
+        }
+    }
+
+    fun shareActiveWordDocAsDocx() {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val data = _activeWordDoc.value
+            val exportDir = File(appContext.cacheDir, "word_exports").apply { mkdirs() }
+            val safeName = data.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "Document" }
+            val outFile = File(exportDir, "$safeName.docx")
+            val ok = withContext(Dispatchers.IO) {
+                WordDocEngine.exportToDocxFile(data, outFile)
+            }
+            _isBusyProcessing.value = false
+            if (ok) {
+                WordDocEngine.shareDocxFile(appContext, outFile, data.title)
+            } else {
+                showBanner("Could not export .docx for sharing.")
+            }
+        }
+    }
+
+    fun exportActiveWordToPdf(openInReader: Boolean = true) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val data = _activeWordDoc.value
+            val outDir = File(appContext.filesDir, "folios").apply { mkdirs() }
+            val safeName = data.title.replace(Regex("[^a-zA-Z0-9._\\-]"), "_").ifBlank { "Document" }
+            val outFile = File(outDir, "${safeName}_word_${System.currentTimeMillis()}.pdf")
+            val created = WordDocEngine.exportToPdfFile(appContext, data, outFile)
+            if (created != null) {
+                val pages = pdfEngine.getPageCount(created).coerceAtLeast(1)
+                val docId = dao.insertDocument(
+                    DocumentEntity(
+                        title = "${data.title} (PDF)",
+                        filePath = created.absolutePath,
+                        folderName = "Word Exports",
+                        pageCount = pages,
+                        currentPage = 0,
+                        fileSizeBytes = created.length(),
+                        category = DocumentCategory.DOC_PDF.name,
+                        coverColorHex = 0xFF2563EB
+                    )
+                )
+                _isBusyProcessing.value = false
+                if (openInReader) {
+                    openDocument(docId)
+                }
+                showBanner("Exported '${data.title}' to $pages-page PDF")
+            } else {
+                _isBusyProcessing.value = false
+                showBanner("PDF export failed.")
+            }
+        }
+    }
+
+    fun printActiveWordDoc(activityContext: Context) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val data = _activeWordDoc.value
+            val outDir = File(appContext.cacheDir, "word_print").apply { mkdirs() }
+            val outFile = File(outDir, "print_${System.currentTimeMillis()}.pdf")
+            val created = WordDocEngine.exportToPdfFile(appContext, data, outFile)
+            _isBusyProcessing.value = false
+            if (created != null) {
+                pdfEngine.printPdfDocument(activityContext, created, data.title)
+            } else {
+                showBanner("Unable to prepare print preview.")
+            }
+        }
     }
 
     fun clearReadingHistory() {

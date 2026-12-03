@@ -9,7 +9,8 @@ enum class DocumentCategory {
     PDF,
     NOTEBOOK,
     IMAGE_PDF,
-    DOC_PDF
+    DOC_PDF,
+    WORD_DOC
 }
 
 enum class NotebookPaperStyle(val displayName: String, val bgColorHex: Long, val lineColorHex: Long) {

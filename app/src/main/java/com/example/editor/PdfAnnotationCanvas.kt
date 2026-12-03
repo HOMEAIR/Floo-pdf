@@ -234,7 +234,11 @@ internal fun computeRawContentBoundsNorm(targetAnnotations: List<AnnotationEntit
         val pts = ann.getPoints()
         if (pts.isEmpty()) continue
         anyPt = true
-        val isCentered = ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name
+        val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
+            pts.size >= 2 &&
+            TransparentAssetProcessor.isImageEncoded(ann.textContent)
+        val isCentered = !is2PtImage &&
+            (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
         val halfW = if (isCentered) 0.16f * ann.scaleFactor else 0f
         val halfH = if (isCentered) 0.08f * ann.scaleFactor else 0f
         val extraW = when (ann.toolType) {
@@ -365,19 +369,56 @@ internal fun resizeAnnotationsByHandle(
             val ny = newT + ((pt.y - origT) / origH) * newH
             pt.copy(x = nx, y = ny)
         }
-        val isAnchorObject = ann.toolType in setOf(
+        val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
+            basePts.size >= 2 &&
+            TransparentAssetProcessor.isImageEncoded(ann.textContent)
+        val isAnchorObject = !is2PtImage && ann.toolType in setOf(
             AnnotationToolType.TEXT.name,
             AnnotationToolType.TEXT_EDIT.name,
             AnnotationToolType.STICKY_NOTE.name,
             AnnotationToolType.STAMP.name,
             AnnotationToolType.SIGNATURE.name
         )
-        // Coordinate-based ink strokes & shapes preserve strokeWidth and scaleFactor=1.0f (no double-scaling!)
+        // Coordinate-based ink strokes, shapes & 2-pt image overlays preserve scaleFactor=1.0f (no double-scaling!)
         ann.copy(
             strokeWidth = ann.strokeWidth,
             scaleFactor = if (isAnchorObject) (ann.scaleFactor * meanScale).coerceIn(0.30f, 5.0f) else 1.0f,
             pointsEncoded = NormalizedPoint.encodeList(scaledPts)
         )
+    }
+}
+
+internal fun resizeRectNormByHandle(
+    origRect: RectF,
+    handleIndex: Int,
+    dragDeltaNorm: Offset,
+    clampToUnitPage: Boolean
+): RectF {
+    val minSpan = 0.025f
+    var l = origRect.left
+    var t = origRect.top
+    var r = origRect.right
+    var b = origRect.bottom
+    val dx = dragDeltaNorm.x
+    val dy = dragDeltaNorm.y
+    when (handleIndex) {
+        0 -> { l = min(l + dx, r - minSpan); t = min(t + dy, b - minSpan) }
+        1 -> { t = min(t + dy, b - minSpan) }
+        2 -> { r = max(r + dx, l + minSpan); t = min(t + dy, b - minSpan) }
+        3 -> { l = min(l + dx, r - minSpan) }
+        4 -> { r = max(r + dx, l + minSpan) }
+        5 -> { l = min(l + dx, r - minSpan); b = max(b + dy, t + minSpan) }
+        6 -> { b = max(b + dy, t + minSpan) }
+        7 -> { r = max(r + dx, l + minSpan); b = max(b + dy, t + minSpan) }
+    }
+    return if (clampToUnitPage) {
+        val cl = l.coerceIn(0f, 1f - minSpan)
+        val ct = t.coerceIn(0f, 1f - minSpan)
+        val cr = r.coerceIn(cl + minSpan, 1f)
+        val cb = b.coerceIn(ct + minSpan, 1f)
+        RectF(cl, ct, cr, cb)
+    } else {
+        RectF(l, t, max(r, l + minSpan), max(b, t + minSpan))
     }
 }
 
@@ -756,7 +797,12 @@ fun PdfAnnotationCanvas(
     onTurnPrevPage: () -> Unit = {},
     canTurnNext: Boolean = true,
     canTurnPrev: Boolean = true,
-    animatePageTurnCurl: Boolean = true
+    animatePageTurnCurl: Boolean = true,
+    selectedRegionRectNorm: RectF? = null,
+    onSelectedRegionChange: (RectF?, List<Long>) -> Unit = { _, _ -> },
+    onMultiSelectionChanged: (List<AnnotationEntity>) -> Unit = {},
+    isTapToPasteArmed: Boolean = false,
+    onPasteAtNormPoint: (NormalizedPoint) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val boostRefreshRate = LocalRefreshRateBooster.current
@@ -839,6 +885,11 @@ fun PdfAnnotationCanvas(
     val latestPageBitmap by rememberUpdatedState(pageBitmap)
     val latestRightPageBitmap by rememberUpdatedState(rightPageBitmap)
     val latestIsDoublePageSpread by rememberUpdatedState(isDoublePageSpread)
+    val latestSelectedRegionRect by rememberUpdatedState(selectedRegionRectNorm)
+    val latestOnSelectedRegionChange by rememberUpdatedState(onSelectedRegionChange)
+    val latestOnMultiSelectionChanged by rememberUpdatedState(onMultiSelectionChanged)
+    val latestIsTapToPasteArmed by rememberUpdatedState(isTapToPasteArmed)
+    val latestOnPasteAtNormPoint by rememberUpdatedState(onPasteAtNormPoint)
 
     // Zero-Snapshot-Overhead ArrayList for 240Hz live ink points + single draw-phase invalidation counter!
     // Prevents SnapshotStateList per-sample state notifications during 240Hz historical loops so Layer 2 redraws strictly in the GPU draw phase at 120Hz!
@@ -874,6 +925,7 @@ fun PdfAnnotationCanvas(
     // Google Keep / Google Notes Marquee Multi-Stroke Selection & 8-Handle Blue Resize Box State!
     var multiSelectedIds by remember(filePath, pageIndex) { mutableStateOf<Set<Long>>(emptySet()) }
     var liveTransformOverrides by remember { mutableStateOf<Map<Long, AnnotationEntity>>(emptyMap()) }
+    var liveRegionRectOverride by remember(filePath, pageIndex) { mutableStateOf<RectF?>(null) }
     var marqueeStartNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     var marqueeCurrentNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     var pendingSelectLatestNewSplitCount by remember { mutableStateOf(0) }
@@ -886,6 +938,12 @@ fun PdfAnnotationCanvas(
         } else if (selectedAnnotationId == null && activeTool != AnnotationToolType.SELECT) {
             multiSelectedIds = emptySet()
         }
+    }
+
+    LaunchedEffect(multiSelectedIds, combinedAnnotations, selectedAnnotationId) {
+        val effIds = if (multiSelectedIds.isNotEmpty()) multiSelectedIds else setOfNotNull(selectedAnnotationId)
+        val matched = combinedAnnotations.filter { it.id in effIds }
+        latestOnMultiSelectionChanged(matched)
     }
 
     // When a partial marquee selection splits a stroke into inside + outside fragments, auto-select the newly inserted inside fragment(s)!
@@ -1273,21 +1331,28 @@ fun PdfAnnotationCanvas(
         return latestAnnotations.asReversed().firstOrNull { ann ->
             val pts = ann.getPoints()
             if (pts.isEmpty()) return@firstOrNull false
-            val extraW = when (ann.toolType) {
-                AnnotationToolType.STAMP.name, AnnotationToolType.SIGNATURE.name -> 0.16f * ann.scaleFactor
-                AnnotationToolType.TEXT.name -> 0.62f * ann.scaleFactor
-                AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+            val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
+                pts.size >= 2 &&
+                TransparentAssetProcessor.isImageEncoded(ann.textContent)
+            val isCenteredStampOrSig = !is2PtImage &&
+                (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
+            val extraW = when {
+                is2PtImage -> 0f
+                isCenteredStampOrSig -> 0.16f * ann.scaleFactor
+                ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.62f * ann.scaleFactor
+                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
                 else -> 0f
             }
-            val extraH = when (ann.toolType) {
-                AnnotationToolType.STAMP.name, AnnotationToolType.SIGNATURE.name -> 0.08f * ann.scaleFactor
-                AnnotationToolType.TEXT.name -> 0.06f * ann.scaleFactor
-                AnnotationToolType.STICKY_NOTE.name -> 0.12f * ann.scaleFactor
+            val extraH = when {
+                is2PtImage -> 0f
+                isCenteredStampOrSig -> 0.08f * ann.scaleFactor
+                ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.06f * ann.scaleFactor
+                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.12f * ann.scaleFactor
                 else -> 0f
             }
-            val minX = pts.minOf { it.x } - hitRadiusNorm - (if (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name) extraW else 0f)
+            val minX = pts.minOf { it.x } - hitRadiusNorm - (if (isCenteredStampOrSig) extraW else 0f)
             val maxX = pts.maxOf { it.x } + hitRadiusNorm + extraW
-            val minY = pts.minOf { it.y } - hitRadiusNorm - (if (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name) extraH else 0f)
+            val minY = pts.minOf { it.y } - hitRadiusNorm - (if (isCenteredStampOrSig) extraH else 0f)
             val maxY = pts.maxOf { it.y } + hitRadiusNorm + extraH
             normPt.x in minX..maxX && normPt.y in minY..maxY
         }
@@ -1753,8 +1818,12 @@ fun PdfAnnotationCanvas(
                             lastTapPos = startPos
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = scope.launch {
-                                delay(240L)
+                                delay(if (latestIsTapToPasteArmed) 10L else 240L)
                                 val norm = screenToNormalizedPage(startPos)
+                                if (latestIsTapToPasteArmed) {
+                                    latestOnPasteAtNormPoint(norm)
+                                    return@launch
+                                }
                                 val hit = findHitAnnotation(norm, 0.038f)
                                 if (hit != null && hit.toolType in listOf(
                                         AnnotationToolType.STICKY_NOTE.name,
@@ -1767,9 +1836,11 @@ fun PdfAnnotationCanvas(
                                     multiSelectedIds = setOf(hit.id)
                                     latestOnSelectAnnotation(hit)
                                 } else {
-                                    if (latestSelectedAnnotationId != null || multiSelectedIds.isNotEmpty()) {
+                                    if (latestSelectedAnnotationId != null || multiSelectedIds.isNotEmpty() || latestSelectedRegionRect != null) {
                                         multiSelectedIds = emptySet()
+                                        liveRegionRectOverride = null
                                         latestOnSelectAnnotation(null)
+                                        latestOnSelectedRegionChange(null, emptyList())
                                     } else {
                                         latestOnCenterTap()
                                     }
@@ -1793,6 +1864,72 @@ fun PdfAnnotationCanvas(
             selectedAnnotationId,
             isInfiniteCanvas
         ) {
+            // Helper for smooth 120Hz 2-Finger Pinch-to-Zoom In/Out & 2-Finger Pan right inside SELECT mode!
+            suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.runSelectPinchZoomLoop(
+                initialScale: Float,
+                initialPanX: Float,
+                initialPanY: Float
+            ) {
+                var uScale = initialScale
+                var uPanX = initialPanX
+                var uPanY = initialPanY
+                val velTracker = VelocityTracker()
+                isGestureActive = true
+                settleAnimJob?.cancel()
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val active = ev.changes.filter { it.pressed }
+                    if (active.isEmpty()) {
+                        ev.changes.forEach { it.consume() }
+                        break
+                    }
+                    if (active.size >= 2) {
+                        latestBoostRefreshRate()
+                        val zoomDelta = ev.calculateZoom()
+                        val panDelta = ev.calculatePan()
+                        val centroid = ev.calculateCentroid(useCurrent = true)
+                        val prevVis = scaleAnim.value.coerceAtLeast(0.05f)
+                        val minS = if (latestIsInfiniteCanvas) 0.10f else 0.35f
+                        val maxS = if (latestIsInfiniteCanvas) 13.5f else 8.5f
+                        uScale = (uScale * zoomDelta).coerceIn(minS, maxS)
+                        val visScale = applyScaleRubberBand(uScale)
+                        val cx = size.width * 0.5f
+                        val cy = size.height * 0.5f
+                        val relCx = centroid.x - cx
+                        val relCy = centroid.y - cy
+                        val ratio = visScale / prevVis
+                        uPanX = relCx - (relCx - uPanX) * ratio + panDelta.x
+                        uPanY = relCy - (relCy - uPanY) * ratio + panDelta.y
+                        val (maxPx, maxPy) = computeMaxPan(visScale)
+                        val visPanX = applyPanRubberBand(uPanX, maxPx, size.width * 0.24f)
+                        val visPanY = applyPanRubberBand(uPanY, maxPy, size.height * 0.24f)
+                        scope.launch {
+                            scaleAnim.snapTo(visScale)
+                            panXAnim.snapTo(visPanX)
+                            panYAnim.snapTo(visPanY)
+                        }
+                        velTracker.addPosition(active.first().uptimeMillis, centroid)
+                        ev.changes.forEach { it.consume() }
+                    } else {
+                        val ch = active.first()
+                        val delta = ch.position - ch.previousPosition
+                        uPanX += delta.x
+                        uPanY += delta.y
+                        val (maxPx, maxPy) = computeMaxPan(scaleAnim.value)
+                        val visPanX = applyPanRubberBand(uPanX, maxPx, size.width * 0.20f)
+                        val visPanY = applyPanRubberBand(uPanY, maxPy, size.height * 0.20f)
+                        scope.launch {
+                            panXAnim.snapTo(visPanX)
+                            panYAnim.snapTo(visPanY)
+                        }
+                        velTracker.addPosition(ch.uptimeMillis, ch.position)
+                        ch.consume()
+                    }
+                }
+                val vel = velTracker.calculateVelocity()
+                launchButterSettle(velocityX = vel.x * 0.35f, velocityY = vel.y * 0.35f, allowFling = false)
+            }
+
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val pointerType = down.type
@@ -1870,7 +2007,15 @@ fun PdfAnnotationCanvas(
                     return@awaitEachGesture
                 }
 
-                // Handle GOOGLE KEEP / NOTES MARQUEE SELECTION & 8-HANDLE BLUE RESIZE BOX ("choto boro kora jay" + Sub-Stroke Part Split!)
+                // Handle Tap-Anywhere-To-Paste when Armed in any editing mode
+                if (latestIsTapToPasteArmed) {
+                    down.consume()
+                    soundEngine.triggerHaptic(14L, 75)
+                    latestOnPasteAtNormPoint(startNorm)
+                    return@awaitEachGesture
+                }
+
+                // Handle GOOGLE KEEP / WPS MARQUEE SELECTION, REGION DRAG/RESIZE, 8-HANDLE BOX & 2-FINGER PINCH-TO-ZOOM IN/OUT!
                 if (effectiveTool == AnnotationToolType.SELECT) {
                     down.consume()
                     val activeSelIds = if (multiSelectedIds.isNotEmpty()) {
@@ -1879,11 +2024,11 @@ fun PdfAnnotationCanvas(
                         setOfNotNull(latestSelectedAnnotationId)
                     }
                     val activeSelectedAnns = latestAnnotations.filter { it.id in activeSelIds }
-                    val existingBox = computeSelectionBoundsNorm(activeSelectedAnns)
+                    val existingRegionBox = liveRegionRectOverride ?: latestSelectedRegionRect
+                    val existingBox = computeSelectionBoundsNorm(activeSelectedAnns) ?: existingRegionBox
 
-                    // 1. Check if user grabbed one of the 8 Blue Square Resize Handles (0..7)
-                    val handleTolX = (28f / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.018f, 0.09f)
-                    val handleTolY = (28f / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.018f, 0.09f)
+                    val handleTolX = (32f / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
+                    val handleTolY = (32f / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
 
                     val hitHandleIndex: Int = if (existingBox != null) {
                         val cx = (existingBox.left + existingBox.right) * 0.5f
@@ -1903,21 +2048,32 @@ fun PdfAnnotationCanvas(
                         }
                     } else -1
 
-                    // 1A. LIVE 120Hz PROPORTIONAL & EDGE 8-HANDLE RESIZE (anchored on raw content bounds — zero padding drift!)
+                    // 1A. LIVE 120Hz 8-HANDLE RESIZE (Annotations OR Selected PDF Region Box!)
                     val rawBox = computeRawContentBoundsNorm(activeSelectedAnns)
-                    if (hitHandleIndex in 0..7 && rawBox != null && activeSelectedAnns.isNotEmpty()) {
+                    if (hitHandleIndex in 0..7 && ((rawBox != null && activeSelectedAnns.isNotEmpty()) || existingRegionBox != null)) {
                         soundEngine.triggerHaptic(10L, 65)
                         val origPointsMap = activeSelectedAnns.associate { it.id to it.getPoints() }
                         var currentOverrides = activeSelectedAnns.associateBy { it.id }
+                        val origRegion = existingRegionBox?.let { RectF(it) }
+                        var updatedRegion: RectF? = origRegion
                         var didResize = false
+                        var switchedToPinch = false
 
                         while (true) {
                             val event = awaitPointerEvent()
-                            val ch = event.changes.firstOrNull() ?: break
-                            if (!ch.pressed) {
-                                ch.consume()
+                            val active = event.changes.filter { it.pressed }
+                            if (active.isEmpty()) {
+                                event.changes.forEach { it.consume() }
                                 break
                             }
+                            if (active.size >= 2) {
+                                switchedToPinch = true
+                                liveTransformOverrides = emptyMap()
+                                liveRegionRectOverride = null
+                                event.changes.forEach { it.consume() }
+                                break
+                            }
+                            val ch = active.first()
                             ch.consume()
                             latestBoostRefreshRate()
                             val curr = screenToNormalizedPage(ch.position)
@@ -1925,43 +2081,73 @@ fun PdfAnnotationCanvas(
                             if (hypot(dragDelta.x, dragDelta.y) > 0.0004f) {
                                 didResize = true
                             }
-                            val resizedList = resizeAnnotationsByHandle(
-                                selectedAnns = activeSelectedAnns,
-                                origPointsMap = origPointsMap,
-                                rawBounds = rawBox,
-                                handleIndex = hitHandleIndex,
-                                dragDeltaNorm = dragDelta
-                            )
-                            currentOverrides = resizedList.associateBy { it.id }
-                            liveTransformOverrides = currentOverrides
+                            if (rawBox != null && activeSelectedAnns.isNotEmpty()) {
+                                val resizedList = resizeAnnotationsByHandle(
+                                    selectedAnns = activeSelectedAnns,
+                                    origPointsMap = origPointsMap,
+                                    rawBounds = rawBox,
+                                    handleIndex = hitHandleIndex,
+                                    dragDeltaNorm = dragDelta
+                                )
+                                currentOverrides = resizedList.associateBy { it.id }
+                                liveTransformOverrides = currentOverrides
+                            } else if (origRegion != null) {
+                                val nextR = resizeRectNormByHandle(
+                                    origRect = origRegion,
+                                    handleIndex = hitHandleIndex,
+                                    dragDeltaNorm = dragDelta,
+                                    clampToUnitPage = !latestIsInfiniteCanvas
+                                )
+                                updatedRegion = nextR
+                                liveRegionRectOverride = nextR
+                            }
                         }
 
+                        if (switchedToPinch) {
+                            runSelectPinchZoomLoop(scaleAnim.value, panXAnim.value, panYAnim.value)
+                            return@awaitEachGesture
+                        }
                         if (didResize) {
-                            val updatedList = currentOverrides.values.map {
-                                fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                            if (rawBox != null && activeSelectedAnns.isNotEmpty()) {
+                                val updatedList = currentOverrides.values.map {
+                                    fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                }
+                                liveTransformOverrides = emptyMap()
+                                latestOnUpdateAnnotationsBatch(updatedList)
+                            } else if (updatedRegion != null) {
+                                liveRegionRectOverride = null
+                                latestOnSelectedRegionChange(updatedRegion, emptyList())
                             }
-                            liveTransformOverrides = emptyMap()
-                            latestOnUpdateAnnotationsBatch(updatedList)
                         }
                         return@awaitEachGesture
                     }
 
-                    // 1B. Check if user touched INSIDE the existing Blue Selection Box -> Move all selected strokes together!
+                    // 1B. Check if user touched INSIDE existing Selection Box -> Drag Selected Strokes OR Drag Selected PDF Area Box!
                     val isInsideExistingBox = existingBox != null &&
                         startNorm.x in (existingBox.left - 0.012f)..(existingBox.right + 0.012f) &&
                         startNorm.y in (existingBox.top - 0.012f)..(existingBox.bottom + 0.012f)
 
-                    if (isInsideExistingBox && activeSelectedAnns.isNotEmpty()) {
+                    if (isInsideExistingBox && (activeSelectedAnns.isNotEmpty() || existingRegionBox != null)) {
                         var prevNorm = startNorm
                         var currentOverrides = activeSelectedAnns.associateBy { it.id }
+                        var draggingRegion = existingRegionBox?.let { RectF(it) }
                         var movedAny = false
+                        var switchedToPinch = false
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) {
-                                change.consume()
+                            val active = event.changes.filter { it.pressed }
+                            if (active.isEmpty()) {
+                                event.changes.forEach { it.consume() }
                                 break
                             }
+                            if (active.size >= 2) {
+                                switchedToPinch = true
+                                liveTransformOverrides = emptyMap()
+                                liveRegionRectOverride = null
+                                event.changes.forEach { it.consume() }
+                                break
+                            }
+                            val change = active.first()
                             change.consume()
                             latestBoostRefreshRate()
                             val currNorm = screenToNormalizedPage(change.position)
@@ -1970,49 +2156,87 @@ fun PdfAnnotationCanvas(
                             if (abs(dnx) > 0.0004f || abs(dny) > 0.0004f) {
                                 movedAny = true
                                 prevNorm = currNorm
-                                currentOverrides = currentOverrides.mapValues { (_, ann) ->
-                                    val shiftedPts = ann.getPoints().map { pt ->
-                                        if (latestIsInfiniteCanvas) {
-                                            pt.copy(x = pt.x + dnx, y = pt.y + dny)
-                                        } else {
-                                            pt.copy(
-                                                x = (pt.x + dnx).coerceIn(-2f, 3f),
-                                                y = (pt.y + dny).coerceIn(-2f, 3f)
-                                            )
+                                if (activeSelectedAnns.isNotEmpty()) {
+                                    currentOverrides = currentOverrides.mapValues { (_, ann) ->
+                                        val shiftedPts = ann.getPoints().map { pt ->
+                                            if (latestIsInfiniteCanvas) {
+                                                pt.copy(x = pt.x + dnx, y = pt.y + dny)
+                                            } else {
+                                                pt.copy(
+                                                    x = (pt.x + dnx).coerceIn(-2f, 3f),
+                                                    y = (pt.y + dny).coerceIn(-2f, 3f)
+                                                )
+                                            }
                                         }
+                                        ann.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
                                     }
-                                    ann.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
+                                    liveTransformOverrides = currentOverrides
                                 }
-                                liveTransformOverrides = currentOverrides
+                                draggingRegion?.let { reg ->
+                                    val w = (reg.right - reg.left).coerceAtLeast(0.02f)
+                                    val h = (reg.bottom - reg.top).coerceAtLeast(0.02f)
+                                    val nl = if (latestIsInfiniteCanvas) reg.left + dnx else (reg.left + dnx).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+                                    val nt = if (latestIsInfiniteCanvas) reg.top + dny else (reg.top + dny).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+                                    val movedRect = RectF(nl, nt, nl + w, nt + h)
+                                    draggingRegion = movedRect
+                                    if (activeSelectedAnns.isEmpty()) {
+                                        liveRegionRectOverride = movedRect
+                                    }
+                                }
                             }
                         }
-                        val committed = currentOverrides.values.map {
-                            fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                        if (switchedToPinch) {
+                            runSelectPinchZoomLoop(scaleAnim.value, panXAnim.value, panYAnim.value)
+                            return@awaitEachGesture
                         }
                         liveTransformOverrides = emptyMap()
+                        liveRegionRectOverride = null
                         if (movedAny) {
-                            latestOnUpdateAnnotationsBatch(committed)
+                            if (activeSelectedAnns.isNotEmpty()) {
+                                val committed = currentOverrides.values.map {
+                                    fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                }
+                                latestOnUpdateAnnotationsBatch(committed)
+                            }
+                            if (draggingRegion != null && activeSelectedAnns.isEmpty()) {
+                                latestOnSelectedRegionChange(draggingRegion, emptyList())
+                            }
                         }
                         return@awaitEachGesture
                     }
 
-                    // 1C. Dragging a Marquee Rectangle to select multiple strokes OR a sub-part ("oi part tuku") of a stroke!
+                    // 1C. Dragging a Marquee Rectangle (supports PDF text/image region copy AND stroke/sub-stroke selection!)
+                    // ALSO seamlessly yields to 2-finger pinch-to-zoom in or out at any instant!
                     marqueeStartNorm = startNorm
                     marqueeCurrentNorm = startNorm
                     var maxDragDist = 0f
+                    var switchedToPinch = false
 
                     while (true) {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (!change.pressed) {
-                            change.consume()
+                        val active = event.changes.filter { it.pressed }
+                        if (active.isEmpty()) {
+                            event.changes.forEach { it.consume() }
                             break
                         }
+                        if (active.size >= 2) {
+                            switchedToPinch = true
+                            marqueeStartNorm = null
+                            marqueeCurrentNorm = null
+                            event.changes.forEach { it.consume() }
+                            break
+                        }
+                        val change = active.first()
                         change.consume()
                         latestBoostRefreshRate()
                         val currNorm = screenToNormalizedPage(change.position)
                         marqueeCurrentNorm = currNorm
                         maxDragDist = max(maxDragDist, hypot(currNorm.x - startNorm.x, currNorm.y - startNorm.y))
+                    }
+
+                    if (switchedToPinch) {
+                        runSelectPinchZoomLoop(scaleAnim.value, panXAnim.value, panYAnim.value)
+                        return@awaitEachGesture
                     }
 
                     val endNorm = marqueeCurrentNorm ?: startNorm
@@ -2025,17 +2249,25 @@ fun PdfAnnotationCanvas(
                         if (hit != null) {
                             multiSelectedIds = setOf(hit.id)
                             latestOnSelectAnnotation(hit)
+                            latestOnSelectedRegionChange(null, listOf(hit.id))
                             soundEngine.triggerHaptic(10L, 60)
                         } else {
                             multiSelectedIds = emptySet()
+                            liveRegionRectOverride = null
                             latestOnSelectAnnotation(null)
+                            latestOnSelectedRegionChange(null, emptyList())
                         }
                     } else {
-                        // Marquee Rectangle Selection (supports full strokes AND sub-stroke cutting "oi part tuku"!)
-                        val mLeft = min(startNorm.x, endNorm.x)
-                        val mRight = max(startNorm.x, endNorm.x)
-                        val mTop = min(startNorm.y, endNorm.y)
-                        val mBottom = max(startNorm.y, endNorm.y)
+                        // Marquee Rectangle Selection (full strokes + sub-stroke cutting + raw PDF area box!)
+                        val rawLeft = min(startNorm.x, endNorm.x)
+                        val rawRight = max(startNorm.x, endNorm.x)
+                        val rawTop = min(startNorm.y, endNorm.y)
+                        val rawBottom = max(startNorm.y, endNorm.y)
+                        val mLeft = if (latestIsInfiniteCanvas) rawLeft else rawLeft.coerceIn(0f, 0.98f)
+                        val mRight = if (latestIsInfiniteCanvas) rawRight else rawRight.coerceIn(mLeft + 0.01f, 1f)
+                        val mTop = if (latestIsInfiniteCanvas) rawTop else rawTop.coerceIn(0f, 0.98f)
+                        val mBottom = if (latestIsInfiniteCanvas) rawBottom else rawBottom.coerceIn(mTop + 0.01f, 1f)
+                        val boxRect = RectF(mLeft, mTop, mRight, mBottom)
 
                         val fullyInsideIds = mutableSetOf<Long>()
                         val partialCutAnns = mutableListOf<AnnotationEntity>()
@@ -2064,7 +2296,6 @@ fun PdfAnnotationCanvas(
                         }
 
                         if (partialCutAnns.isNotEmpty() && fullyInsideIds.isEmpty()) {
-                            // User selected a specific PART ("oi part tuku") of one or more strokes -> Split at marquee border & select the inside part!
                             val removedIds = mutableListOf<Long>()
                             val insideFrags = mutableListOf<AnnotationEntity>()
                             val outsideFrags = mutableListOf<AnnotationEntity>()
@@ -2083,16 +2314,17 @@ fun PdfAnnotationCanvas(
                             if (removedIds.isNotEmpty() && insideFrags.isNotEmpty()) {
                                 knownIdsBeforeSplit = latestAnnotations.map { it.id }.toSet()
                                 pendingSelectLatestNewSplitCount = insideFrags.size
-                                // Insert insideFrags FIRST so they receive the first N new Room IDs!
                                 val convertedFrags = (insideFrags + outsideFrags).map {
                                     fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex).copy(id = 0L)
                                 }
                                 latestOnPartialEraseBatch(removedIds, convertedFrags)
+                                latestOnSelectedRegionChange(boxRect, emptyList())
                                 soundEngine.triggerHaptic(14L, 80)
                             } else if (fullyInsideIds.isNotEmpty()) {
                                 multiSelectedIds = fullyInsideIds
                                 val firstAnn = latestAnnotations.firstOrNull { it.id in fullyInsideIds }
                                 latestOnSelectAnnotation(firstAnn)
+                                latestOnSelectedRegionChange(boxRect, fullyInsideIds.toList())
                                 soundEngine.triggerHaptic(12L, 70)
                             }
                         } else {
@@ -2100,9 +2332,8 @@ fun PdfAnnotationCanvas(
                             multiSelectedIds = allSelected
                             val firstAnn = latestAnnotations.firstOrNull { it.id in allSelected }
                             latestOnSelectAnnotation(firstAnn)
-                            if (allSelected.isNotEmpty()) {
-                                soundEngine.triggerHaptic(12L, 70)
-                            }
+                            latestOnSelectedRegionChange(boxRect, allSelected.toList())
+                            soundEngine.triggerHaptic(12L, 70)
                         }
                     }
                     return@awaitEachGesture
@@ -3379,53 +3610,61 @@ fun PdfAnnotationCanvas(
                         canvas.drawRect(leftPx, topPx, rightPx, bottomPx, marqueeStroke)
                     }
 
-                    // 7B. GOOGLE KEEP BLUE SELECTION BOUNDING BOX WITH 8 SOLID BLUE SQUARE RESIZE HANDLES + TOP STEM
+                    // 7B. GOOGLE KEEP BLUE SELECTION BOUNDING BOX (Supports Annotations OR PDF Region Copy Box with 8 Solid Resize Handles!)
                     val activeSelIds = if (multiSelectedIds.isNotEmpty()) {
                         multiSelectedIds
                     } else {
                         setOfNotNull(selectedAnnotationId)
                     }
-                    if (activeSelIds.isNotEmpty()) {
+                    val activeRegionNormBox = liveRegionRectOverride ?: selectedRegionRectNorm
+                    val normBox = if (activeSelIds.isNotEmpty()) {
                         val selectedAnns = combinedAnnotations
                             .filter { it.id in activeSelIds }
                             .map { liveTransformOverrides[it.id] ?: (draggingAnnotation?.takeIf { d -> d.id == it.id } ?: it) }
-                        val normBox = computeSelectionBoundsNorm(selectedAnns)
-                        if (normBox != null) {
-                            val minX = normBox.left * drawW
-                            val maxX = normBox.right * drawW
-                            val minY = normBox.top * drawH
-                            val maxY = normBox.bottom * drawH
-                            val midX = (minX + maxX) * 0.5f
-                            val midY = (minY + maxY) * 0.5f
+                        computeSelectionBoundsNorm(selectedAnns) ?: activeRegionNormBox
+                    } else {
+                        activeRegionNormBox
+                    }
+                    if (normBox != null) {
+                        val minX = normBox.left * drawW
+                        val maxX = normBox.right * drawW
+                        val minY = normBox.top * drawH
+                        val maxY = normBox.bottom * drawH
+                        val midX = (minX + maxX) * 0.5f
+                        val midY = (minY + maxY) * 0.5f
 
-                            val frameStrokePaint = paintCache.frameStrokePaint.apply {
-                                strokeWidth = (2.2f / currentLiveScale).coerceAtLeast(1.1f)
-                            }
-                            val handleFillPaint = paintCache.handleFillPaint
-                            val handleBorderPaint = paintCache.handleBorderPaint.apply {
-                                strokeWidth = (1.3f / currentLiveScale).coerceAtLeast(0.6f)
-                            }
+                        // Subtle translucent selection tint when boxing a PDF text/image area
+                        if (activeSelIds.isEmpty()) {
+                            canvas.drawRect(minX, minY, maxX, maxY, paintCache.marqueeFillPaint)
+                        }
 
-                            canvas.drawRect(minX, minY, maxX, maxY, frameStrokePaint)
-                            val stemLen = (24f / currentLiveScale).coerceAtLeast(10f)
-                            canvas.drawLine(midX, minY - stemLen, midX, minY, frameStrokePaint)
+                        val frameStrokePaint = paintCache.frameStrokePaint.apply {
+                            strokeWidth = (2.2f / currentLiveScale).coerceAtLeast(1.1f)
+                        }
+                        val handleFillPaint = paintCache.handleFillPaint
+                        val handleBorderPaint = paintCache.handleBorderPaint.apply {
+                            strokeWidth = (1.3f / currentLiveScale).coerceAtLeast(0.6f)
+                        }
 
-                            val halfHandle = (7.5f / currentLiveScale).coerceIn(3.5f, 16f)
-                            val handleCenters = arrayOf(
-                                minX to minY,
-                                midX to minY,
-                                maxX to minY,
-                                minX to midY,
-                                maxX to midY,
-                                minX to maxY,
-                                midX to maxY,
-                                maxX to maxY
-                            )
-                            for ((hx, hy) in handleCenters) {
-                                paintCache.reusableRectF.set(hx - halfHandle, hy - halfHandle, hx + halfHandle, hy + halfHandle)
-                                canvas.drawRect(paintCache.reusableRectF, handleFillPaint)
-                                canvas.drawRect(paintCache.reusableRectF, handleBorderPaint)
-                            }
+                        canvas.drawRect(minX, minY, maxX, maxY, frameStrokePaint)
+                        val stemLen = (24f / currentLiveScale).coerceAtLeast(10f)
+                        canvas.drawLine(midX, minY - stemLen, midX, minY, frameStrokePaint)
+
+                        val halfHandle = (7.5f / currentLiveScale).coerceIn(3.5f, 16f)
+                        val handleCenters = arrayOf(
+                            minX to minY,
+                            midX to minY,
+                            maxX to minY,
+                            minX to midY,
+                            maxX to midY,
+                            minX to maxY,
+                            midX to maxY,
+                            maxX to maxY
+                        )
+                        for ((hx, hy) in handleCenters) {
+                            paintCache.reusableRectF.set(hx - halfHandle, hy - halfHandle, hx + halfHandle, hy + halfHandle)
+                            canvas.drawRect(paintCache.reusableRectF, handleFillPaint)
+                            canvas.drawRect(paintCache.reusableRectF, handleBorderPaint)
                         }
                     }
 

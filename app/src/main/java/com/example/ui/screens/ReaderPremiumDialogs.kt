@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
@@ -1849,6 +1850,7 @@ fun WpsDriveToolsSheet(
     onExportPagePng: () -> Unit,
     onOpenReflowView: () -> Unit,
     onOpenPdfStudio: () -> Unit,
+    onPasteFromClipboard: () -> Unit = {},
     onPrint: () -> Unit,
     onShare: () -> Unit,
     onShowDocInfo: () -> Unit,
@@ -1916,6 +1918,12 @@ fun WpsDriveToolsSheet(
                     highlighted = autoScrollActive,
                     onClick = { onDismiss(); onToggleAutoScroll() },
                     modifier = Modifier.weight(1f)
+                )
+                ProToolActionTile(
+                    icon = Icons.Default.ContentPaste,
+                    label = "Paste Clip",
+                    onClick = { onDismiss(); onPasteFromClipboard() },
+                    modifier = Modifier.weight(1f).testTag("menu_paste_clip_tile")
                 )
             }
 

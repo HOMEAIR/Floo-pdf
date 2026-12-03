@@ -1088,7 +1088,7 @@ object NaturalHandwritingEngine {
         val m2x = (p3.x - p1.x) * tensionScale
         val m2y = (p3.y - p1.y) * tensionScale
 
-        val subdivisions = (chord / maxStepNorm).toInt().coerceIn(2, 5)
+        val subdivisions = (chord / maxStepNorm).toInt().coerceIn(2, 12)
         for (s in 1..subdivisions) {
             val t = s.toFloat() / subdivisions
             val t2 = t * t

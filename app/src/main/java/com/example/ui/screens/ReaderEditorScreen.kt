@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -85,7 +86,10 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Draw
@@ -111,6 +115,7 @@ import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.ZoomIn
@@ -193,6 +198,7 @@ import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
 import com.example.core.display.LocalRefreshRateBooster
 import com.example.editor.AutoCleanLanguageMode
+import com.example.editor.FolioClipboardItem
 import com.example.editor.PdfAnnotationCanvas
 import com.example.editor.TransparentAssetProcessor
 import com.example.editor.rubberBandResistance
@@ -273,6 +279,13 @@ fun ReaderEditorScreen(
     val rulerOverlayVisible by viewModel.rulerOverlayVisible.collectAsStateWithLifecycle()
     val rulerAngleDeg by viewModel.rulerAngleDeg.collectAsStateWithLifecycle()
     val laserPointerEnabled by viewModel.laserPointerEnabled.collectAsStateWithLifecycle()
+
+    // Universal PDF Region Selection & Cross-Page / Cross-Document Clipboard States
+    val selectedPdfRegionRect by viewModel.selectedPdfRegionRect.collectAsStateWithLifecycle()
+    val multiSelectedIds by viewModel.multiSelectedAnnotationIds.collectAsStateWithLifecycle()
+    val activeClipboardItem by viewModel.activeClipboardItem.collectAsStateWithLifecycle()
+    val clipboardHistory by viewModel.clipboardHistory.collectAsStateWithLifecycle()
+    val isTapToPasteArmed by viewModel.isTapToPasteArmed.collectAsStateWithLifecycle()
 
     // Native Android Speech-to-Typed-Note launcher (supports বাংলা & English dictation!)
     val voiceDictationLauncher = rememberLauncherForActivityResult(
@@ -403,6 +416,7 @@ fun ReaderEditorScreen(
     var showGoToPageDialog by remember { mutableStateOf(false) }
     var showDocInfoDialog by remember { mutableStateOf(false) }
     var showFlattenDialog by remember { mutableStateOf(false) }
+    var showClipboardHistorySheet by remember { mutableStateOf(false) }
     var showPageLinesPickerSheet by remember { mutableStateOf(false) }
     var showStampConfigDialog by remember { mutableStateOf(false) }
     var showSignatureDialog by remember { mutableStateOf(false) }
@@ -421,7 +435,10 @@ fun ReaderEditorScreen(
     }
 
     val includeAnnsInBitmap = (settings.defaultReadingLayout == ReadingLayoutMode.BOOK_CURL &&
-        activeTool == AnnotationToolType.NONE && zoomScale <= 1.03f)
+        activeTool == AnnotationToolType.NONE &&
+        zoomScale <= 1.03f &&
+        selectedPdfRegionRect == null &&
+        !isTapToPasteArmed)
 
     // Strict Page-Indexed Bitmap Store: guarantees Page N NEVER displays Page N-1's bitmap ("ager page er chap")
     // while keeping current, next (+1, +2, +3), and previous (-1, -2, -3) pages pre-loaded in L1 RAM!
@@ -854,6 +871,8 @@ fun ReaderEditorScreen(
 
         val useInteractiveCanvas = isNotebookDoc ||
             activeTool != AnnotationToolType.NONE ||
+            selectedPdfRegionRect != null ||
+            isTapToPasteArmed ||
             laserPointerEnabled ||
             rulerOverlayVisible ||
             zoomScale != 1f ||
@@ -1034,7 +1053,12 @@ fun ReaderEditorScreen(
                                     onTurnPrevPage = handlePagerHoldSwipePrev,
                                     canTurnNext = currentPageIndex + 1 < totalPages,
                                     canTurnPrev = currentPageIndex > 0,
-                                    animatePageTurnCurl = false
+                                    animatePageTurnCurl = false,
+                                    selectedRegionRectNorm = if (page == currentPageIndex) selectedPdfRegionRect else null,
+                                    onSelectedRegionChange = { rect, ids -> viewModel.updateSelectedPdfRegion(rect, ids) },
+                                    onMultiSelectionChanged = { list -> viewModel.updateMultiSelection(list) },
+                                    isTapToPasteArmed = isTapToPasteArmed,
+                                    onPasteAtNormPoint = { pt -> viewModel.pasteClipboardItemOnPage(pt) }
                                 )
                             }
                         }
@@ -1115,7 +1139,12 @@ fun ReaderEditorScreen(
                                     onTurnPrevPage = handlePagerHoldSwipePrev,
                                     canTurnNext = currentPageIndex + 1 < totalPages,
                                     canTurnPrev = currentPageIndex > 0,
-                                    animatePageTurnCurl = false
+                                    animatePageTurnCurl = false,
+                                    selectedRegionRectNorm = if (page == currentPageIndex) selectedPdfRegionRect else null,
+                                    onSelectedRegionChange = { rect, ids -> viewModel.updateSelectedPdfRegion(rect, ids) },
+                                    onMultiSelectionChanged = { list -> viewModel.updateMultiSelection(list) },
+                                    isTapToPasteArmed = isTapToPasteArmed,
+                                    onPasteAtNormPoint = { pt -> viewModel.pasteClipboardItemOnPage(pt) }
                                 )
                             }
                         }
@@ -1189,7 +1218,23 @@ fun ReaderEditorScreen(
                                 onTurnPrevPage = handleHoldSwipeTurnPrevPage,
                                 canTurnNext = canHoldSwipeTurnNext,
                                 canTurnPrev = canHoldSwipeTurnPrev,
-                                animatePageTurnCurl = true
+                                animatePageTurnCurl = true,
+                                selectedRegionRectNorm = selectedPdfRegionRect,
+                                onSelectedRegionChange = { rect, ids -> viewModel.updateSelectedPdfRegion(rect, ids) },
+                                onMultiSelectionChanged = { list -> viewModel.updateMultiSelection(list) },
+                                isTapToPasteArmed = isTapToPasteArmed,
+                                onPasteAtNormPoint = { pt ->
+                                    if (effectiveDoubleSpread && pt.x >= 0.5f && currentPageIndex + 1 < totalPages) {
+                                        val rightNorm = pt.copy(x = ((pt.x - 0.5f) * 2f).coerceIn(0.02f, 0.98f))
+                                        viewModel.setCurrentPage(currentPageIndex + 1, playSound = false)
+                                        viewModel.pasteClipboardItemOnPage(rightNorm)
+                                    } else if (effectiveDoubleSpread) {
+                                        val leftNorm = pt.copy(x = (pt.x * 2f).coerceIn(0.02f, 0.98f))
+                                        viewModel.pasteClipboardItemOnPage(leftNorm)
+                                    } else {
+                                        viewModel.pasteClipboardItemOnPage(pt)
+                                    }
+                                }
                             )
                         }
                     }
@@ -1519,6 +1564,8 @@ fun ReaderEditorScreen(
                 onAddNotebookPage = { viewModel.addPageToActiveNotebook() },
                 onFlatten = { showFlattenDialog = true },
                 onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight },
+                hasActiveClipboard = activeClipboardItem != null,
+                onPasteClipboard = { viewModel.pasteFromSystemClipboard(context) },
                 onHideToolsKeepSelection = {
                     isEditorDockExpanded = false
                     showStrokeSliders = false
@@ -1725,30 +1772,274 @@ fun ReaderEditorScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
         ) {
-            // Selected Annotation Rich Style & Drag Quick Action Bar
+            // Cross-Page / Cross-Document Universal Paste & Clipboard Bar
+            AnimatedVisibility(
+                visible = activeClipboardItem != null && effectiveShowChrome,
+                enter = fadeIn(tween(150)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it },
+                exit = fadeOut(tween(120)) + slideOutVertically { it },
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                activeClipboardItem?.let { clipItem ->
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.97f),
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(22.dp)
+                            )
+                            .testTag("cross_page_paste_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentPaste,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(5.dp).size(15.dp)
+                                )
+                            }
+                            Text(
+                                text = clipItem.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(104.dp)
+                            )
+                            Surface(
+                                onClick = { viewModel.pasteClipboardItemOnPage() },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.testTag("paste_here_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text("Paste Here", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Surface(
+                                onClick = { viewModel.toggleTapToPasteArmed() },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isTapToPasteArmed) Color(0xFF059669) else MaterialTheme.colorScheme.surface,
+                                contentColor = if (isTapToPasteArmed) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("tap_to_place_toggle_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = if (isTapToPasteArmed) "Tap Page…" else "Tap to Place",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            if (clipboardHistory.size > 1) {
+                                Surface(
+                                    onClick = { showClipboardHistorySheet = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("clipboard_history_button")
+                                ) {
+                                    Text(
+                                        text = "Clips (${clipboardHistory.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.dismissActiveClipboard() },
+                                modifier = Modifier.size(28.dp).testTag("dismiss_clipboard_button")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Close Clipboard", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected Annotation / PDF Region Copy, Image Snapshot & Rich Style Quick Action Bar
             val selectedAnn = remember(annotations, selectedAnnotationId) {
                 annotations.firstOrNull { it.id == selectedAnnotationId }
             }
-            val isSelectedRichText = selectedAnn != null && (
+            val multiSelectedAnns = remember(annotations, multiSelectedIds, selectedAnn, currentPageIndex) {
+                val matched = annotations.filter { it.pageIndex == currentPageIndex && it.id in multiSelectedIds }
+                if (matched.isNotEmpty()) matched else listOfNotNull(selectedAnn)
+            }
+            val effectiveRegionForCopy = remember(selectedPdfRegionRect, multiSelectedAnns) {
+                selectedPdfRegionRect ?: run {
+                    val pts = multiSelectedAnns.flatMap { it.getPoints() }
+                    if (pts.isEmpty()) null else {
+                        val minX = (pts.minOf { it.x } - 0.025f).coerceIn(0f, 0.96f)
+                        val maxX = (pts.maxOf { it.x } + 0.025f).coerceIn(minX + 0.03f, 1f)
+                        val minY = (pts.minOf { it.y } - 0.025f).coerceIn(0f, 0.96f)
+                        val maxY = (pts.maxOf { it.y } + 0.025f).coerceIn(minY + 0.03f, 1f)
+                        RectF(minX, minY, maxX, maxY)
+                    }
+                }
+            }
+            val isSelectedRichText = selectedAnn != null && multiSelectedAnns.size <= 1 && (
                 selectedAnn.toolType == AnnotationToolType.TEXT.name ||
                     selectedAnn.toolType == AnnotationToolType.TEXT_EDIT.name
                 )
+            val showSelectionActionBar = (selectedAnn != null || multiSelectedAnns.isNotEmpty() || selectedPdfRegionRect != null) && effectiveShowChrome
             AnimatedVisibility(
-                visible = selectedAnn != null && effectiveShowChrome,
+                visible = showSelectionActionBar,
                 enter = fadeIn(tween(150)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it },
                 exit = fadeOut(tween(120)) + slideOutVertically { it },
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                if (selectedAnn != null) {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.96f),
-                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                        shadowElevation = 8.dp
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.testTag("pdf_selection_action_pill")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        if (isSelectedRichText) {
+                        // 1. Copy Text (from selected PDF area or selected Text/Note objects)
+                        val hasCopyableTextSource = selectedPdfRegionRect != null ||
+                            multiSelectedAnns.any {
+                                it.toolType == AnnotationToolType.TEXT.name ||
+                                    it.toolType == AnnotationToolType.TEXT_EDIT.name ||
+                                    it.toolType == AnnotationToolType.STICKY_NOTE.name
+                            }
+                        if (hasCopyableTextSource) {
+                            Surface(
+                                onClick = {
+                                    viewModel.copySelectedTextOrRegionText(
+                                        context = context,
+                                        rectNorm = selectedPdfRegionRect,
+                                        selectedAnnotations = multiSelectedAnns
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.testTag("selection_copy_text_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text("Copy Text", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
+                        // 2. Copy Selected Area as Crisp Image / Screenshot
+                        effectiveRegionForCopy?.let { regionRect ->
+                            Surface(
+                                onClick = { viewModel.copyRegionAsImage(context, regionRect) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF0EA5E9),
+                                contentColor = Color.White,
+                                modifier = Modifier.testTag("selection_copy_image_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text("Copy Image", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
+                        // 3. Copy Selected Writing / Strokes / Shapes / Annotations
+                        if (multiSelectedAnns.isNotEmpty()) {
+                            Surface(
+                                onClick = {
+                                    viewModel.copySelectedAnnotationsToClipboard(
+                                        selectedAnnotations = multiSelectedAnns,
+                                        fallbackRectNorm = selectedPdfRegionRect
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF8B5CF6),
+                                contentColor = Color.White,
+                                modifier = Modifier.testTag("selection_copy_ink_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = if (multiSelectedAnns.size > 1) "Copy Ink (${multiSelectedAnns.size})" else "Copy Item",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        // 4. Quick Highlight Area when selecting raw PDF text area
+                        if (selectedPdfRegionRect != null && multiSelectedAnns.isEmpty()) {
+                            Surface(
+                                onClick = { selectedPdfRegionRect?.let { viewModel.highlightPdfRegion(it) } },
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFFDE047),
+                                contentColor = Color(0xFF1C1917),
+                                modifier = Modifier.testTag("selection_highlight_region_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.Highlight, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text("Highlight", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
+                        if (isSelectedRichText && selectedAnn != null) {
                             val selPayload = remember(selectedAnn.textContent, selectedAnn.toolType) {
                                 if (TextEditPayload.isEncoded(selectedAnn.textContent) || selectedAnn.toolType == AnnotationToolType.TEXT_EDIT.name) {
                                     TextEditPayload.decode(selectedAnn.textContent)
@@ -1756,136 +2047,125 @@ fun ReaderEditorScreen(
                                     TextEditPayload(editedText = selectedAnn.textContent, bgColorArgb = 0)
                                 }
                             }
-                            Row(
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Surface(
+                                onClick = { openExistingTextAnnotationEditor(selectedAnn) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.16f),
+                                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                modifier = Modifier.testTag("selected_text_edit_words_button")
                             ) {
-                                Surface(
-                                    onClick = { openExistingTextAnnotationEditor(selectedAnn) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.testTag("selected_text_edit_words_button")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
-                                        Text("Words", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                    }
-                                }
-
-                                Surface(
-                                    onClick = { viewModel.toggleBoldSelectedText() },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selPayload.isBold) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
-                                    modifier = Modifier.testTag("selected_text_bold_button")
-                                ) {
-                                    Icon(
-                                        Icons.Default.FormatBold,
-                                        contentDescription = "Bold",
-                                        tint = if (selPayload.isBold) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.inverseOnSurface,
-                                        modifier = Modifier.padding(5.dp).size(17.dp)
-                                    )
-                                }
-
-                                Surface(
-                                    onClick = { viewModel.toggleItalicSelectedText() },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selPayload.isItalic) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
-                                    modifier = Modifier.testTag("selected_text_italic_button")
-                                ) {
-                                    Icon(
-                                        Icons.Default.FormatItalic,
-                                        contentDescription = "Italic",
-                                        tint = if (selPayload.isItalic) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.inverseOnSurface,
-                                        modifier = Modifier.padding(5.dp).size(17.dp)
-                                    )
-                                }
-
-                                Surface(
-                                    onClick = { viewModel.scaleSelectedAnnotation(0.88f) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.White.copy(alpha = 0.14f)
-                                ) {
-                                    Text("A-", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
-                                }
-                                Surface(
-                                    onClick = { viewModel.scaleSelectedAnnotation(1.14f) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.White.copy(alpha = 0.14f)
-                                ) {
-                                    Text("A+", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
-                                }
-
-                                // Quick Ink Color Swatches
-                                listOf(0xFF111827.toInt(), 0xFF1D4ED8.toInt(), 0xFFDC2626.toInt(), 0xFF059669.toInt(), 0xFF7C3AED.toInt()).forEach { col ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(col))
-                                            .border(
-                                                width = if (selectedAnn.colorArgb == col) 2.2.dp else 1.dp,
-                                                color = Color.White,
-                                                shape = CircleShape
-                                            )
-                                            .clickable { viewModel.setSelectedTextInkColor(col) }
-                                    )
-                                }
-
-                                // Quick Highlight Color Swatches
-                                listOf(0x00000000, 0xFFFDE047.toInt(), 0xFF86EFAC.toInt(), 0xFF93C5FD.toInt(), 0xFFF9A8D4.toInt()).forEach { hl ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(if (hl == 0) Color.Transparent else Color(hl))
-                                            .border(
-                                                width = if (selPayload.highlightColorArgb == hl) 2.dp else 1.dp,
-                                                color = Color.White.copy(alpha = 0.85f),
-                                                shape = RoundedCornerShape(5.dp)
-                                            )
-                                            .clickable { viewModel.setSelectedTextHighlightColor(hl) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (hl == 0) {
-                                            Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
-                                        }
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = { viewModel.eraseAnnotation(selectedAnn.id) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Text("Words", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
-                        } else {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+
+                            Surface(
+                                onClick = { viewModel.toggleBoldSelectedText() },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selPayload.isBold) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag("selected_text_bold_button")
                             ) {
-                                IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.inverseOnSurface)
-                                }
-                                IconButton(onClick = { viewModel.scaleSelectedAnnotation(1.18f) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.ZoomIn, contentDescription = "Enlarge", tint = MaterialTheme.colorScheme.inverseOnSurface)
-                                }
-                                IconButton(
-                                    onClick = { viewModel.eraseAnnotation(selectedAnn.id) },
-                                    modifier = Modifier.size(34.dp)
+                                Icon(
+                                    Icons.Default.FormatBold,
+                                    contentDescription = "Bold",
+                                    tint = if (selPayload.isBold) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.inverseOnSurface,
+                                    modifier = Modifier.padding(5.dp).size(17.dp)
+                                )
+                            }
+
+                            Surface(
+                                onClick = { viewModel.toggleItalicSelectedText() },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selPayload.isItalic) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag("selected_text_italic_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.FormatItalic,
+                                    contentDescription = "Italic",
+                                    tint = if (selPayload.isItalic) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.inverseOnSurface,
+                                    modifier = Modifier.padding(5.dp).size(17.dp)
+                                )
+                            }
+
+                            Surface(
+                                onClick = { viewModel.scaleSelectedAnnotation(0.88f) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Text("A-", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                            }
+                            Surface(
+                                onClick = { viewModel.scaleSelectedAnnotation(1.14f) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Text("A+", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                            }
+
+                            listOf(0xFF111827.toInt(), 0xFF1D4ED8.toInt(), 0xFFDC2626.toInt(), 0xFF059669.toInt(), 0xFF7C3AED.toInt()).forEach { col ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(col))
+                                        .border(
+                                            width = if (selectedAnn.colorArgb == col) 2.2.dp else 1.dp,
+                                            color = Color.White,
+                                            shape = CircleShape
+                                        )
+                                        .clickable { viewModel.setSelectedTextInkColor(col) }
+                                )
+                            }
+
+                            listOf(0x00000000, 0xFFFDE047.toInt(), 0xFF86EFAC.toInt(), 0xFF93C5FD.toInt(), 0xFFF9A8D4.toInt()).forEach { hl ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (hl == 0) Color.Transparent else Color(hl))
+                                        .border(
+                                            width = if (selPayload.highlightColorArgb == hl) 2.dp else 1.dp,
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(5.dp)
+                                        )
+                                        .clickable { viewModel.setSelectedTextHighlightColor(hl) },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171))
+                                    if (hl == 0) {
+                                        Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
+                        } else if (selectedAnn != null && multiSelectedAnns.size <= 1) {
+                            IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(onClick = { viewModel.scaleSelectedAnnotation(1.18f) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ZoomIn, contentDescription = "Enlarge", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(17.dp))
+                            }
+                        }
+
+                        if (multiSelectedAnns.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    multiSelectedAnns.forEach { viewModel.eraseAnnotation(it.id) }
+                                    viewModel.clearPdfSelection()
+                                },
+                                modifier = Modifier.size(30.dp).testTag("selection_delete_button")
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        IconButton(
+                            onClick = { viewModel.clearPdfSelection() },
+                            modifier = Modifier.size(28.dp).testTag("selection_clear_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear Selection", tint = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -1999,6 +2279,8 @@ fun ReaderEditorScreen(
                     onUndo = { viewModel.undoAnnotation() },
                     onRedo = { viewModel.redoAnnotation() },
                     onAddNotebookPage = { viewModel.addPageToActiveNotebook() },
+                    onPasteClipboard = { viewModel.pasteFromSystemClipboard(context) },
+                    hasActiveClipboard = activeClipboardItem != null,
                     onFlatten = { showFlattenDialog = true },
                     onHideToolsKeepSelection = {
                         isEditorDockExpanded = false
@@ -2355,12 +2637,102 @@ fun ReaderEditorScreen(
             onToggleMasterSound = { viewModel.updateMasterSound(it) },
             onExportPagePng = { viewModel.exportCurrentPageAsPng() },
             onOpenReflowView = { showReflowReaderSheet = true },
+            onPasteFromClipboard = { viewModel.pasteFromSystemClipboard(context) },
             onOpenPdfStudio = { viewModel.navigateToScreen(AppScreen.PDF_MANAGEMENT_STUDIO) },
             onPrint = { viewModel.printDocument(context, document) },
             onShare = { viewModel.shareDocument(document) },
             onShowDocInfo = { showDocInfoDialog = true },
             onDismiss = { showWpsToolsSheet = false }
         )
+    }
+
+    // 6B. Multi-Item Clipboard History Picker Sheet
+    if (showClipboardHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showClipboardHistorySheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Folio Clipboard (${clipboardHistory.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(
+                        onClick = {
+                            showClipboardHistorySheet = false
+                            viewModel.pasteFromSystemClipboard(context)
+                        }
+                    ) {
+                        Text("Paste System Clipboard", maxLines = 1, softWrap = false)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(clipboardHistory, key = { it.id }) { clipItem ->
+                        val isCurrent = activeClipboardItem?.id == clipItem.id
+                        val kindLabel = when (clipItem) {
+                            is FolioClipboardItem.ImageSnippetClip -> "HD Snapshot"
+                            is FolioClipboardItem.AnnotationsClip -> "${clipItem.annotations.size} Ink / Objects"
+                            is FolioClipboardItem.TextClip -> "Text Snippet"
+                        }
+                        Surface(
+                            onClick = {
+                                viewModel.selectClipboardItem(clipItem)
+                                showClipboardHistorySheet = false
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = clipItem.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = kindLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        viewModel.pasteClipboardItemOnPage(overrideItem = clipItem)
+                                        showClipboardHistorySheet = false
+                                    }
+                                ) {
+                                    Text("Paste Now", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
     }
 
     // 7. Clean Reflow Text Reader Sheet
@@ -2893,6 +3265,8 @@ private fun AnnotationEditorDock(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddNotebookPage: () -> Unit,
+    onPasteClipboard: () -> Unit = {},
+    hasActiveClipboard: Boolean = false,
     onFlatten: () -> Unit,
     onHideToolsKeepSelection: () -> Unit = {}
 ) {
@@ -3014,6 +3388,32 @@ private fun AnnotationEditorDock(
                 flingBehavior = rememberSilkyFlingBehavior(),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                if (activeTool == AnnotationToolType.SELECT || hasActiveClipboard) {
+                    item {
+                        Surface(
+                            onClick = onPasteClipboard,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.testTag("dock_paste_clipboard_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "Paste",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
                 if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
                     item {
                         Surface(

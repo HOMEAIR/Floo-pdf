@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.EditNote
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -116,8 +118,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.converter.CompressMediaType
+import com.example.core.database.DocumentCategory
 import com.example.core.database.DocumentEntity
 import com.example.core.database.DocumentSortOrder
 import com.example.core.database.HistoryEntity
@@ -149,7 +153,8 @@ fun DashboardScreen(
     searchQuery: String,
     settings: UserSettingsState,
     onRequestOpenPdfPicker: () -> Unit,
-    onRequestPickCompressorMedia: (CompressMediaType) -> Unit = {}
+    onRequestPickCompressorMedia: (CompressMediaType) -> Unit = {},
+    onRequestImportWordDoc: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var isSearchExpanded by remember { mutableStateOf(false) }
@@ -175,7 +180,8 @@ fun DashboardScreen(
     ) {
         val base = when (currentSection) {
             DashboardSection.RECENT -> documents.take(16)
-            DashboardSection.ALL_PDFS -> documents
+            DashboardSection.ALL_PDFS -> documents.filter { it.category != DocumentCategory.WORD_DOC.name }
+            DashboardSection.WORD_DOCS -> documents.filter { it.category == DocumentCategory.WORD_DOC.name }
             DashboardSection.STARRED -> starredDocuments
             DashboardSection.FOLDERS -> {
                 if (selectedFolder == null) documents
@@ -265,13 +271,14 @@ fun DashboardScreen(
                             // Colorful Classic Studio Action Strip
                             StudioQuickActionsRow(
                                 onOpenPdf = onRequestOpenPdfPicker,
+                                onOpenWordStudio = { viewModel.selectDashboardSection(DashboardSection.WORD_DOCS) },
                                 onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
                                 onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
                                 onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
                                 onDocToPdf = { viewModel.navigateToScreen(AppScreen.DOC_TO_PDF) },
                                 onOpenCompressor = { viewModel.openUniversalCompressor() },
                                 onPdfTools = {
-                                    documents.firstOrNull()?.let { firstDoc ->
+                                    documents.firstOrNull { it.category != DocumentCategory.WORD_DOC.name }?.let { firstDoc ->
                                         viewModel.openDocument(firstDoc.id, openInManagementStudio = true)
                                     } ?: onRequestOpenPdfPicker()
                                 }
@@ -290,7 +297,10 @@ fun DashboardScreen(
                             }
 
                             // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
-                            if (currentSection != DashboardSection.HISTORY && currentSection != DashboardSection.COMPRESSOR) {
+                            if (currentSection != DashboardSection.HISTORY &&
+                                currentSection != DashboardSection.COMPRESSOR &&
+                                currentSection != DashboardSection.WORD_DOCS
+                            ) {
                                 DocumentSortBar(
                                     currentSort = settings.documentSortOrder,
                                     onSelectSort = { viewModel.updateDocumentSortOrder(it) }
@@ -334,6 +344,18 @@ fun DashboardScreen(
                                     viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
                                 },
                                 modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        DashboardSection.WORD_DOCS -> {
+                            WordDocsDashboardTab(
+                                wordDocuments = filteredDocuments,
+                                headerContent = scrollableSubHeader,
+                                onCreateFromTemplate = { tpl -> viewModel.createNewWordDocument(tpl) },
+                                onImportExternalWordDoc = onRequestImportWordDoc,
+                                onOpenWordDoc = { viewModel.openWordDocument(it.id) },
+                                onToggleStar = { viewModel.toggleStarDocument(it) },
+                                onRenameDoc = { documentToRename = it },
+                                onDeleteDoc = { viewModel.deleteDocument(it) }
                             )
                         }
                         DashboardSection.HISTORY -> {
@@ -590,16 +612,17 @@ private fun ContinueReadingSpotlightCard(
     pdfEngine: PdfEngine,
     onResume: () -> Unit
 ) {
+    val isWordDoc = doc.category == DocumentCategory.WORD_DOC.name
     val targetPage = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-    var coverBitmap by remember(doc.filePath, targetPage, doc.lastOpenedAt) {
+    var coverBitmap by remember(doc.filePath, targetPage, doc.lastOpenedAt, isWordDoc) {
         mutableStateOf(
-            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, targetPage, 220) else null
+            if (!doc.isPasswordProtected && !isWordDoc) pdfEngine.getCachedPageSync(doc.filePath, targetPage, 220) else null
         )
     }
     val interactionSource = remember { MutableInteractionSource() }
 
-    LaunchedEffect(doc.filePath, targetPage, doc.lastOpenedAt, doc.isPasswordProtected) {
-        if (!doc.isPasswordProtected && coverBitmap == null) {
+    LaunchedEffect(doc.filePath, targetPage, doc.lastOpenedAt, doc.isPasswordProtected, isWordDoc) {
+        if (!doc.isPasswordProtected && !isWordDoc && coverBitmap == null) {
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
                 pageIndex = targetPage,
@@ -663,6 +686,18 @@ private fun ContinueReadingSpotlightCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                } else if (isWordDoc) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color(0xFF2563EB).copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "W",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF2563EB)
+                        )
+                    }
                 } else {
                     Icon(
                         imageVector = Icons.Default.AutoStories,
@@ -749,6 +784,7 @@ private fun ContinueReadingSpotlightCard(
 @Composable
 private fun StudioQuickActionsRow(
     onOpenPdf: () -> Unit,
+    onOpenWordStudio: () -> Unit,
     onOpenScanner: () -> Unit,
     onCreateNotebook: () -> Unit,
     onImageToPdf: () -> Unit,
@@ -770,6 +806,16 @@ private fun StudioQuickActionsRow(
                 isPrimary = true,
                 onClick = onOpenPdf,
                 testTag = "action_open_pdf"
+            )
+        }
+        item {
+            QuickActionChip(
+                label = "Word Studio",
+                icon = Icons.Default.Description,
+                accentColor = Color(0xFF2563EB),
+                isPrimary = false,
+                onClick = onOpenWordStudio,
+                testTag = "action_word_studio"
             )
         }
         item {
@@ -1080,16 +1126,17 @@ private fun DocumentBookCoverGridItem(
     onPrint: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val isWordDoc = doc.category == DocumentCategory.WORD_DOC.name
     val thumbWidth = com.example.core.performance.SilentPerformanceBoosterEngine.optimalCoverThumbnailWidthPx
-    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) {
+    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt, isWordDoc) {
         mutableStateOf(
-            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, 0, thumbWidth) else null
+            if (!doc.isPasswordProtected && !isWordDoc) pdfEngine.getCachedPageSync(doc.filePath, 0, thumbWidth) else null
         )
     }
     var showMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected) {
-        if (!doc.isPasswordProtected && coverBitmap == null) {
+    LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected, isWordDoc) {
+        if (!doc.isPasswordProtected && !isWordDoc && coverBitmap == null) {
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
                 pageIndex = 0,
@@ -1126,6 +1173,40 @@ private fun DocumentBookCoverGridItem(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (isWordDoc) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF1D4ED8).copy(alpha = 0.14f), Color(0xFF38BDF8).copy(alpha = 0.12f))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF2563EB)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "W",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                        Text(
+                            text = "WORD",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF2563EB)
+                        )
+                    }
+                }
             } else {
                 // Password-protected or loading state cover
                 Box(
@@ -1271,15 +1352,16 @@ private fun DocumentRowListItem(
     onPrint: () -> Unit,
     onDelete: () -> Unit
 ) {
-    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt) {
+    val isWordDoc = doc.category == DocumentCategory.WORD_DOC.name
+    var coverBitmap by remember(doc.filePath, doc.lastOpenedAt, isWordDoc) {
         mutableStateOf(
-            if (!doc.isPasswordProtected) pdfEngine.getCachedPageSync(doc.filePath, 0, 220) else null
+            if (!doc.isPasswordProtected && !isWordDoc) pdfEngine.getCachedPageSync(doc.filePath, 0, 220) else null
         )
     }
     var showMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected) {
-        if (!doc.isPasswordProtected && coverBitmap == null) {
+    LaunchedEffect(doc.filePath, doc.lastOpenedAt, doc.isPasswordProtected, isWordDoc) {
+        if (!doc.isPasswordProtected && !isWordDoc && coverBitmap == null) {
             coverBitmap = pdfEngine.renderPage(
                 filePath = doc.filePath,
                 pageIndex = 0,
@@ -1332,6 +1414,18 @@ private fun DocumentRowListItem(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                } else if (isWordDoc) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color(0xFF2563EB).copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "W",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF2563EB)
+                        )
+                    }
                 } else {
                     Icon(
                         imageVector = if (doc.isPasswordProtected) Icons.Default.Lock else Icons.Default.PictureAsPdf,
@@ -1646,40 +1740,73 @@ private fun DashboardBottomBar(
                     )
                 )
         )
-        NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
-            tonalElevation = 0.dp
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            DashboardSection.entries.forEach { section ->
-                val selected = currentSection == section
-                val icon = when (section) {
-                    DashboardSection.RECENT -> if (selected) Icons.Default.AutoStories else Icons.Outlined.PictureAsPdf
-                    DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
-                    DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
-                    DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
-                    DashboardSection.COMPRESSOR -> Icons.Default.Compress
-                    DashboardSection.HISTORY -> if (selected) Icons.Default.History else Icons.Outlined.History
-                }
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { onSelectSection(section) },
-                    icon = { Icon(icon, contentDescription = section.title) },
-                    label = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DashboardSection.entries.forEach { section ->
+                    val selected = currentSection == section
+                    val icon = when (section) {
+                        DashboardSection.RECENT -> if (selected) Icons.Default.AutoStories else Icons.Outlined.PictureAsPdf
+                        DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
+                        DashboardSection.WORD_DOCS -> if (selected) Icons.Default.Description else Icons.Outlined.Description
+                        DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
+                        DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
+                        DashboardSection.COMPRESSOR -> Icons.Default.Compress
+                        DashboardSection.HISTORY -> if (selected) Icons.Default.History else Icons.Outlined.History
+                    }
+                    val shortLabel = when (section) {
+                        DashboardSection.ALL_PDFS -> "PDFs"
+                        DashboardSection.COMPRESSOR -> "Shrink"
+                        else -> section.title
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectSection(section) }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("nav_tab_${section.name.lowercase()}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = section.title,
+                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         Text(
-                            text = section.title,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = shortLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-                    ),
-                    modifier = Modifier.testTag("nav_tab_${section.name.lowercase()}")
-                )
+                    }
+                }
             }
         }
     }
@@ -1700,6 +1827,7 @@ private fun DashboardNavigationRail(
             val icon = when (section) {
                 DashboardSection.RECENT -> Icons.Default.AutoStories
                 DashboardSection.ALL_PDFS -> Icons.Default.PictureAsPdf
+                DashboardSection.WORD_DOCS -> Icons.Default.Description
                 DashboardSection.STARRED -> Icons.Default.Star
                 DashboardSection.FOLDERS -> Icons.Default.Folder
                 DashboardSection.COMPRESSOR -> Icons.Default.Compress

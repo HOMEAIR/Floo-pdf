@@ -37,6 +37,8 @@ class FolioSessionCache(context: Context) {
         val docId = prefs.getLong(KEY_ACTIVE_DOC_ID, -1L).takeIf { it > 0L }
         val safeScreen = if ((rawScreen == AppScreen.READER_EDITOR || rawScreen == AppScreen.PDF_MANAGEMENT_STUDIO) && docId == null) {
             AppScreen.DASHBOARD
+        } else if (rawScreen == AppScreen.WORD_STUDIO && docId == null) {
+            AppScreen.DASHBOARD
         } else {
             rawScreen
         }

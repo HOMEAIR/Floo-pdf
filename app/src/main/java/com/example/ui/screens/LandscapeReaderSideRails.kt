@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Draw
@@ -383,6 +384,8 @@ fun LandscapeAnnotationSideRail(
     onAddNotebookPage: () -> Unit,
     onFlatten: () -> Unit,
     onSwapSides: () -> Unit,
+    hasActiveClipboard: Boolean = false,
+    onPasteClipboard: () -> Unit = {},
     onHideToolsKeepSelection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -806,6 +809,27 @@ fun LandscapeAnnotationSideRail(
                                 softWrap = false,
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )
+                        }
+                    } else if (activeTool == AnnotationToolType.SELECT || hasActiveClipboard) {
+                        Surface(
+                            onClick = onPasteClipboard,
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.fillMaxWidth().testTag("landscape_paste_clip_button")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Paste",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
