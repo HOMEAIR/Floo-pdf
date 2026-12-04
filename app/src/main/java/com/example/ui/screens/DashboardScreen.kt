@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -148,6 +149,7 @@ import kotlin.math.roundToInt
 import com.example.R
 import com.example.converter.CompressMediaType
 import com.example.core.database.DocumentCategory
+import com.example.ui.screens.lab.ScienceIctLabWorkspace
 import com.example.core.database.DocumentEntity
 import com.example.core.database.DocumentSortOrder
 import com.example.core.database.HistoryEntity
@@ -215,6 +217,7 @@ fun DashboardScreen(
                 else documents.filter { it.folderName.equals(selectedFolder, ignoreCase = true) }
             }
             DashboardSection.COMPRESSOR -> documents
+            DashboardSection.SCIENCE_LAB -> documents
             DashboardSection.HISTORY -> documents
         }
         val searched = if (searchQuery.isBlank()) {
@@ -291,6 +294,7 @@ fun DashboardScreen(
                             StudioQuickActionsRow(
                                 onOpenPdf = onRequestOpenPdfPicker,
                                 onOpenWordStudio = { showWordStudioLauncherSheet = true },
+                                onOpenScienceLab = { viewModel.navigateToScreen(AppScreen.SCIENCE_ICT_LAB) },
                                 onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
                                 onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
                                 onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
@@ -371,7 +375,8 @@ fun DashboardScreen(
 
                             // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
                             if (currentSection != DashboardSection.HISTORY &&
-                                currentSection != DashboardSection.COMPRESSOR
+                                currentSection != DashboardSection.COMPRESSOR &&
+                                currentSection != DashboardSection.SCIENCE_LAB
                             ) {
                                 DocumentSortBar(
                                     currentSort = settings.documentSortOrder,
@@ -414,6 +419,22 @@ fun DashboardScreen(
                                 onShareResult = { viewModel.shareCompressedMediaResult(it) },
                                 onSaveCompressedPdfToLibrary = { res, overwrite ->
                                     viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                bottomContentPadding = bottomScrollPadding
+                            )
+                        }
+                        DashboardSection.SCIENCE_LAB -> {
+                            ScienceIctLabWorkspace(
+                                allDocuments = documents,
+                                onExportReportPdf = { report ->
+                                    viewModel.exportLabReportToPdf(report, openInReader = true)
+                                },
+                                onCreateNoteFromReport = { report ->
+                                    viewModel.createStudyNoteFromLabReport(report)
+                                },
+                                onAppendReportToNote = { report, targetNote ->
+                                    viewModel.appendLabReportToExistingNote(report, targetNote)
                                 },
                                 modifier = Modifier.fillMaxSize(),
                                 bottomContentPadding = bottomScrollPadding
@@ -933,6 +954,7 @@ private fun ContinueReadingSpotlightCard(
 private fun StudioQuickActionsRow(
     onOpenPdf: () -> Unit,
     onOpenWordStudio: () -> Unit,
+    onOpenScienceLab: () -> Unit,
     onOpenScanner: () -> Unit,
     onCreateNotebook: () -> Unit,
     onImageToPdf: () -> Unit,
@@ -954,6 +976,16 @@ private fun StudioQuickActionsRow(
                 isPrimary = true,
                 onClick = onOpenPdf,
                 testTag = "action_open_pdf"
+            )
+        }
+        item {
+            QuickActionChip(
+                label = "Science Lab",
+                icon = Icons.Default.Science,
+                accentColor = Color(0xFF0EA5E9),
+                isPrimary = false,
+                onClick = onOpenScienceLab,
+                testTag = "action_science_lab"
             )
         }
         item {
@@ -2076,6 +2108,7 @@ private fun DashboardBottomBar(
                         DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
                         DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
                         DashboardSection.COMPRESSOR -> Icons.Default.Compress
+                        DashboardSection.SCIENCE_LAB -> Icons.Default.Science
                         DashboardSection.HISTORY -> if (selected) Icons.Default.History else Icons.Outlined.History
                     }
                     val shortLabel = when (section) {
@@ -2214,6 +2247,7 @@ private fun DashboardNavigationRail(
                 DashboardSection.STARRED -> Icons.Default.Star
                 DashboardSection.FOLDERS -> Icons.Default.Folder
                 DashboardSection.COMPRESSOR -> Icons.Default.Compress
+                DashboardSection.SCIENCE_LAB -> Icons.Default.Science
                 DashboardSection.HISTORY -> Icons.Default.History
             }
             NavigationRailItem(

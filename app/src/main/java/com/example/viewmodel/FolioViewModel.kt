@@ -73,6 +73,8 @@ import com.example.word.WordDocTemplates
 import com.example.word.WordDocumentData
 import com.example.word.WordParagraph
 import com.example.word.WordTemplateKind
+import com.example.lab.export.LabExportBridge
+import com.example.lab.models.LabExperimentReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -98,7 +100,8 @@ enum class AppScreen {
     DOC_TO_PDF,
     PDF_MANAGEMENT_STUDIO,
     UNIVERSAL_COMPRESSOR,
-    WORD_STUDIO
+    WORD_STUDIO,
+    SCIENCE_ICT_LAB
 }
 
 enum class DashboardSection(val title: String) {
@@ -108,6 +111,7 @@ enum class DashboardSection(val title: String) {
     STARRED("Starred"),
     FOLDERS("Folders"),
     COMPRESSOR("Compress"),
+    SCIENCE_LAB("Sci Lab"),
     HISTORY("History")
 }
 
@@ -4480,6 +4484,100 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             dao.clearAllHistory()
             showBanner("Cleared reading history")
+        }
+    }
+
+    // ==================== SCIENCE & ICT PRACTICAL LAB EXPORT BRIDGE ====================
+
+    fun exportLabReportToPdf(report: LabExperimentReport, openInReader: Boolean = true) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val outFile = LabExportBridge.generateLabReportPdf(appContext, report)
+            if (outFile != null && outFile.exists()) {
+                val pages = withContext(Dispatchers.IO) {
+                    pdfEngine.getPageCount(outFile).coerceAtLeast(1)
+                }
+                val docId = dao.insertDocument(
+                    DocumentEntity(
+                        title = report.title,
+                        filePath = outFile.absolutePath,
+                        folderName = "Science & ICT Lab",
+                        pageCount = pages,
+                        currentPage = 0,
+                        fileSizeBytes = outFile.length(),
+                        category = DocumentCategory.PDF.name,
+                        coverColorHex = report.discipline.accentHex
+                    )
+                )
+                _isBusyProcessing.value = false
+                if (openInReader) {
+                    openDocument(docId)
+                }
+                showBanner("Exported '${report.title}' to PDF ($pages p)")
+            } else {
+                _isBusyProcessing.value = false
+                showBanner("Unable to export Lab PDF.")
+            }
+        }
+    }
+
+    fun createStudyNoteFromLabReport(report: LabExperimentReport) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val outFile = LabExportBridge.generateLabReportPdf(appContext, report)
+            if (outFile != null && outFile.exists()) {
+                val pages = withContext(Dispatchers.IO) {
+                    pdfEngine.getPageCount(outFile).coerceAtLeast(1)
+                }
+                val docId = dao.insertDocument(
+                    DocumentEntity(
+                        title = "${report.title} (Note)",
+                        filePath = outFile.absolutePath,
+                        folderName = "Lab Notebooks",
+                        pageCount = pages,
+                        currentPage = 0,
+                        fileSizeBytes = outFile.length(),
+                        category = DocumentCategory.NOTEBOOK.name,
+                        paperStyle = NotebookPaperStyle.GRID_GRAPH.name,
+                        coverColorHex = report.discipline.accentHex
+                    )
+                )
+                _isBusyProcessing.value = false
+                openDocument(docId)
+                setActiveTool(AnnotationToolType.PEN)
+                showBanner("Created Study Note '${report.title}'")
+            } else {
+                _isBusyProcessing.value = false
+                showBanner("Unable to create Lab Study Note.")
+            }
+        }
+    }
+
+    fun appendLabReportToExistingNote(report: LabExperimentReport, targetNote: DocumentEntity) {
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val noteFile = File(targetNote.filePath)
+            val success = LabExportBridge.appendReportToExistingPdf(appContext, noteFile, report)
+            if (success) {
+                pdfEngine.clearCacheForFile(noteFile.absolutePath)
+                val newPageCount = withContext(Dispatchers.IO) {
+                    pdfEngine.getPageCount(noteFile).coerceAtLeast(targetNote.pageCount)
+                }
+                val updated = targetNote.copy(
+                    pageCount = newPageCount,
+                    currentPage = (newPageCount - 1).coerceAtLeast(0),
+                    fileSizeBytes = noteFile.length(),
+                    lastOpenedAt = System.currentTimeMillis()
+                )
+                dao.updateDocument(updated)
+                _isBusyProcessing.value = false
+                openDocument(updated.id)
+                setActiveTool(AnnotationToolType.PEN)
+                showBanner("Attached Lab Report to '${targetNote.title}'")
+            } else {
+                _isBusyProcessing.value = false
+                showBanner("Could not append report to '${targetNote.title}'.")
+            }
         }
     }
 

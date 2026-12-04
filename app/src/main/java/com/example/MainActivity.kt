@@ -74,6 +74,7 @@ import com.example.ui.screens.ImageToPdfScreen
 import com.example.ui.screens.PdfManagementStudioScreen
 import com.example.ui.screens.ReaderEditorScreen
 import com.example.ui.screens.WordStudioScreen
+import com.example.ui.screens.lab.ScienceIctLabRoute
 import com.example.ui.theme.FolioMotion
 import com.example.ui.theme.FolioTheme
 import com.example.viewmodel.AppScreen
@@ -604,6 +605,22 @@ fun FolioAppRoot(
                             pickWordPhotoLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
+                        },
+                        onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
+                    )
+                }
+
+                AppScreen.SCIENCE_ICT_LAB -> {
+                    ScienceIctLabRoute(
+                        allDocuments = allDocuments,
+                        onExportReportPdf = { report ->
+                            viewModel.exportLabReportToPdf(report, openInReader = true)
+                        },
+                        onCreateNoteFromReport = { report ->
+                            viewModel.createStudyNoteFromLabReport(report)
+                        },
+                        onAppendReportToNote = { report, targetNote ->
+                            viewModel.appendLabReportToExistingNote(report, targetNote)
                         },
                         onBack = { viewModel.navigateToScreen(AppScreen.DASHBOARD) }
                     )
