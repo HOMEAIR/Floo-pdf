@@ -496,5 +496,50 @@ class UniversalCompressorRobolectricTest {
         com.example.core.performance.SilentPerformanceBoosterEngine.releasePooledBitmap(pooled1)
         val pooled2 = com.example.core.performance.SilentPerformanceBoosterEngine.acquirePooledBitmap(128, 128)
         assertTrue("Expected pooled bitmap instance reuse", pooled1 === pooled2)
+
+        // 10. Verify Margin-Guard Paper Detector, Acne/Speckle Cleaner, Warm-Cast Color Accuracy & 200% Text Sharpness
+        val detectionRes = com.example.converter.DocumentConverters.detectPaperWithMarginGuard(floralScene, marginGuard = true)
+        assertTrue("Expected confident paper detection >= 0.45", detectionRes.confidence >= 0.45f)
+        assertTrue("Expected Margin-Guard to verify safe text margins", detectionRes.marginSafe)
+
+        // Create a warm yellow-lit document (R=242, G=224, B=176) with isolated 1px dark paper acne dot & solid stroke
+        val warmW = 240
+        val warmH = 160
+        val warmBmp = Bitmap.createBitmap(warmW, warmH, Bitmap.Config.ARGB_8888)
+        for (y in 0 until warmH) {
+            for (x in 0 until warmW) {
+                warmBmp.setPixel(x, y, Color.rgb(242, 224, 176))
+            }
+        }
+        // Isolated 1px dark paper acne/dust dot at (50, 40)
+        warmBmp.setPixel(50, 40, Color.rgb(90, 82, 65))
+        // Solid printed stroke line across y = 100
+        for (x in 30 until 210) {
+            warmBmp.setPixel(x, 100, Color.rgb(35, 32, 28))
+            warmBmp.setPixel(x, 101, Color.rgb(38, 35, 30))
+        }
+        val studioClean = com.example.converter.DocumentConverters.renderProcessedBitmap(
+            com.example.converter.EditableImagePage(
+                rawBitmap = warmBmp,
+                filterMode = com.example.converter.ScannerFilterMode.AUTO_ENHANCE_HD,
+                autoEdgeCrop = false,
+                marginGuard = true,
+                dewarpCurvedPage = true,
+                acneRemover = true,
+                whiteSmoother = true,
+                colorAccuracy = true,
+                ultraSharpText = true
+            )
+        )
+        // Warm paper background and healed isolated acne dot must both render pure neutral white (#FFFFFF)
+        val warmBgPixel = studioClean.getPixel(120, 30)
+        assertEquals(255, Color.red(warmBgPixel))
+        assertEquals(255, Color.green(warmBgPixel))
+        assertEquals(255, Color.blue(warmBgPixel))
+        val healedAcnePixel = studioClean.getPixel(50, 40)
+        assertTrue("Expected isolated paper acne dot healed >= 235, got ${Color.red(healedAcnePixel)}", Color.red(healedAcnePixel) >= 235)
+        // Printed text line must remain razor-sharp black
+        val sharpInkPixel = studioClean.getPixel(120, 100)
+        assertTrue("Expected crisp dark text stroke <= 35, got ${Color.red(sharpInkPixel)}", Color.red(sharpInkPixel) <= 35)
     }
 }

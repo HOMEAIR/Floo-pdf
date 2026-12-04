@@ -1543,7 +1543,11 @@ fun RedmiGoogleSwitchableStudioBar(
     onToggleColorPickerMode: () -> Unit,
     onSelectTool: (AnnotationToolType) -> Unit,
     onSelectColor: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoCleanEnabled: Boolean = false,
+    autoCleanShortLabel: String = "Clean",
+    onToggleAutoClean: (() -> Unit)? = null,
+    onOpenProPadSheet: (() -> Unit)? = null
 ) {
     // Determine which of the 13 base hues best matches activeColorArgb
     var selectedHueIndex by remember {
@@ -1761,7 +1765,103 @@ fun RedmiGoogleSwitchableStudioBar(
                         verticalAlignment = Alignment.Bottom,
                         flingBehavior = rememberSilkyFlingBehavior()
                     ) {
-                        items(instruments) { (tool, label, nibTint) ->
+                        items(instruments.take(1)) { (tool, label, nibTint) ->
+                            val isSelected = activeTool == tool
+                            RedmiInstrumentNibItem(
+                                tool = tool,
+                                label = label,
+                                nibColor = nibTint,
+                                isSelected = isSelected,
+                                onClick = { onSelectTool(tool) }
+                            )
+                        }
+                        if (onToggleAutoClean != null) {
+                            item(key = "tray_clean") {
+                                Surface(
+                                    onClick = onToggleAutoClean,
+                                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
+                                    color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.64f),
+                                    contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    shadowElevation = if (autoCleanEnabled) 5.dp else 1.dp,
+                                    modifier = Modifier
+                                        .padding(top = if (autoCleanEnabled) 0.dp else 8.dp)
+                                        .width(50.dp)
+                                        .height(if (autoCleanEnabled) 66.dp else 58.dp)
+                                        .border(
+                                            width = if (autoCleanEnabled) 1.6.dp else 0.8.dp,
+                                            color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                                        )
+                                        .testTag("editor_autoclean_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "Auto-Clean",
+                                            tint = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = if (autoCleanEnabled) autoCleanShortLabel else "Clean",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (onOpenProPadSheet != null) {
+                            item(key = "tray_pro_pad") {
+                                Surface(
+                                    onClick = onOpenProPadSheet,
+                                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.86f),
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier
+                                        .padding(top = 8.dp)
+                                        .width(50.dp)
+                                        .height(58.dp)
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                                        )
+                                        .testTag("editor_pro_pad_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoFixHigh,
+                                            contentDescription = "Pro Pad",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = "Pro",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        items(instruments.drop(1)) { (tool, label, nibTint) ->
                             val isSelected = activeTool == tool ||
                                 (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
                                     AnnotationToolType.RECTANGLE,

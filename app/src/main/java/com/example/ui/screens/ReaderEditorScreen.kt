@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -124,7 +126,6 @@ import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -180,6 +181,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -1416,54 +1418,59 @@ fun ReaderEditorScreen(
             )
         }
 
-        // ==================== 4-SECOND FULL-SCREEN LOCK HOLD RING ====================
+        // ==================== 4-SECOND FULL-SCREEN LOCK HOLD RING (MINI TOP TRANSPARENT) ====================
         AnimatedVisibility(
             visible = isHoldingForFullScreen,
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(140)),
             modifier = Modifier
-                .align(Alignment.Center)
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                .padding(top = 6.dp)
                 .testTag("fullscreen_hold_ring")
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xD9111827),
-                shadowElevation = 10.dp
+            Row(
+                modifier = Modifier
+                    .background(Color.Transparent)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            progress = { holdLockProgress },
-                            modifier = Modifier.size(64.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color.White.copy(alpha = 0.22f),
-                            strokeWidth = 4.5.dp,
-                            strokeCap = StrokeCap.Round
-                        )
-                        Icon(
-                            imageVector = if (isFullScreenLocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                            contentDescription = if (isFullScreenLocked) "Unlock Fullscreen" else "Lock Fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Text(
-                        text = if (isFullScreenLocked) {
-                            "Hold to Exit Fullscreen · ${holdRemainingSeconds}s"
-                        } else {
-                            "Hold for Fullscreen Lock · ${holdRemainingSeconds}s"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        progress = { holdLockProgress },
+                        modifier = Modifier.size(22.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
+                        strokeWidth = 2.4.dp,
+                        strokeCap = StrokeCap.Round
+                    )
+                    Icon(
+                        imageVector = if (isFullScreenLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                        contentDescription = if (isFullScreenLocked) "Unlock Fullscreen" else "Lock Fullscreen",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(11.dp)
                     )
                 }
+                Text(
+                    text = if (isFullScreenLocked) {
+                        "Exit Fullscreen · ${holdRemainingSeconds}s"
+                    } else {
+                        "Fullscreen · ${holdRemainingSeconds}s"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5f.sp,
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = Color.Black.copy(alpha = 0.48f),
+                            offset = androidx.compose.ui.geometry.Offset(0f, 1.2f),
+                            blurRadius = 3f
+                        )
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
 
@@ -2279,7 +2286,7 @@ fun ReaderEditorScreen(
                                     }
                                 }
                             }
-                        } else if (selectedAnn != null && multiSelectedAnns.size <= 1) {
+                        } else if (selectedAnn != null || multiSelectedAnns.isNotEmpty()) {
                             IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(17.dp))
                             }
@@ -2948,56 +2955,62 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 8. Text Box / Sticky Note Insert Dialog
+    // 8. Text Box / Sticky Note Insert Modal Plate
     pendingTextOrStickyInsert?.let { (toolType, point) ->
         var textInput by remember { mutableStateOf("") }
-        AlertDialog(
+        val isNote = toolType == AnnotationToolType.STICKY_NOTE
+        FolioBottomModalPlate(
             onDismissRequest = { pendingTextOrStickyInsert = null },
-            title = {
-                Text(
-                    if (toolType == AnnotationToolType.STICKY_NOTE) "Add Sticky Note" else "Insert Text Box",
-                    maxLines = 1,
-                    softWrap = false
-                )
-            },
-            text = {
+            title = if (isNote) "Add Sticky Note" else "Insert Text Box",
+            subtitle = "Page ${resolvedPageIndex + 1} · Place onto canvas",
+            icon = if (isNote) Icons.Default.StickyNote2 else Icons.Default.TextFields,
+            scrollable = false,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { pendingTextOrStickyInsert = null },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = {
+                            if (textInput.isNotBlank()) {
+                                viewModel.commitAnnotation(
+                                    AnnotationEntity(
+                                        documentId = resolvedDocument.id,
+                                        pageIndex = resolvedPageIndex,
+                                        toolType = toolType.name,
+                                        colorArgb = activeColorArgb,
+                                        strokeWidth = activeStrokeWidth,
+                                        opacity = activeOpacity,
+                                        pointsEncoded = NormalizedPoint.encodeList(listOf(point)),
+                                        textContent = textInput.trim(),
+                                        scaleFactor = 1.0f
+                                    )
+                                )
+                            }
+                            pendingTextOrStickyInsert = null
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f).testTag("annotation_text_confirm")
+                    ) { Text("Place", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                }
+            }
+        ) {
+            FolioPlateSectionCard {
                 OutlinedTextField(
                     value = textInput,
                     onValueChange = { textInput = it },
                     placeholder = { Text("Write text or note…") },
-                    minLines = 2,
+                    minLines = 3,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("annotation_text_input")
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (textInput.isNotBlank()) {
-                            viewModel.commitAnnotation(
-                                AnnotationEntity(
-                                    documentId = resolvedDocument.id,
-                                    pageIndex = resolvedPageIndex,
-                                    toolType = toolType.name,
-                                    colorArgb = activeColorArgb,
-                                    strokeWidth = activeStrokeWidth,
-                                    opacity = activeOpacity,
-                                    pointsEncoded = NormalizedPoint.encodeList(listOf(point)),
-                                    textContent = textInput.trim(),
-                                    scaleFactor = 1.0f
-                                )
-                            )
-                        }
-                        pendingTextOrStickyInsert = null
-                    },
-                    modifier = Modifier.testTag("annotation_text_confirm")
-                ) { Text("Place", maxLines = 1, softWrap = false) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingTextOrStickyInsert = null }) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
             }
-        )
+        }
     }
 
     // 9. Table of Contents & Bookmarks Sheet
@@ -3046,43 +3059,55 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 12. Go To Page Dialog (operates on focused Split Pane when Dual-PDF Split is active)
+    // 12. Go To Page Bottom Modal Plate (operates on focused Split Pane when Dual-PDF Split is active)
     if (showGoToPageDialog) {
         var pageInput by remember { mutableStateOf("${resolvedPageIndex + 1}") }
-        AlertDialog(
+        FolioBottomModalPlate(
             onDismissRequest = { showGoToPageDialog = false },
-            title = { Text("Jump to Page (1–$resolvedTotalPages)", maxLines = 1, softWrap = false) },
-            text = {
+            title = "Jump to Page",
+            subtitle = "Pages 1 to $resolvedTotalPages",
+            icon = Icons.Default.AutoStories,
+            scrollable = false,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showGoToPageDialog = false },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = {
+                            val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, resolvedTotalPages) - 1
+                            if (focusedIsSecondary) {
+                                viewModel.setSecondaryPage(target, playSound = true)
+                            } else {
+                                viewModel.setCurrentPage(target, playSound = true)
+                            }
+                            showGoToPageDialog = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f)
+                    ) { Text("Go to Page", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                }
+            }
+        ) {
+            FolioPlateSectionCard {
                 OutlinedTextField(
                     value = pageInput,
                     onValueChange = { pageInput = it.filter { ch -> ch.isDigit() } },
                     singleLine = true,
-                    label = { Text("Page Number") },
+                    label = { Text("Page Number (1–$resolvedTotalPages)") },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, resolvedTotalPages) - 1
-                        if (focusedIsSecondary) {
-                            viewModel.setSecondaryPage(target, playSound = true)
-                        } else {
-                            viewModel.setCurrentPage(target, playSound = true)
-                        }
-                        showGoToPageDialog = false
-                    }
-                ) { Text("Go", maxLines = 1, softWrap = false) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showGoToPageDialog = false }) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
             }
-        )
+        }
     }
 
-    // 12B. Dual-PDF Side-by-Side Picker Dialog
+    // 12B. Dual-PDF Side-by-Side Picker Modal Plate
     if (showSplitPdfPicker) {
         SplitPdfPickerDialog(
             allDocuments = allDocuments,
@@ -3095,46 +3120,99 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 13. Document Metadata Info Dialog
+    // 13. Document Metadata Info Bottom Modal Plate
     if (showDocInfoDialog) {
-        AlertDialog(
+        FolioBottomModalPlate(
             onDismissRequest = { showDocInfoDialog = false },
-            title = { Text("Document Properties", maxLines = 1, softWrap = false) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Title: ${metadataInfo?.title ?: document.title}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Author: ${metadataInfo?.author ?: "Unknown"}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Pages: $totalPages", style = MaterialTheme.typography.bodyMedium)
-                    Text("Size: ${FolioViewModel.formatBytes(document.fileSizeBytes)}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Folder: ${document.folderName}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Encrypted: ${if (document.isPasswordProtected) "Yes (128-bit)" else "No"}", style = MaterialTheme.typography.bodyMedium)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDocInfoDialog = false }) {
-                    Text("Close", maxLines = 1, softWrap = false)
+            title = "Document Properties",
+            subtitle = document.folderName,
+            icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+            footer = {
+                Button(
+                    onClick = { showDocInfoDialog = false },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Close", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            }
+        ) {
+            FolioPlateSectionCard {
+                val rows = listOf(
+                    "Title" to (metadataInfo?.title ?: document.title),
+                    "Author" to (metadataInfo?.author ?: "Unknown"),
+                    "Pages" to "$totalPages",
+                    "Size" to FolioViewModel.formatBytes(document.fileSizeBytes),
+                    "Folder" to document.folderName,
+                    "Encryption" to if (document.isPasswordProtected) "Yes (128-bit)" else "None"
+                )
+                rows.forEachIndexed { idx, (label, value) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = value,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (idx < rows.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    }
                 }
             }
-        )
+        }
     }
 
-    // 14. Save / Flatten Annotations Copy Dialog
+    // 14. Save / Flatten Annotations Copy Bottom Modal Plate
     if (showFlattenDialog) {
         var copyName by remember(document.title) { mutableStateOf("${document.title} (Annotated)") }
-        AlertDialog(
+        FolioBottomModalPlate(
             onDismissRequest = { showFlattenDialog = false },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = "Save Annotated PDF",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            },
-            text = {
+            title = "Save Annotated PDF",
+            subtitle = "Choose whether to export a copy or overwrite",
+            icon = Icons.Default.Save,
+            scrollable = false,
+            footer = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            viewModel.flattenCurrentDocumentAnnotations(overwriteOriginal = false, customCopyTitle = copyName)
+                            showFlattenDialog = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save as Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.flattenCurrentDocumentAnnotations(overwriteOriginal = true)
+                                showFlattenDialog = false
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Overwrite", maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { showFlattenDialog = false },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                    }
+                }
+            }
+        ) {
+            FolioPlateSectionCard {
                 OutlinedTextField(
                     value = copyName,
                     onValueChange = { copyName = it },
@@ -3143,30 +3221,8 @@ fun ReaderEditorScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.flattenCurrentDocumentAnnotations(overwriteOriginal = false, customCopyTitle = copyName)
-                        showFlattenDialog = false
-                    },
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("Save as Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            viewModel.flattenCurrentDocumentAnnotations(overwriteOriginal = true)
-                            showFlattenDialog = false
-                        }
-                    ) { Text("Overwrite", maxLines = 1, softWrap = false) }
-                    TextButton(onClick = { showFlattenDialog = false }) {
-                        Text("Cancel", maxLines = 1, softWrap = false)
-                    }
-                }
             }
-        )
+        }
     }
 
     // 15. Pro Notepad Studio Sheet (Auto-Clean BN+EN, Apple iPad Math Notes / Shape Snap / Ruler / Checklist, Samsung Align Ink / Voice-to-Text)
@@ -3643,7 +3699,11 @@ private fun AnnotationEditorDock(
                 isColorPickerMode = isColorPickerMode,
                 onToggleColorPickerMode = { isColorPickerMode = !isColorPickerMode },
                 onSelectTool = onSelectTool,
-                onSelectColor = onSelectColor
+                onSelectColor = onSelectColor,
+                autoCleanEnabled = autoCleanEnabled,
+                autoCleanShortLabel = autoCleanLanguage.shortLabel,
+                onToggleAutoClean = onToggleAutoClean,
+                onOpenProPadSheet = onOpenProPadSheet
             )
 
             // Secondary Compact Digital Tool Pills (for PDF Text Edit, Stamps, Signatures, Shapes, Notes, Read Mode)
@@ -3788,73 +3848,25 @@ private fun AnnotationEditorDock(
                 }
             }
 
-            // Row 3: Classic Digital Control Strip (Auto-Clean, Pro Pad, Style/Tune, Undo, Redo, Add Page)
+            // Row 3: Classic Digital Control Strip (Active Mode Pill + Style/Tune, Undo, Redo, Add Page)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                 ) {
-                    // Auto-Clean Pill
-                    Surface(
-                        onClick = onToggleAutoClean,
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("editor_autoclean_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "Auto-Clean",
-                                tint = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = if (autoCleanEnabled) "Clean ${autoCleanLanguage.shortLabel}" else "Auto-Clean",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    // Pro Pad Studio Pill
-                    Surface(
-                        onClick = onOpenProPadSheet,
-                        shape = RoundedCornerShape(11.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("editor_pro_pad_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoFixHigh,
-                                contentDescription = "Pro Pad",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Pro Pad",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (activeTool == AnnotationToolType.NONE) "Read Mode" else activeTool.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
 
                 // Right Digital Control Capsule: Size/Transparency Tune + Undo + Redo (+ Add Page for Notebook)
@@ -4085,40 +4097,52 @@ private fun PasswordUnlockDialog(
     var password by remember { mutableStateOf("") }
     var permanentlyRemove by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    FolioBottomModalPlate(
         onDismissRequest = onCancel,
-        shape = RoundedCornerShape(24.dp),
-        icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Password Required", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("PDF Password") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
+        title = "Password Required",
+        subtitle = documentTitle,
+        icon = Icons.Default.Lock,
+        scrollable = false,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCancel,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("unlock_password_input")
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = permanentlyRemove, onCheckedChange = { permanentlyRemove = it })
-                    Text("Remove password permanently", style = MaterialTheme.typography.bodySmall)
-                }
+                    modifier = Modifier.weight(1f)
+                ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                Button(
+                    onClick = { onUnlock(password, permanentlyRemove) },
+                    enabled = password.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f).testTag("unlock_confirm_button")
+                ) { Text("Unlock", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onUnlock(password, permanentlyRemove) },
-                enabled = password.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("unlock_confirm_button")
-            ) { Text("Unlock", maxLines = 1, softWrap = false) }
-        },
-        dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel", maxLines = 1, softWrap = false) }
         }
-    )
+    ) {
+        FolioPlateSectionCard {
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("PDF Password") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("unlock_password_input")
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { permanentlyRemove = !permanentlyRemove }
+            ) {
+                Checkbox(checked = permanentlyRemove, onCheckedChange = { permanentlyRemove = it })
+                Text("Remove password permanently", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -4317,7 +4341,7 @@ private fun InPdfSearchSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ReadingDisplaySettingsSheet(
     settings: UserSettingsState,
@@ -4332,146 +4356,235 @@ private fun ReadingDisplaySettingsSheet(
     onTogglePalmRejection: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    var activeSection by remember { mutableIntStateOf(0) } // 0 = All, 1 = Display, 2 = Audio
+    val sectionTabs = listOf("All", "Display", "Audio & Input")
+
+    FolioBottomModalPlate(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        title = "Reader Settings",
+        subtitle = "Page layout, eye comfort & sound physics",
+        icon = Icons.Default.Tune,
+        maxBodyHeight = 580.dp,
+        footer = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Done", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+        }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Reading Mode & Display", style = MaterialTheme.typography.headlineSmall, maxLines = 1, softWrap = false)
-
-            Text("Page Layout Mode", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(ReadingLayoutMode.entries) { mode ->
-                    FilterChip(
-                        selected = settings.defaultReadingLayout == mode,
-                        onClick = { onSelectLayout(mode) },
-                        label = { Text(mode.displayName, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.testTag("layout_mode_${mode.name.lowercase()}")
-                    )
-                }
-            }
-
-            // Landscape 2-Page vs 1-Page Toggle
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "Landscape 2-Page Spread",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = settings.landscapeTwoPageSpread,
-                    onCheckedChange = onToggleLandscapeSpread,
-                    modifier = Modifier.testTag("reader_landscape_spread_switch")
-                )
-            }
-
-            Text("PDF Sharpness Quality", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(PdfRenderQuality.entries) { q ->
-                    FilterChip(
-                        selected = settings.pdfRenderQuality == q,
-                        onClick = { onSelectRenderQuality(q) },
-                        label = { Text(q.displayName, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
-
-            Text("Display Refresh Rate (Adaptive)", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(RefreshRateMode.entries) { hzMode ->
-                    FilterChip(
-                        selected = settings.refreshRateMode == hzMode,
-                        onClick = { onSelectRefreshRate(hzMode) },
-                        label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.testTag("reader_refresh_rate_${hzMode.name.lowercase()}")
-                    )
-                }
-            }
-
-            Text("Book & Eye-Relaxation Theme", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(ReaderColorFilterMode.entries) { f ->
-                    FilterChip(
-                        selected = settings.readerFilterMode == f,
-                        onClick = { onSelectFilter(f) },
-                        label = { Text(f.displayName, maxLines = 1, softWrap = false) },
-                        leadingIcon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(f.swatchHex))
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                sectionTabs.forEachIndexed { idx, label ->
+                    val selected = activeSection == idx
+                    Surface(
+                        onClick = { activeSection = idx },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        shadowElevation = if (selected) 2.dp else 0.dp,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
                             )
-                        },
-                        modifier = Modifier.testTag("reader_filter_${f.name.lowercase()}")
-                    )
+                        }
+                    }
                 }
             }
+        }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Brightness", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                Slider(
-                    value = settings.customBrightness,
-                    onValueChange = onBrightnessChange,
-                    valueRange = 0.25f..1.0f,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        if (activeSection == 0 || activeSection == 1) {
+            FolioPlateSectionCard(
+                title = "Page Layout & Motion",
+                subtitle = "Reading flow, spread mode & refresh cadence",
+                icon = Icons.Default.AutoStories
             ) {
-                Text("All App Sounds (On / Off)", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
-                Switch(
-                    checked = settings.masterSoundEnabled,
-                    onCheckedChange = onToggleMasterSound
-                )
-            }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReadingLayoutMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.defaultReadingLayout == mode,
+                            onClick = { onSelectLayout(mode) },
+                            label = { Text(mode.displayName, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("layout_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
 
-            if (settings.masterSoundEnabled) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Page-Turning Sound", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                    Switch(
-                        checked = settings.pageTurnSoundEnabled,
-                        onCheckedChange = { onUpdatePageTurnSound(it, settings.pageTurnVolume) }
+                    Text(
+                        text = "Landscape 2-Page Spread",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
                     )
+                    Switch(
+                        checked = settings.landscapeTwoPageSpread,
+                        onCheckedChange = onToggleLandscapeSpread,
+                        modifier = Modifier.testTag("reader_landscape_spread_switch")
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                Text("PDF Sharpness Quality", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PdfRenderQuality.entries.forEach { q ->
+                        FilterChip(
+                            selected = settings.pdfRenderQuality == q,
+                            onClick = { onSelectRenderQuality(q) },
+                            label = { Text(q.displayName, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+
+                Text("Display Refresh Rate", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RefreshRateMode.entries.forEach { hzMode ->
+                        FilterChip(
+                            selected = settings.refreshRateMode == hzMode,
+                            onClick = { onSelectRefreshRate(hzMode) },
+                            label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("reader_refresh_rate_${hzMode.name.lowercase()}")
+                        )
+                    }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            FolioPlateSectionCard(
+                title = "Eye-Relaxation & Brightness",
+                subtitle = "Page color tint and dimmer comfort",
+                icon = Icons.Default.Tune
             ) {
-                Text("Stylus-Only Palm Rejection", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                Switch(
-                    checked = settings.stylusOnlyPalmRejection,
-                    onCheckedChange = onTogglePalmRejection
-                )
-            }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReaderColorFilterMode.entries.forEach { f ->
+                        FilterChip(
+                            selected = settings.readerFilterMode == f,
+                            onClick = { onSelectFilter(f) },
+                            label = { Text(f.displayName, maxLines = 1, softWrap = false) },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(f.swatchHex))
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                )
+                            },
+                            modifier = Modifier.testTag("reader_filter_${f.name.lowercase()}")
+                        )
+                    }
+                }
 
-            Spacer(modifier = Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Brightness", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    Slider(
+                        value = settings.customBrightness,
+                        onValueChange = onBrightnessChange,
+                        valueRange = 0.25f..1.0f,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "${(settings.customBrightness * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activeSection == 0 || activeSection == 2) {
+            FolioPlateSectionCard(
+                title = "Audio & Stylus Precision",
+                subtitle = "Page-turn sound and palm rejection",
+                icon = if (settings.masterSoundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.VolumeOff
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("All App Sounds (On / Off)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    Switch(
+                        checked = settings.masterSoundEnabled,
+                        onCheckedChange = onToggleMasterSound
+                    )
+                }
+
+                if (settings.masterSoundEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Page-Turning Sound", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                        Switch(
+                            checked = settings.pageTurnSoundEnabled,
+                            onCheckedChange = { onUpdatePageTurnSound(it, settings.pageTurnVolume) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Stylus-Only Palm Rejection", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    Switch(
+                        checked = settings.stylusOnlyPalmRejection,
+                        onCheckedChange = onTogglePalmRejection
+                    )
+                }
+            }
         }
     }
 }

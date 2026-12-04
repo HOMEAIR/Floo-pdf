@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,10 +29,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -140,6 +147,7 @@ import com.example.converter.DocumentConverters
 import com.example.converter.EditableImagePage
 import com.example.converter.PerspectiveQuad
 import com.example.converter.ScannerFilterMode
+import com.example.core.performance.SilentPerformanceBoosterEngine
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
 import kotlinx.coroutines.delay
@@ -147,6 +155,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -239,7 +248,13 @@ fun DocumentScannerScreen(
     var autoCaptureRadarEnabled by remember { mutableStateOf(false) }
     var autoCaptureLockProgress by remember { mutableFloatStateOf(0f) }
     var hdDeblurEnabled by remember { mutableStateOf(true) }
-    var showGridAndLevel by remember { mutableStateOf(false) }
+    var marginGuardEnabled by remember { mutableStateOf(true) }
+    var dewarpCurvedPageEnabled by remember { mutableStateOf(true) }
+    var acneRemoverEnabled by remember { mutableStateOf(true) }
+    var whiteSmootherEnabled by remember { mutableStateOf(true) }
+    var colorAccuracyEnabled by remember { mutableStateOf(true) }
+    var ultraSharpTextEnabled by remember { mutableStateOf(true) }
+    var showGridAndLevel by remember { mutableStateOf(true) }
     var showMoreSettingsDrawer by remember { mutableStateOf(false) }
     var soundEnabled by remember { mutableStateOf(true) }
     var timerSecondsOption by remember { mutableIntStateOf(0) }
@@ -251,7 +266,7 @@ fun DocumentScannerScreen(
     var flashShutterAlpha by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
-    // Enhanced Real-Time Optical Focus & Stabilized Focus-Box Telemetry
+    // Enhanced Real-Time Optical Focus, Margin Guard & Hardware Tilt Telemetry
     var liveDetectedQuad by remember {
         mutableStateOf(PerspectiveQuad(0.11f, 0.10f, 0.89f, 0.10f, 0.89f, 0.86f, 0.11f, 0.86f))
     }
@@ -261,6 +276,10 @@ fun DocumentScannerScreen(
     var draggingCornerIndex by remember { mutableIntStateOf(-1) }
     var focusSharpnessScore by remember { mutableFloatStateOf(0.75f) }
     var boxStabilityScore by remember { mutableFloatStateOf(0.80f) }
+    var paperConfidenceScore by remember { mutableFloatStateOf(0.85f) }
+    var detectedCurveAngleDeg by remember { mutableFloatStateOf(0f) }
+    var detectedMarginSafe by remember { mutableStateOf(true) }
+    var deviceRollTiltDeg by remember { mutableFloatStateOf(0f) }
     var afHardwareLocked by remember { mutableStateOf(false) }
     var lastAutoFocusMs by remember { mutableLongStateOf(0L) }
     var lastFocusedCenter by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
@@ -284,6 +303,7 @@ fun DocumentScannerScreen(
     val latestActiveFocusQuad by rememberUpdatedState(activeFocusQuad)
     val latestManualOverride by rememberUpdatedState(manualFocusBoxOverride)
     val latestAutoCropEnabled by rememberUpdatedState(autoCropEnabled)
+    val latestMarginGuardEnabled by rememberUpdatedState(marginGuardEnabled)
     val latestScanMode by rememberUpdatedState(scanMode)
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -312,8 +332,27 @@ fun DocumentScannerScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(context) {
+        val sensorMgr = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val gravitySensor = sensorMgr?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sensorMgr?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val x = event.values.getOrNull(0) ?: return
+                val y = event.values.getOrNull(1) ?: return
+                val roll = (atan2(x.toDouble(), max(0.8, abs(y.toDouble()))) * (180.0 / Math.PI)).toFloat()
+                deviceRollTiltDeg = deviceRollTiltDeg * 0.78f + roll * 0.22f
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (sensorMgr != null && gravitySensor != null) {
+            runCatching {
+                sensorMgr.registerListener(listener, gravitySensor, SensorManager.SENSOR_DELAY_UI)
+            }
+        }
         onDispose {
+            runCatching { sensorMgr?.unregisterListener(listener) }
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             cameraExecutor.shutdown()
         }
@@ -406,7 +445,11 @@ fun DocumentScannerScreen(
 
     fun handleStrictlyCroppedFocusBitmap(strictCroppedBmp: Bitmap) {
         val deblurVal = if (hdDeblurEnabled) 0.94f else 0.35f
-        val sharpenVal = if (hdDeblurEnabled) 0.74f else 0.45f
+        val sharpenVal = when {
+            ultraSharpTextEnabled -> 0.88f
+            hdDeblurEnabled -> 0.74f
+            else -> 0.45f
+        }
 
         when (scanMode) {
             LiveScanMode.BOOK -> {
@@ -416,7 +459,13 @@ fun DocumentScannerScreen(
                     rightToLeft = bookRightToLeft,
                     deblur = deblurVal,
                     sharpen = sharpenVal,
-                    alreadyFocusBoxCropped = true
+                    alreadyFocusBoxCropped = true,
+                    marginGuard = marginGuardEnabled,
+                    dewarpCurvedPage = dewarpCurvedPageEnabled,
+                    acneRemover = acneRemoverEnabled,
+                    whiteSmoother = whiteSmootherEnabled,
+                    colorAccuracy = colorAccuracyEnabled,
+                    ultraSharpText = ultraSharpTextEnabled
                 )
                 viewModel.showBanner(
                     "Book Focus-Box Split: Added 2 Pages (${if (bookRightToLeft) "R→L" else "L→R"}) • Batch ${capturedPages.size + 2}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT}"
@@ -435,21 +484,33 @@ fun DocumentScannerScreen(
                         filterMode = activeFilter,
                         deblur = deblurVal,
                         sharpen = sharpenVal,
-                        alreadyFocusBoxCropped = true
+                        alreadyFocusBoxCropped = true,
+                        marginGuard = marginGuardEnabled,
+                        dewarpCurvedPage = dewarpCurvedPageEnabled,
+                        acneRemover = acneRemoverEnabled,
+                        whiteSmoother = whiteSmootherEnabled,
+                        colorAccuracy = colorAccuracyEnabled,
+                        ultraSharpText = ultraSharpTextEnabled
                     )
                     pendingIdCardFrontBitmap = null
                     viewModel.showBanner("${idCardSubtype.label} Front + Back merged onto 1 A4 page!")
                 }
             }
             else -> {
-                // autoEdgeCrop = false because strictCroppedBmp is ALREADY 100% strictly cropped & perspective-dewarped
+                // autoEdgeCrop = false because strictCroppedBmp is ALREADY 100% strictly cropped & curved-page dewarped
                 // to ONLY the interior of the active live Focus Box — ZERO outside pixels ever exist!
                 viewModel.addCapturedCameraBitmap(
                     bitmap = strictCroppedBmp,
                     filterMode = activeFilter,
                     autoEdgeCrop = false,
                     deblur = deblurVal,
-                    sharpen = sharpenVal
+                    sharpen = sharpenVal,
+                    marginGuard = marginGuardEnabled,
+                    dewarpCurvedPage = dewarpCurvedPageEnabled,
+                    acneRemover = acneRemoverEnabled,
+                    whiteSmoother = whiteSmootherEnabled,
+                    colorAccuracy = colorAccuracyEnabled,
+                    ultraSharpText = ultraSharpTextEnabled
                 )
                 viewModel.showBanner(
                     "Captured Focus Box #${capturedPages.size + 1}/${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} • ${activeFilter.displayName}"
@@ -473,9 +534,9 @@ fun DocumentScannerScreen(
             viewModel.soundEngine.triggerHaptic(18L, 105)
         }
 
-        // Snapshot the EXACT live Focus Box quad & PreviewView dimensions at the instant of shutter press
-        // so ONLY the area strictly inside the Focus Box is extracted from the full-res capture!
+        // Snapshot the EXACT live Focus Box quad, dewarp preference & PreviewView dimensions at shutter press
         val snapQuad = activeFocusQuad
+        val snapDewarp = dewarpCurvedPageEnabled
         val snapViewW = previewViewRef?.width?.takeIf { it > 16 } ?: viewfinderSize.width
         val snapViewH = previewViewRef?.height?.takeIf { it > 16 } ?: viewfinderSize.height
         val decodeCap = resolutionPreset.maxDecodePx
@@ -491,7 +552,8 @@ fun DocumentScannerScreen(
                             capturedBitmap = rawBmp,
                             previewQuad = snapQuad,
                             previewWidth = snapViewW,
-                            previewHeight = snapViewH
+                            previewHeight = snapViewH,
+                            dewarpCurvedPage = snapDewarp
                         )
                         if (cropped !== rawBmp) {
                             rawBmp.recycle()
@@ -570,21 +632,27 @@ fun DocumentScannerScreen(
 
     // Smoothly animated Focus Box coordinates (instantaneous when manually dragging corners!)
     val animDuration = if (draggingCornerIndex >= 0) 0 else 150
-    val animTlX by animateFloatAsState(activeFocusQuad.tlX, tween(animDuration, easing = FastOutSlowInEasing), label = "tlX")
-    val animTlY by animateFloatAsState(activeFocusQuad.tlY, tween(animDuration, easing = FastOutSlowInEasing), label = "tlY")
-    val animTrX by animateFloatAsState(activeFocusQuad.trX, tween(animDuration, easing = FastOutSlowInEasing), label = "trX")
-    val animTrY by animateFloatAsState(activeFocusQuad.trY, tween(animDuration, easing = FastOutSlowInEasing), label = "trY")
-    val animBrX by animateFloatAsState(activeFocusQuad.brX, tween(animDuration, easing = FastOutSlowInEasing), label = "brX")
-    val animBrY by animateFloatAsState(activeFocusQuad.brY, tween(animDuration, easing = FastOutSlowInEasing), label = "brY")
-    val animBlX by animateFloatAsState(activeFocusQuad.blX, tween(animDuration, easing = FastOutSlowInEasing), label = "blX")
-    val animBlY by animateFloatAsState(activeFocusQuad.blY, tween(animDuration, easing = FastOutSlowInEasing), label = "blY")
+    val animTlX by animateFloatAsState(activeFocusQuad.tlX, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "tlX")
+    val animTlY by animateFloatAsState(activeFocusQuad.tlY, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "tlY")
+    val animTrX by animateFloatAsState(activeFocusQuad.trX, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "trX")
+    val animTrY by animateFloatAsState(activeFocusQuad.trY, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "trY")
+    val animBrX by animateFloatAsState(activeFocusQuad.brX, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "brX")
+    val animBrY by animateFloatAsState(activeFocusQuad.brY, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "brY")
+    val animBlX by animateFloatAsState(activeFocusQuad.blX, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "blX")
+    val animBlY by animateFloatAsState(activeFocusQuad.blY, spring(stiffness = if (draggingCornerIndex >= 0) 10000f else Spring.StiffnessMediumLow), label = "blY")
+    val focusReticleScale by animateFloatAsState(
+        targetValue = if (focusPoint != null) 1f else 0.45f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        label = "focus_reticle_scale"
+    )
 
     val isFocusAndBoxLocked = (afHardwareLocked || focusSharpnessScore >= 0.44f) &&
-        (manualFocusBoxOverride || boxStabilityScore >= 0.72f)
+        (manualFocusBoxOverride || (boxStabilityScore >= 0.70f && paperConfidenceScore >= 0.55f))
 
     val boxAccentColor by animateColorAsState(
         targetValue = when {
             manualFocusBoxOverride -> StudioAmber
+            !detectedMarginSafe && marginGuardEnabled -> Color(0xFFFB923C)
             isFocusAndBoxLocked -> StudioEmerald
             else -> StudioCyan
         },
@@ -597,10 +665,19 @@ fun DocumentScannerScreen(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            animation = tween(durationMillis = 2000, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "scan_beam_phase"
+    )
+    val lockPulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "lock_pulse_alpha"
     )
 
     Box(
@@ -746,9 +823,10 @@ fun DocumentScannerScreen(
                                 Column(horizontalAlignment = Alignment.Start) {
                                     Text(
                                         text = when {
-                                            manualFocusBoxOverride -> "Manual Focus Box • Sharp ${(focusSharpnessScore * 100).toInt()}%"
-                                            isFocusAndBoxLocked -> "AF Locked • Sharp ${(focusSharpnessScore * 100).toInt()}%"
-                                            else -> "Auto-Focusing Page…"
+                                            manualFocusBoxOverride -> "Manual Box • Sharp ${(focusSharpnessScore * 100).toInt()}%"
+                                            !detectedMarginSafe && marginGuardEnabled -> "Margin Alert • Step Back"
+                                            isFocusAndBoxLocked -> "Paper Locked • Sharp ${(focusSharpnessScore * 100).toInt()}%"
+                                            else -> "Detecting Paper Margins…"
                                         },
                                         fontSize = 11.sp,
                                         lineHeight = 13.sp,
@@ -757,8 +835,10 @@ fun DocumentScannerScreen(
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                    val tiltTag = if (abs(deviceRollTiltDeg) < 2.2f) "Level" else String.format(Locale.US, "Tilt %.0f°", deviceRollTiltDeg)
+                                    val curveTag = if (dewarpCurvedPageEnabled && abs(detectedCurveAngleDeg) >= 2f) "Dewarp" else "Margin Safe"
                                     Text(
-                                        text = "Captures Inside Focus Box Only",
+                                        text = "$curveTag • $tiltTag • ${if (ultraSharpTextEnabled) "200% Text" else "HD"}",
                                         fontSize = 9.sp,
                                         lineHeight = 11.sp,
                                         color = boxAccentColor.copy(alpha = 0.92f),
@@ -912,6 +992,58 @@ fun DocumentScannerScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
+                                    }
+                                }
+
+                                // Modern Optical Engine Modules & Scanner Utilities Strip
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val utilityItems = listOf(
+                                        Triple("200% Text", ultraSharpTextEnabled, "scanner_ultra_sharp_toggle") to {
+                                            ultraSharpTextEnabled = !ultraSharpTextEnabled
+                                        },
+                                        Triple("Curve Dewarp", dewarpCurvedPageEnabled, "scanner_curve_dewarp_toggle") to {
+                                            dewarpCurvedPageEnabled = !dewarpCurvedPageEnabled
+                                        },
+                                        Triple("Acne Clean", acneRemoverEnabled, "scanner_acne_clean_toggle") to {
+                                            acneRemoverEnabled = !acneRemoverEnabled
+                                        },
+                                        Triple("White Smooth", whiteSmootherEnabled, "scanner_white_smooth_toggle") to {
+                                            whiteSmootherEnabled = !whiteSmootherEnabled
+                                        },
+                                        Triple("True Color", colorAccuracyEnabled, "scanner_color_accuracy_toggle") to {
+                                            colorAccuracyEnabled = !colorAccuracyEnabled
+                                        },
+                                        Triple("Margin Guard", marginGuardEnabled, "scanner_margin_guard_toggle") to {
+                                            marginGuardEnabled = !marginGuardEnabled
+                                        }
+                                    )
+                                    items(utilityItems) { (meta, onToggle) ->
+                                        val (label, enabled, tag) = meta
+                                        Surface(
+                                            onClick = onToggle,
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (enabled) StudioEmeraldDeep.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.08f),
+                                            modifier = Modifier
+                                                .border(
+                                                    1.dp,
+                                                    if (enabled) StudioEmerald else Color.White.copy(alpha = 0.14f),
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .testTag(tag)
+                                        ) {
+                                            Text(
+                                                text = if (enabled) "✓ $label" else label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -1157,10 +1289,7 @@ fun DocumentScannerScreen(
                                             .build()
                                         imageCapture = capture
 
-                                        // Enhanced 160ms Optical Analyzer:
-                                        // 1. 168x224 FILL_CENTER-aligned RGB frame
-                                        // 2. Document quad detection + temporal EMA stabilizer + stability score
-                                        // 3. Real-time Laplacian Variance focus sharpness strictly inside the Focus Box
+                                        // Enhanced 125ms Zero-Allocation Optical Analyzer (Live Paper Detector + Margin Guard + Focus Sharpness)
                                         var lastAnalyzeMs = 0L
                                         var smoothQuad: PerspectiveQuad? = null
                                         val analysis = ImageAnalysis.Builder()
@@ -1169,7 +1298,7 @@ fun DocumentScannerScreen(
                                             .also { analyzerUseCase ->
                                                 analyzerUseCase.setAnalyzer(cameraExecutor) { proxy ->
                                                     val now = System.currentTimeMillis()
-                                                    if (now - lastAnalyzeMs >= 160L) {
+                                                    if (now - lastAnalyzeMs >= 125L) {
                                                         lastAnalyzeMs = now
                                                         val miniBmp = yuvImageProxyToViewportRgbBitmap(
                                                             image = proxy,
@@ -1177,13 +1306,17 @@ fun DocumentScannerScreen(
                                                             viewHeight = previewView.height
                                                         )
                                                         if (miniBmp != null) {
-                                                            val rawQuad = DocumentConverters.detectDocumentQuad(miniBmp)
+                                                            val detection = DocumentConverters.detectPaperWithMarginGuard(
+                                                                src = miniBmp,
+                                                                marginGuard = latestMarginGuardEnabled
+                                                            )
+                                                            val rawQuad = detection.quad
                                                             val prev = smoothQuad
                                                             val stabilized: PerspectiveQuad
                                                             val stability: Float
                                                             if (prev == null) {
                                                                 stabilized = rawQuad
-                                                                stability = 0.55f
+                                                                stability = 0.58f
                                                             } else {
                                                                 val delta = (
                                                                     abs(rawQuad.tlX - prev.tlX) + abs(rawQuad.tlY - prev.tlY) +
@@ -1192,9 +1325,9 @@ fun DocumentScannerScreen(
                                                                         abs(rawQuad.blX - prev.blX) + abs(rawQuad.blY - prev.blY)
                                                                     ) * 0.125f
                                                                 val alpha = when {
-                                                                    delta < 0.015f -> 0.22f
-                                                                    delta < 0.055f -> 0.42f
-                                                                    else -> 0.62f
+                                                                    delta < 0.012f -> 0.24f
+                                                                    delta < 0.050f -> 0.44f
+                                                                    else -> 0.65f
                                                                 }
                                                                 stabilized = PerspectiveQuad(
                                                                     tlX = prev.tlX + (rawQuad.tlX - prev.tlX) * alpha,
@@ -1206,12 +1339,12 @@ fun DocumentScannerScreen(
                                                                     blX = prev.blX + (rawQuad.blX - prev.blX) * alpha,
                                                                     blY = prev.blY + (rawQuad.blY - prev.blY) * alpha
                                                                 )
-                                                                stability = (1f - (delta * 14f)).coerceIn(0f, 1f)
+                                                                stability = (1f - (delta * 13f)).coerceIn(0f, 1f)
                                                             }
                                                             smoothQuad = stabilized
                                                             val evalQuad = if (latestManualOverride) latestActiveFocusQuad else stabilized
                                                             val sharpness = DocumentConverters.computeFocusSharpnessScore(miniBmp, evalQuad)
-                                                            miniBmp.recycle()
+                                                            SilentPerformanceBoosterEngine.releasePooledBitmap(miniBmp)
 
                                                             ContextCompat.getMainExecutor(ctx).execute {
                                                                 if (!latestManualOverride && latestAutoCropEnabled) {
@@ -1219,6 +1352,9 @@ fun DocumentScannerScreen(
                                                                 }
                                                                 boxStabilityScore = boxStabilityScore * 0.45f + stability * 0.55f
                                                                 focusSharpnessScore = focusSharpnessScore * 0.40f + sharpness * 0.60f
+                                                                paperConfidenceScore = detection.confidence
+                                                                detectedCurveAngleDeg = detection.curveAngleDeg
+                                                                detectedMarginSafe = detection.marginSafe
                                                             }
                                                         }
                                                     }
@@ -1305,7 +1441,12 @@ fun DocumentScannerScreen(
                             )
                         }
 
-                        // 3. Crisp glowing Focus Box perimeter border
+                        // 3. Crisp glowing Focus Box perimeter border + subtle lock aura
+                        drawPath(
+                            path = focusPoly,
+                            color = boxAccentColor.copy(alpha = if (isFocusAndBoxLocked) lockPulseAlpha * 0.45f else 0.16f),
+                            style = Stroke(width = 6.dp.toPx())
+                        )
                         drawPath(
                             path = focusPoly,
                             color = boxAccentColor,
@@ -1350,9 +1491,9 @@ fun DocumentScannerScreen(
                             )
                         }
 
-                        // 6. Optional 3x3 Alignment Grid inside the Focus Box
+                        // 6. Optional 3x3 Alignment Grid & Hardware Horizon Level Reticle
                         if (showGridAndLevel) {
-                            val gridColor = Color.White.copy(alpha = 0.26f)
+                            val gridColor = Color.White.copy(alpha = 0.22f)
                             for (i in 1..2) {
                                 val t = i / 3f
                                 val topPt = Offset(tl.x + (tr.x - tl.x) * t, tl.y + (tr.y - tl.y) * t)
@@ -1362,13 +1503,26 @@ fun DocumentScannerScreen(
                                 drawLine(gridColor, topPt, botPt, strokeWidth = 1.dp.toPx())
                                 drawLine(gridColor, leftPt, rightPt, strokeWidth = 1.dp.toPx())
                             }
+                            // Center Hardware Gravity Level Bar
+                            val center = Offset(
+                                (tl.x + tr.x + br.x + bl.x) * 0.25f,
+                                (tl.y + tr.y + br.y + bl.y) * 0.25f
+                            )
+                            val isLevel = abs(deviceRollTiltDeg) < 2.2f
+                            val levelColor = if (isLevel) StudioEmerald.copy(alpha = 0.85f) else StudioAmber.copy(alpha = 0.85f)
+                            val tiltRad = Math.toRadians(deviceRollTiltDeg.toDouble().coerceIn(-25.0, 25.0))
+                            val barHalf = 18.dp.toPx()
+                            val dx = (kotlin.math.cos(tiltRad) * barHalf).toFloat()
+                            val dy = (kotlin.math.sin(tiltRad) * barHalf).toFloat()
+                            drawLine(levelColor, Offset(center.x - dx, center.y - dy), Offset(center.x + dx, center.y + dy), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                            drawCircle(levelColor, radius = 3.dp.toPx(), center = center)
                         }
 
-                        // 7. Tap-to-Focus Reticle Ring
+                        // 7. Animated Tap-to-Focus Reticle Ring
                         focusPoint?.let { fp ->
                             drawCircle(
                                 color = StudioAmber,
-                                radius = 26.dp.toPx(),
+                                radius = (26.dp.toPx() * focusReticleScale).coerceAtLeast(10f),
                                 center = fp,
                                 style = Stroke(width = 2.dp.toPx())
                             )
@@ -1708,6 +1862,46 @@ fun DocumentScannerScreen(
                                     Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
                                     Text(
                                         text = if (autoCaptureRadarEnabled) "Auto Shoot ON" else "Auto Shoot",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        // Optical Utilities Quick Chip (opens studio toggles for 200% Text, Curve Dewarp, Acne Clean, White Smooth)
+                        item {
+                            val activeUtilities = listOf(
+                                ultraSharpTextEnabled,
+                                dewarpCurvedPageEnabled,
+                                acneRemoverEnabled,
+                                whiteSmootherEnabled,
+                                colorAccuracyEnabled,
+                                marginGuardEnabled
+                            ).count { it }
+                            Surface(
+                                onClick = { showMoreSettingsDrawer = !showMoreSettingsDrawer },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (showMoreSettingsDrawer) StudioEmeraldDeep else StudioSurface,
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        if (showMoreSettingsDrawer) StudioEmerald else StudioCyan.copy(alpha = 0.45f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .testTag("scanner_utilities_quick_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.Tune, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = "Pro Engine $activeUtilities/6",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
@@ -2104,7 +2298,7 @@ private fun yuvImageProxyToViewportRgbBitmap(
                 px[dy * dstW + dx] = AndroidColor.rgb(r, g, b)
             }
         }
-        val bmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        val bmp = SilentPerformanceBoosterEngine.acquirePooledBitmap(dstW, dstH)
         bmp.setPixels(px, 0, dstW, 0, 0, dstW, dstH)
         bmp
     } catch (_: Exception) {

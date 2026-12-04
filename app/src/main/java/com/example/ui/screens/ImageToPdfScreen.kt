@@ -1197,6 +1197,46 @@ fun ImageToPdfScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val chips = listOf(
+                                Triple("200% Text", selectedPage.ultraSharpText, "workbench_ultra_sharp_chip") to {
+                                    selectedPage.copy(ultraSharpText = !selectedPage.ultraSharpText)
+                                },
+                                Triple("Curve Dewarp", selectedPage.dewarpCurvedPage, "workbench_curve_dewarp_chip") to {
+                                    selectedPage.copy(dewarpCurvedPage = !selectedPage.dewarpCurvedPage)
+                                },
+                                Triple("Acne Clean", selectedPage.acneRemover, "workbench_acne_clean_chip") to {
+                                    selectedPage.copy(acneRemover = !selectedPage.acneRemover)
+                                },
+                                Triple("White Smooth", selectedPage.whiteSmoother, "workbench_white_smooth_chip") to {
+                                    selectedPage.copy(whiteSmoother = !selectedPage.whiteSmoother)
+                                },
+                                Triple("True Color", selectedPage.colorAccuracy, "workbench_color_accuracy_chip") to {
+                                    selectedPage.copy(colorAccuracy = !selectedPage.colorAccuracy)
+                                },
+                                Triple("Margin Guard", selectedPage.marginGuard, "workbench_margin_guard_chip") to {
+                                    selectedPage.copy(marginGuard = !selectedPage.marginGuard)
+                                }
+                            )
+                            items(chips) { (meta, buildUpdated) ->
+                                val (label, active, tag) = meta
+                                FilterChip(
+                                    selected = active,
+                                    onClick = {
+                                        showOriginalCompare = false
+                                        viewModel.updateEditableImagePage(buildUpdated())
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CamTeal.copy(alpha = 0.22f)
+                                    ),
+                                    modifier = Modifier.testTag(tag)
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -39,12 +39,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerticalSplit
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -710,104 +710,93 @@ fun SplitPdfPickerDialog(
             )
     }
 
-    AlertDialog(
+    FolioBottomModalPlate(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        icon = { Icon(Icons.Default.VerticalSplit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = {
-            Text(
-                text = "Open Side-by-Side PDF",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Pick a 2nd PDF to auto-rotate Landscape and open both side-by-side.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text("Filter PDFs…") },
-                    singleLine = true,
+        title = "Open Side-by-Side PDF",
+        subtitle = "Pick a 2nd PDF to auto-rotate Landscape",
+        icon = Icons.Default.VerticalSplit,
+        scrollable = false,
+        footer = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Close", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Filter PDFs…") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().testTag("split_picker_search_input")
+        )
+        LazyColumn(
+            modifier = Modifier.height(280.dp),
+            contentPadding = PaddingValues(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            items(filtered, key = { it.id }) { doc ->
+                val isPrimary = doc.id == primaryDocumentId
+                val isSecondary = doc.id == secondaryDocumentId
+                Surface(
+                    onClick = {
+                        onSelectDocument(doc)
+                        onDismiss()
+                    },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("split_picker_search_input")
-                )
-                LazyColumn(
-                    modifier = Modifier.height(260.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                    color = when {
+                        isSecondary -> MaterialTheme.colorScheme.primaryContainer
+                        isPrimary -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("split_picker_doc_${doc.id}")
                 ) {
-                    items(filtered, key = { it.id }) { doc ->
-                        val isPrimary = doc.id == primaryDocumentId
-                        val isSecondary = doc.id == secondaryDocumentId
-                        Surface(
-                            onClick = {
-                                onSelectDocument(doc)
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = when {
-                                isSecondary -> MaterialTheme.colorScheme.primaryContainer
-                                isPrimary -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("split_picker_doc_${doc.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Description,
-                                    contentDescription = null,
-                                    tint = if (isSecondary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = doc.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${doc.pageCount}p • ${FolioViewModel.formatBytes(doc.fileSizeBytes)}" +
-                                            if (isPrimary) " • Left" else if (isSecondary) " • Right" else "",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                if (isSecondary) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = "Currently Open on Right",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = null,
+                            tint = if (isSecondary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = doc.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${doc.pageCount}p • ${FolioViewModel.formatBytes(doc.fileSizeBytes)}" +
+                                    if (isPrimary) " • Left" else if (isSecondary) " • Right" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (isSecondary) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Currently Open on Right",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", maxLines = 1, softWrap = false)
-            }
         }
-    )
+    }
 }

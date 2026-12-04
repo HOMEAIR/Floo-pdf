@@ -1775,8 +1775,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val t = minOf(rectNorm.top, rectNorm.bottom).coerceIn(0f, 0.99f)
         val b = maxOf(rectNorm.top, rectNorm.bottom).coerceIn(t + 0.01f, 1f)
 
-        viewModelScope.launch {
-            _isBusyProcessing.value = true
+        viewModelScope.launch(Dispatchers.IO) {
             val snapshotFile: File?
             val regionText: String
             val pageAspect: Float
@@ -1893,9 +1892,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 labelPage = page + 1
             }
 
-            _isBusyProcessing.value = false
             if (snapshotFile == null || !snapshotFile.exists()) {
-                showBanner("Unable to capture selected area.")
+                withContext(Dispatchers.Main) { showBanner("Unable to capture selected area.") }
                 return@launch
             }
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -2156,7 +2154,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val uri = firstItem.uri
         if (uri != null) {
             viewModelScope.launch {
-                _isBusyProcessing.value = true
                 val copiedFile = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { input ->
@@ -2171,7 +2168,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }.getOrNull()
                 }
-                _isBusyProcessing.value = false
                 if (copiedFile != null) {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(copiedFile.absolutePath, opts)
@@ -2280,10 +2276,61 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scaleSelectedAnnotation(deltaScale: Float) {
-        val selId = _selectedAnnotationId.value ?: return
-        val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId } ?: return
-        val newScale = (existing.scaleFactor * deltaScale).coerceIn(0.4f, 3.0f)
-        updateAnnotation(existing.copy(scaleFactor = newScale))
+        val targetIds = _multiSelectedAnnotationIds.value.ifEmpty { setOfNotNull(_selectedAnnotationId.value) }
+        if (targetIds.isEmpty()) return
+        val selectedAnns = (activeAnnotations.value + secondaryAnnotations.value)
+            .filter { it.id in targetIds }
+            .distinctBy { it.id }
+        if (selectedAnns.isEmpty()) return
+
+        val allPts = selectedAnns.flatMap { it.getPoints() }
+        val minX = allPts.minOfOrNull { it.x } ?: 0.5f
+        val maxX = allPts.maxOfOrNull { it.x } ?: 0.5f
+        val minY = allPts.minOfOrNull { it.y } ?: 0.5f
+        val maxY = allPts.maxOfOrNull { it.y } ?: 0.5f
+        val groupW = (maxX - minX).coerceAtLeast(0.001f)
+        val groupH = (maxY - minY).coerceAtLeast(0.001f)
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+
+        val clampedFactor = when {
+            deltaScale < 1f && (groupW * deltaScale < 0.03f && groupH * deltaScale < 0.03f) -> 1.0f
+            deltaScale > 1f && (groupW * deltaScale > 2.4f || groupH * deltaScale > 2.4f) -> 1.0f
+            else -> deltaScale.coerceIn(0.5f, 2.0f)
+        }
+
+        val updatedList = selectedAnns.map { existing ->
+            val pts = existing.getPoints()
+            val is2PtImage = existing.toolType == AnnotationToolType.STAMP.name &&
+                pts.size >= 2 &&
+                TransparentAssetProcessor.isImageEncoded(existing.textContent)
+            val is2PtText = (existing.toolType == AnnotationToolType.TEXT.name ||
+                existing.toolType == AnnotationToolType.TEXT_EDIT.name) && pts.size >= 2
+            val isAnchorObject = !is2PtImage && !is2PtText && existing.toolType in setOf(
+                AnnotationToolType.TEXT.name,
+                AnnotationToolType.TEXT_EDIT.name,
+                AnnotationToolType.STICKY_NOTE.name,
+                AnnotationToolType.STAMP.name,
+                AnnotationToolType.SIGNATURE.name
+            )
+            if (isAnchorObject && pts.size <= 1) {
+                val newScale = (existing.scaleFactor * deltaScale).coerceIn(0.35f, 4.0f)
+                existing.copy(scaleFactor = newScale)
+            } else {
+                val scaledPts = pts.map { pt ->
+                    pt.copy(
+                        x = cx + (pt.x - cx) * clampedFactor,
+                        y = cy + (pt.y - cy) * clampedFactor
+                    )
+                }
+                existing.copy(
+                    scaleFactor = if (isAnchorObject) (existing.scaleFactor * deltaScale).coerceIn(0.35f, 4.0f) else if (is2PtText) (existing.scaleFactor * clampedFactor).coerceIn(0.65f, 2.5f) else 1.0f,
+                    pointsEncoded = NormalizedPoint.encodeList(scaledPts)
+                )
+            }
+        }
+        soundEngine.triggerHaptic(8L, 45)
+        updateAnnotationsBatch(updatedList)
     }
 
     /**
@@ -2585,19 +2632,19 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            _isBusyProcessing.value = true
-            val outFile = pdfEngine.flattenAnnotationsToPdf(
-                sourceFile = File(doc.filePath),
-                allAnnotations = anns,
-                overwriteOriginal = overwriteOriginal
-            )
+            val outFile = withContext(Dispatchers.IO) {
+                pdfEngine.flattenAnnotationsToPdf(
+                    sourceFile = File(doc.filePath),
+                    allAnnotations = anns,
+                    overwriteOriginal = overwriteOriginal
+                )
+            }
             if (outFile != null) {
                 _hasUnsavedSessionEdits.value = false
                 if (overwriteOriginal) {
                     dao.deleteAllAnnotationsForDocument(doc.id)
                     dao.updateDocument(doc.copy(fileSizeBytes = outFile.length()))
-                    _isBusyProcessing.value = false
-                    showBanner("Saved annotations directly into '${doc.title}'.")
+                    invalidateCacheForAnnotationEdit(doc.id, null)
                 } else {
                     val copyTitle = customCopyTitle?.trim()?.takeIf { it.isNotBlank() }
                         ?: "${doc.title} (Annotated)"
@@ -2611,12 +2658,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                             lastOpenedAt = System.currentTimeMillis()
                         )
                     )
-                    _isBusyProcessing.value = false
                     openDocument(newId)
-                    showBanner("Saved annotated copy '$copyTitle'.")
                 }
             } else {
-                _isBusyProcessing.value = false
                 showBanner("Could not save annotated PDF.")
             }
         }
@@ -2633,20 +2677,20 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             navigateToScreen(AppScreen.DASHBOARD)
             return
         }
-        viewModelScope.launch {
-            _isBusyProcessing.value = true
+        _hasUnsavedSessionEdits.value = false
+        sessionInitialAnnotations = null
+        sessionSnapshotDocId = null
+        navigateToScreen(AppScreen.DASHBOARD)
+        viewModelScope.launch(Dispatchers.IO) {
             val outFile = pdfEngine.flattenAnnotationsToPdf(
                 sourceFile = File(doc.filePath),
                 allAnnotations = anns,
                 overwriteOriginal = overwriteOriginal
             )
-            _isBusyProcessing.value = false
-            _hasUnsavedSessionEdits.value = false
             if (outFile != null) {
                 if (overwriteOriginal) {
                     dao.deleteAllAnnotationsForDocument(doc.id)
                     dao.updateDocument(doc.copy(fileSizeBytes = outFile.length()))
-                    showBanner("Saved changes into '${doc.title}'")
                 } else {
                     val copyTitle = customCopyTitle?.trim()?.takeIf { it.isNotBlank() }
                         ?: "${doc.title} (Annotated)"
@@ -2660,12 +2704,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                             lastOpenedAt = System.currentTimeMillis()
                         )
                     )
-                    showBanner("Saved new PDF copy '$copyTitle'")
                 }
             } else {
-                showBanner("Could not create annotated PDF copy.")
+                withContext(Dispatchers.Main) { showBanner("Could not create annotated PDF copy.") }
             }
-            navigateToScreen(AppScreen.DASHBOARD)
         }
     }
 
@@ -2716,14 +2758,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val page = _currentPageIndex.value
         val pageAnns = activeAnnotations.value.filter { it.pageIndex == page }
         viewModelScope.launch {
-            _isBusyProcessing.value = true
-            val ok = pdfEngine.exportAndSharePageAsPng(
-                filePath = path,
-                pageIndex = page,
-                annotations = pageAnns,
-                title = doc.title
-            )
-            _isBusyProcessing.value = false
+            val ok = withContext(Dispatchers.IO) {
+                pdfEngine.exportAndSharePageAsPng(
+                    filePath = path,
+                    pageIndex = page,
+                    annotations = pageAnns,
+                    title = doc.title
+                )
+            }
             if (!ok) showBanner("Unable to export page image.")
         }
     }
@@ -2783,13 +2825,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val style = runCatching { NotebookPaperStyle.valueOf(doc.paperStyle) }
             .getOrDefault(NotebookPaperStyle.CREAM_PAPER)
         viewModelScope.launch {
-            _isBusyProcessing.value = true
-            val success = pdfEngine.appendNotebookPage(
-                sourceFile = File(doc.filePath),
-                paperStyle = style,
-                isLandscape = doc.isLandscape
-            )
-            _isBusyProcessing.value = false
+            val success = withContext(Dispatchers.IO) {
+                pdfEngine.appendNotebookPage(
+                    sourceFile = File(doc.filePath),
+                    paperStyle = style,
+                    isLandscape = doc.isLandscape
+                )
+            }
             if (success) {
                 val newCount = doc.pageCount + 1
                 dao.updateDocument(
@@ -2800,7 +2842,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 _currentPageIndex.value = newCount - 1
-                showBanner("Added page $newCount to notebook")
             }
         }
     }
@@ -2854,14 +2895,20 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
         autoEdgeCrop: Boolean = true,
         deblur: Float = 0.92f,
-        sharpen: Float = 0.72f
+        sharpen: Float = 0.72f,
+        marginGuard: Boolean = true,
+        dewarpCurvedPage: Boolean = true,
+        acneRemover: Boolean = true,
+        whiteSmoother: Boolean = true,
+        colorAccuracy: Boolean = true,
+        ultraSharpText: Boolean = true
     ) {
         if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit — ready to save Full HD PDF!")
             return
         }
         val detectedQuad = if (autoEdgeCrop) {
-            DocumentConverters.detectDocumentQuad(bitmap)
+            DocumentConverters.detectPaperWithMarginGuard(bitmap, marginGuard = marginGuard).quad
         } else {
             com.example.converter.PerspectiveQuad()
         }
@@ -2871,7 +2918,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             autoEdgeCrop = autoEdgeCrop,
             perspectiveQuad = detectedQuad,
             deblur = deblur,
-            sharpen = sharpen
+            sharpen = sharpen,
+            marginGuard = marginGuard,
+            dewarpCurvedPage = dewarpCurvedPage,
+            acneRemover = acneRemover,
+            whiteSmoother = whiteSmoother,
+            colorAccuracy = colorAccuracy,
+            ultraSharpText = ultraSharpText
         )
     }
 
@@ -2881,7 +2934,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         rightToLeft: Boolean = false,
         deblur: Float = 0.92f,
         sharpen: Float = 0.72f,
-        alreadyFocusBoxCropped: Boolean = false
+        alreadyFocusBoxCropped: Boolean = false,
+        marginGuard: Boolean = true,
+        dewarpCurvedPage: Boolean = true,
+        acneRemover: Boolean = true,
+        whiteSmoother: Boolean = true,
+        colorAccuracy: Boolean = true,
+        ultraSharpText: Boolean = true
     ) {
         if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
@@ -2893,18 +2952,30 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             rawBitmap = page1Bmp,
             filterMode = filterMode,
             autoEdgeCrop = !alreadyFocusBoxCropped,
-            perspectiveQuad = if (alreadyFocusBoxCropped) com.example.converter.PerspectiveQuad() else DocumentConverters.detectDocumentQuad(page1Bmp),
+            perspectiveQuad = if (alreadyFocusBoxCropped) com.example.converter.PerspectiveQuad() else DocumentConverters.detectPaperWithMarginGuard(page1Bmp, marginGuard = marginGuard).quad,
             deblur = deblur,
-            sharpen = sharpen
+            sharpen = sharpen,
+            marginGuard = marginGuard,
+            dewarpCurvedPage = dewarpCurvedPage,
+            acneRemover = acneRemover,
+            whiteSmoother = whiteSmoother,
+            colorAccuracy = colorAccuracy,
+            ultraSharpText = ultraSharpText
         )
         val p2 = EditableImagePage(
             id = System.nanoTime() + 1L,
             rawBitmap = page2Bmp,
             filterMode = filterMode,
             autoEdgeCrop = !alreadyFocusBoxCropped,
-            perspectiveQuad = if (alreadyFocusBoxCropped) com.example.converter.PerspectiveQuad() else DocumentConverters.detectDocumentQuad(page2Bmp),
+            perspectiveQuad = if (alreadyFocusBoxCropped) com.example.converter.PerspectiveQuad() else DocumentConverters.detectPaperWithMarginGuard(page2Bmp, marginGuard = marginGuard).quad,
             deblur = deblur,
-            sharpen = sharpen
+            sharpen = sharpen,
+            marginGuard = marginGuard,
+            dewarpCurvedPage = dewarpCurvedPage,
+            acneRemover = acneRemover,
+            whiteSmoother = whiteSmoother,
+            colorAccuracy = colorAccuracy,
+            ultraSharpText = ultraSharpText
         )
         _imageToPdfPages.value = (_imageToPdfPages.value + listOf(p1, p2)).take(DocumentConverters.MAX_SCANNER_BATCH_PAGES)
     }
@@ -2916,21 +2987,33 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         filterMode: ScannerFilterMode = ScannerFilterMode.AUTO_ENHANCE_HD,
         deblur: Float = 0.90f,
         sharpen: Float = 0.70f,
-        alreadyFocusBoxCropped: Boolean = false
+        alreadyFocusBoxCropped: Boolean = false,
+        marginGuard: Boolean = true,
+        dewarpCurvedPage: Boolean = true,
+        acneRemover: Boolean = true,
+        whiteSmoother: Boolean = true,
+        colorAccuracy: Boolean = true,
+        ultraSharpText: Boolean = true
     ) {
         if (_imageToPdfPages.value.size >= DocumentConverters.MAX_SCANNER_BATCH_PAGES) {
             showBanner("Reached ${DocumentConverters.DISPLAY_SCANNER_BATCH_LIMIT} batch limit!")
             return
         }
-        val frontCropped = if (alreadyFocusBoxCropped) front else DocumentConverters.warpPerspectiveQuad(front, DocumentConverters.detectDocumentQuad(front))
-        val backCropped = if (alreadyFocusBoxCropped) back else DocumentConverters.warpPerspectiveQuad(back, DocumentConverters.detectDocumentQuad(back))
+        val frontCropped = if (alreadyFocusBoxCropped) front else DocumentConverters.warpPerspectiveQuad(front, DocumentConverters.detectPaperWithMarginGuard(front, marginGuard = marginGuard).quad, dewarpCurvedPage = dewarpCurvedPage)
+        val backCropped = if (alreadyFocusBoxCropped) back else DocumentConverters.warpPerspectiveQuad(back, DocumentConverters.detectPaperWithMarginGuard(back, marginGuard = marginGuard).quad, dewarpCurvedPage = dewarpCurvedPage)
         val mergedA4 = DocumentConverters.mergeIdCardFrontAndBackOnA4(frontCropped, backCropped, cardTypeLabel)
         _imageToPdfPages.value = _imageToPdfPages.value + EditableImagePage(
             rawBitmap = mergedA4,
             filterMode = filterMode,
             autoEdgeCrop = false,
             deblur = deblur,
-            sharpen = sharpen
+            sharpen = sharpen,
+            marginGuard = marginGuard,
+            dewarpCurvedPage = dewarpCurvedPage,
+            acneRemover = acneRemover,
+            whiteSmoother = whiteSmoother,
+            colorAccuracy = colorAccuracy,
+            ultraSharpText = ultraSharpText
         )
     }
 
@@ -2981,21 +3064,25 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun autoDetectPagePerspectiveQuad(page: EditableImagePage) {
-        val detected = DocumentConverters.detectDocumentQuad(page.rawBitmap)
+        val detected = DocumentConverters.detectPaperWithMarginGuard(page.rawBitmap, marginGuard = page.marginGuard).quad
         updateEditableImagePage(page.copy(perspectiveQuad = detected, autoEdgeCrop = true))
-        showBanner("CamScanner Auto-Crop: 4-corner document boundary locked")
+        showBanner("Auto-Crop: Margin-safe 4-corner boundary locked")
     }
 
     fun applyPerspectiveDewarpPermanently(page: EditableImagePage) {
         if (page.perspectiveQuad.isFullFrame) return
-        val dewarped = DocumentConverters.warpPerspectiveQuad(page.rawBitmap, page.perspectiveQuad)
+        val dewarped = DocumentConverters.warpPerspectiveQuad(
+            src = page.rawBitmap,
+            quad = page.perspectiveQuad,
+            dewarpCurvedPage = page.dewarpCurvedPage
+        )
         updateEditableImagePage(
             page.copy(
                 rawBitmap = dewarped,
                 perspectiveQuad = com.example.converter.PerspectiveQuad()
             )
         )
-        showBanner("Applied 4-corner perspective homography dewarp")
+        showBanner("Applied curved-page & perspective homography dewarp")
     }
 
     fun applyFilterToAllImagePages(filterMode: ScannerFilterMode) {
@@ -3013,10 +3100,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 deblur = source.deblur,
                 autoEdgeCrop = source.autoEdgeCrop,
                 stampOption = source.stampOption,
-                customWatermarkText = source.customWatermarkText
+                customWatermarkText = source.customWatermarkText,
+                marginGuard = source.marginGuard,
+                dewarpCurvedPage = source.dewarpCurvedPage,
+                acneRemover = source.acneRemover,
+                whiteSmoother = source.whiteSmoother,
+                colorAccuracy = source.colorAccuracy,
+                ultraSharpText = source.ultraSharpText
             )
         }
-        showBanner("Synced Full HD filter, deblur, stamp & lighting to all ${_imageToPdfPages.value.size} pages")
+        showBanner("Synced 200% sharp text, acne clean, white smooth & color balance to all ${_imageToPdfPages.value.size} pages")
     }
 
     fun duplicateImagePage(page: EditableImagePage) {

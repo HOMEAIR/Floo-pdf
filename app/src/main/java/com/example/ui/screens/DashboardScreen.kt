@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -70,8 +71,11 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Description
@@ -79,7 +83,9 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -407,49 +413,61 @@ fun DashboardScreen(
         }
     }
 
-    // Rename & Move Folder Dialog
+    // Rename & Move Folder Bottom Modal Plate
     documentToRename?.let { doc ->
         var newTitle by remember(doc) { mutableStateOf(doc.title) }
         var newFolder by remember(doc) { mutableStateOf(doc.folderName) }
 
-        AlertDialog(
+        FolioBottomModalPlate(
             onDismissRequest = { documentToRename = null },
-            title = { Text("Rename Document") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = newTitle,
-                        onValueChange = { newTitle = it },
-                        label = { Text("Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("rename_title_input")
-                    )
-                    OutlinedTextField(
-                        value = newFolder,
-                        onValueChange = { newFolder = it },
-                        label = { Text("Folder") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("rename_folder_input")
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.renameDocument(doc, newTitle, newFolder)
-                        documentToRename = null
-                    },
-                    modifier = Modifier.testTag("rename_confirm_button")
+            title = "Rename & Move",
+            subtitle = "Update document title and library folder",
+            icon = Icons.Outlined.Folder,
+            scrollable = false,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { documentToRename = null }) {
-                    Text("Cancel")
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { documentToRename = null },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            viewModel.renameDocument(doc, newTitle, newFolder)
+                            documentToRename = null
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f).testTag("rename_confirm_button")
+                    ) {
+                        Text("Save Changes", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
-        )
+        ) {
+            FolioPlateSectionCard {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text("Document Title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("rename_title_input")
+                )
+                OutlinedTextField(
+                    value = newFolder,
+                    onValueChange = { newFolder = it },
+                    label = { Text("Folder") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("rename_folder_input")
+                )
+            }
+        }
     }
 
     // Theme, Reading, Quality & Acoustic Physics Sheet
@@ -550,49 +568,71 @@ private fun DashboardTopBar(
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.8.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                    )
                 ) {
-                    IconButton(
-                        onClick = onToggleSearch,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("search_toggle_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = "Search documents",
-                            tint = if (isSearchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleMasterSound,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("dashboard_sound_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                            contentDescription = if (masterSoundEnabled) "Mute sounds" else "Enable sounds",
-                            tint = if (masterSoundEnabled) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleGridView,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("layout_toggle_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Default.GridView,
-                            contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenThemeSheet,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("theme_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = "Settings",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        IconButton(
+                            onClick = onToggleSearch,
+                            modifier = Modifier.minimumInteractiveComponentSize().size(38.dp).testTag("search_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Search documents",
+                                tint = if (isSearchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleMasterSound,
+                            modifier = Modifier.minimumInteractiveComponentSize().size(38.dp).testTag("dashboard_sound_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                contentDescription = if (masterSoundEnabled) "Mute sounds" else "Enable sounds",
+                                tint = if (masterSoundEnabled) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleGridView,
+                            modifier = Modifier.minimumInteractiveComponentSize().size(38.dp).testTag("layout_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Default.GridView,
+                                contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = onOpenThemeSheet,
+                            shape = RoundedCornerShape(13.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("theme_settings_button")
+                        ) {
+                            Box(
+                                modifier = Modifier.size(34.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2099,7 +2139,7 @@ private fun DashboardNavigationRail(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ThemeAndSoundSettingsSheet(
     settings: UserSettingsState,
@@ -2116,268 +2156,387 @@ fun ThemeAndSoundSettingsSheet(
     onTogglePalmRejection: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    var activeTab by remember { mutableStateOf(0) } // 0 = All, 1 = Theme, 2 = Display, 3 = Sound
+    val tabLabels = listOf("All", "Theme", "Display", "Audio")
+
+    FolioBottomModalPlate(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = "Appearance, Quality & Sound",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false
-            )
-
-            Text(
-                text = "App Theme & Eye Relaxation",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false
-            )
-
-            // App Theme Swatches (Classic + Eye-Relaxation palettes)
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(FolioThemeMode.entries) { mode ->
-                    val isSelected = !settings.followSystemDark && settings.themeMode == mode
-                    Surface(
-                        onClick = {
-                            onToggleSystemDark(false)
-                            onSelectTheme(mode)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = mode.previewBg,
-                        modifier = Modifier
-                            .width(136.dp)
-                            .border(
-                                width = if (isSelected) 2.5.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .testTag("theme_swatch_${mode.name.lowercase()}")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(mode.previewAccent)
-                            )
-                            Text(
-                                text = mode.displayName,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (mode.isDark) Color.White else Color(0xFF1C1917),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = "Book & Reader Eye-Relaxation Theme",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false
-            )
-
-            // Book / Page Eye-Relaxation Swatches
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(ReaderColorFilterMode.entries) { filter ->
-                    val isSelected = settings.readerFilterMode == filter
-                    val isDarkBook = filter == ReaderColorFilterMode.NIGHT_INVERT ||
-                        filter == ReaderColorFilterMode.EYE_RELAX_TWILIGHT
-                    Surface(
-                        onClick = { onSelectBookTheme(filter) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(filter.swatchHex),
-                        modifier = Modifier
-                            .width(126.dp)
-                            .border(
-                                width = if (isSelected) 2.5.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .testTag("book_theme_swatch_${filter.name.lowercase()}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSelected) MaterialTheme.colorScheme.primary else Color(filter.swatchHex))
-                                    .border(1.dp, if (isDarkBook) Color.White.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.25f), CircleShape)
-                            )
-                            Text(
-                                text = filter.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isDarkBook) Color.White else Color(0xFF1C1917),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Follow System Light / Dark", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                Switch(
-                    checked = settings.followSystemDark,
-                    onCheckedChange = onToggleSystemDark
-                )
-            }
-
-            HorizontalDivider()
-
-            // Reading Display Quality & Landscape Mode
-            Text("PDF Quality & Landscape Layout", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Landscape 2-Page Spread",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = settings.landscapeTwoPageSpread,
-                    onCheckedChange = onToggleLandscapeSpread,
-                    modifier = Modifier.testTag("settings_landscape_spread_switch")
-                )
-            }
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(PdfRenderQuality.entries) { q ->
-                    FilterChip(
-                        selected = settings.pdfRenderQuality == q,
-                        onClick = { onSelectRenderQuality(q) },
-                        label = { Text(q.displayName, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
-            Text("Display Refresh Rate", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(RefreshRateMode.entries) { hzMode ->
-                    FilterChip(
-                        selected = settings.refreshRateMode == hzMode,
-                        onClick = { onSelectRefreshRate(hzMode) },
-                        label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.testTag("settings_refresh_rate_${hzMode.name.lowercase()}")
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            // Master Sound On / Off Button
-            Surface(
+        title = "Folio Settings",
+        subtitle = "Appearance, reading display & acoustics",
+        icon = Icons.Default.Settings,
+        maxBodyHeight = 590.dp,
+        footer = {
+            Button(
+                onClick = onDismiss,
                 shape = RoundedCornerShape(14.dp),
-                color = if (settings.masterSoundEnabled) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Text("Done", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        // Segmented Classic-Premium Settings Section Filter
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                tabLabels.forEachIndexed { idx, label ->
+                    val selected = activeTab == idx
+                    Surface(
+                        onClick = { activeTab = idx },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        shadowElevation = if (selected) 2.dp else 0.dp,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // SECTION 1: APP THEME & EYE RELAXATION
+        if (activeTab == 0 || activeTab == 1) {
+            FolioPlateSectionCard(
+                title = "App Theme & Eye Comfort",
+                subtitle = "Curated editorial & low-glare studio palettes",
+                icon = Icons.Default.Palette
+            ) {
+                FolioThemeMode.entries.chunked(2).forEach { pair ->
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = if (settings.masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = if (settings.masterSoundEnabled) "All App Sounds: ON" else "All App Sounds: OFF",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        pair.forEach { mode ->
+                            val isSelected = !settings.followSystemDark && settings.themeMode == mode
+                            Surface(
+                                onClick = {
+                                    onToggleSystemDark(false)
+                                    onSelectTheme(mode)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = mode.previewBg,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (isSelected) 2.2.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("theme_swatch_${mode.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(mode.previewAccent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = mode.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (mode.isDark) Color.White else Color(0xFF1C1917),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
-                    Switch(
-                        checked = settings.masterSoundEnabled,
-                        onCheckedChange = onToggleMasterSound,
-                        modifier = Modifier.testTag("master_sound_switch")
-                    )
                 }
-            }
 
-            if (settings.masterSoundEnabled) {
-                // Page Turning Sound & Volume
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Physical Page-Turn Sound", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Follow System Appearance",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Sync light/dark mode automatically with Android",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Switch(
-                        checked = settings.pageTurnSoundEnabled,
-                        onCheckedChange = { onUpdatePageTurnSound(it, settings.pageTurnVolume) }
+                        checked = settings.followSystemDark,
+                        onCheckedChange = onToggleSystemDark
+                    )
+                }
+            }
+
+            FolioPlateSectionCard(
+                title = "Book & Paper Tint",
+                subtitle = "Comfortable page contrast for long sessions",
+                icon = Icons.Default.AutoStories
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReaderColorFilterMode.entries.forEach { filter ->
+                        val isSelected = settings.readerFilterMode == filter
+                        val isDarkBook = filter == ReaderColorFilterMode.NIGHT_INVERT ||
+                            filter == ReaderColorFilterMode.EYE_RELAX_TWILIGHT
+                        Surface(
+                            onClick = { onSelectBookTheme(filter) },
+                            shape = RoundedCornerShape(13.dp),
+                            color = Color(filter.swatchHex),
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = if (isSelected) 2.2.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier.testTag("book_theme_swatch_${filter.name.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) MaterialTheme.colorScheme.primary else Color(filter.swatchHex))
+                                        .border(1.dp, if (isDarkBook) Color.White.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.25f), CircleShape)
+                                )
+                                Text(
+                                    text = filter.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isDarkBook) Color.White else Color(0xFF1C1917),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // SECTION 2: READING QUALITY & DISPLAY MOTION
+        if (activeTab == 0 || activeTab == 2) {
+            FolioPlateSectionCard(
+                title = "Reading Display & Refresh Rate",
+                subtitle = "Page spread, raster clarity & frame cadence",
+                icon = Icons.Default.Tune
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Landscape 2-Page Spread",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Open book spreads side-by-side when rotated",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = settings.landscapeTwoPageSpread,
+                        onCheckedChange = onToggleLandscapeSpread,
+                        modifier = Modifier.testTag("settings_landscape_spread_switch")
                     )
                 }
 
-                if (settings.pageTurnSoundEnabled) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("Volume", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                        Slider(
-                            value = settings.pageTurnVolume,
-                            onValueChange = { onUpdatePageTurnSound(true, it) },
-                            valueRange = 0.05f..1.0f,
-                            modifier = Modifier.weight(1f)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                Text(
+                    text = "PDF Sharpness Quality",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PdfRenderQuality.entries.forEach { q ->
+                        FilterChip(
+                            selected = settings.pdfRenderQuality == q,
+                            onClick = { onSelectRenderQuality(q) },
+                            label = { Text(q.displayName, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
 
-                // Writing Physics Sounds (Pencil, Pen, Highlighter, Eraser)
-                Text("Writing Sound Effects", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
+                Text(
+                    text = "Adaptive Display Refresh Rate",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RefreshRateMode.entries.forEach { hzMode ->
+                        FilterChip(
+                            selected = settings.refreshRateMode == hzMode,
+                            onClick = { onSelectRefreshRate(hzMode) },
+                            label = { Text(hzMode.displayName, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("settings_refresh_rate_${hzMode.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+
+        // SECTION 3: ACOUSTIC PHYSICS, AUDIO & INPUT
+        if (activeTab == 0 || activeTab == 3) {
+            FolioPlateSectionCard(
+                title = "Sound & Tactile Input",
+                subtitle = "Paper acoustics, writing physics & stylus precision",
+                icon = if (settings.masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (settings.masterSoundEnabled) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (settings.masterSoundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = if (settings.masterSoundEnabled) "All App Sounds: ON" else "All App Sounds: OFF",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "Master toggle for paper & nib acoustics",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = settings.masterSoundEnabled,
+                            onCheckedChange = onToggleMasterSound,
+                            modifier = Modifier.testTag("master_sound_switch")
+                        )
+                    }
+                }
+
+                if (settings.masterSoundEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Physical Page-Turn Sound", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                        Switch(
+                            checked = settings.pageTurnSoundEnabled,
+                            onCheckedChange = { onUpdatePageTurnSound(it, settings.pageTurnVolume) }
+                        )
+                    }
+
+                    if (settings.pageTurnSoundEnabled) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Volume", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            Slider(
+                                value = settings.pageTurnVolume,
+                                onValueChange = { onUpdatePageTurnSound(true, it) },
+                                valueRange = 0.05f..1.0f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Writing Sound Effects",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         FilterChip(
                             selected = settings.pencilSoundEnabled,
                             onClick = {
@@ -2391,8 +2550,6 @@ fun ThemeAndSoundSettingsSheet(
                             },
                             label = { Text("Pencil", maxLines = 1, softWrap = false) }
                         )
-                    }
-                    item {
                         FilterChip(
                             selected = settings.penSoundEnabled,
                             onClick = {
@@ -2406,8 +2563,6 @@ fun ThemeAndSoundSettingsSheet(
                             },
                             label = { Text("Pen", maxLines = 1, softWrap = false) }
                         )
-                    }
-                    item {
                         FilterChip(
                             selected = settings.highlighterSoundEnabled,
                             onClick = {
@@ -2421,8 +2576,6 @@ fun ThemeAndSoundSettingsSheet(
                             },
                             label = { Text("Marker", maxLines = 1, softWrap = false) }
                         )
-                    }
-                    item {
                         FilterChip(
                             selected = settings.eraserSoundEnabled,
                             onClick = {
@@ -2438,33 +2591,47 @@ fun ThemeAndSoundSettingsSheet(
                         )
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Tactile Haptic Feedback", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                Switch(
-                    checked = settings.hapticsEnabled,
-                    onCheckedChange = onToggleHaptics
-                )
-            }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Stylus Palm Rejection", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
-                Switch(
-                    checked = settings.stylusOnlyPalmRejection,
-                    onCheckedChange = onTogglePalmRejection
-                )
-            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.TouchApp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text("Tactile Haptic Feedback", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    }
+                    Switch(
+                        checked = settings.hapticsEnabled,
+                        onCheckedChange = onToggleHaptics
+                    )
+                }
 
-            Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.EditNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text("Stylus Palm Rejection", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    }
+                    Switch(
+                        checked = settings.stylusOnlyPalmRejection,
+                        onCheckedChange = onTogglePalmRejection
+                    )
+                }
+            }
         }
     }
 }

@@ -53,7 +53,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,6 +61,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1093,36 +1094,48 @@ fun WordStudioScreen(
         }
     }
 
-    // Document Title Rename Dialog
+    // Document Title Rename Bottom Modal Plate
     if (showRenameDialog) {
         var draftTitle by remember(docData.title) { mutableStateOf(docData.title) }
-        AlertDialog(
+        FolioBottomModalPlate(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("Document Title") },
-            text = {
+            title = "Document Title",
+            subtitle = "Word Studio Document",
+            icon = Icons.Default.Edit,
+            scrollable = false,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showRenameDialog = false },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = {
+                            val clean = draftTitle.trim().ifBlank { "Untitled Document" }
+                            viewModel.updateActiveWordDoc(docData.copy(title = clean))
+                            showRenameDialog = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f)
+                    ) { Text("Apply", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                }
+            }
+        ) {
+            FolioPlateSectionCard {
                 OutlinedTextField(
                     value = draftTitle,
                     onValueChange = { draftTitle = it },
                     label = { Text("Title") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("word_rename_title_input")
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val clean = draftTitle.trim().ifBlank { "Untitled Document" }
-                        viewModel.updateActiveWordDoc(docData.copy(title = clean))
-                        showRenameDialog = false
-                    }
-                ) {
-                    Text("Apply")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
             }
-        )
+        }
     }
 }
 

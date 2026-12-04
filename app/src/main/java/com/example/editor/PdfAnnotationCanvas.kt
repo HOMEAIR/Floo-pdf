@@ -313,6 +313,11 @@ internal fun resizeAnnotationsByHandle(
     val dx = dragDeltaNorm.x
     val dy = dragDeltaNorm.y
 
+    val keepEdgeAspect = selectedAnns.size == 1 && selectedAnns.first().let {
+        it.toolType == AnnotationToolType.STAMP.name &&
+            TransparentAssetProcessor.isImageEncoded(it.textContent)
+    }
+
     when (handleIndex) {
         0 -> { // Top-Left corner (proportional, anchored at Bottom-Right)
             val candW = (origW - dx).coerceAtLeast(minSpan)
@@ -323,7 +328,17 @@ internal fun resizeAnnotationsByHandle(
             newT = origB - origH * uScale
         }
         1 -> { // Top-Center edge
-            newT = min(origT + dy, origB - minSpan)
+            if (keepEdgeAspect) {
+                val candH = (origH - dy).coerceAtLeast(minSpan)
+                val uScale = (candH / origH).coerceIn(minScale, maxScale)
+                val cx = (origL + origR) * 0.5f
+                val scaledW = origW * uScale
+                newT = origB - origH * uScale
+                newL = cx - scaledW * 0.5f
+                newR = cx + scaledW * 0.5f
+            } else {
+                newT = min(origT + dy, origB - minSpan)
+            }
         }
         2 -> { // Top-Right corner (proportional, anchored at Bottom-Left)
             val candW = (origW + dx).coerceAtLeast(minSpan)
@@ -334,10 +349,30 @@ internal fun resizeAnnotationsByHandle(
             newT = origB - origH * uScale
         }
         3 -> { // Mid-Left edge
-            newL = min(origL + dx, origR - minSpan)
+            if (keepEdgeAspect) {
+                val candW = (origW - dx).coerceAtLeast(minSpan)
+                val uScale = (candW / origW).coerceIn(minScale, maxScale)
+                val cy = (origT + origB) * 0.5f
+                val scaledH = origH * uScale
+                newL = origR - origW * uScale
+                newT = cy - scaledH * 0.5f
+                newB = cy + scaledH * 0.5f
+            } else {
+                newL = min(origL + dx, origR - minSpan)
+            }
         }
         4 -> { // Mid-Right edge
-            newR = max(origR + dx, origL + minSpan)
+            if (keepEdgeAspect) {
+                val candW = (origW + dx).coerceAtLeast(minSpan)
+                val uScale = (candW / origW).coerceIn(minScale, maxScale)
+                val cy = (origT + origB) * 0.5f
+                val scaledH = origH * uScale
+                newR = origL + origW * uScale
+                newT = cy - scaledH * 0.5f
+                newB = cy + scaledH * 0.5f
+            } else {
+                newR = max(origR + dx, origL + minSpan)
+            }
         }
         5 -> { // Bottom-Left corner (proportional, anchored at Top-Right)
             val candW = (origW - dx).coerceAtLeast(minSpan)
@@ -348,7 +383,17 @@ internal fun resizeAnnotationsByHandle(
             newB = origT + origH * uScale
         }
         6 -> { // Bottom-Center edge
-            newB = max(origB + dy, origT + minSpan)
+            if (keepEdgeAspect) {
+                val candH = (origH + dy).coerceAtLeast(minSpan)
+                val uScale = (candH / origH).coerceIn(minScale, maxScale)
+                val cx = (origL + origR) * 0.5f
+                val scaledW = origW * uScale
+                newB = origT + origH * uScale
+                newL = cx - scaledW * 0.5f
+                newR = cx + scaledW * 0.5f
+            } else {
+                newB = max(origB + dy, origT + minSpan)
+            }
         }
         7 -> { // Bottom-Right corner (proportional, anchored at Top-Left)
             val candW = (origW + dx).coerceAtLeast(minSpan)
@@ -912,9 +957,13 @@ fun PdfAnnotationCanvas(
     // Optimistic zero-blink local stroke overlay: holds newly lifted strokes on the frontend with 0.0px shift
     // while Room DB persists them asynchronously in the background, then silently deduplicates once DB emits.
     val pendingCommittedAnnotations = remember(filePath, pageIndex) { mutableStateListOf<AnnotationEntity>() }
+    // Optimistic zero-ghost cache for moved/resized annotations (spreadAnn to pageCommittedAnn) until Room emits updated rows.
+    val pendingCommittedUpdates = remember(filePath, pageIndex) {
+        androidx.compose.runtime.mutableStateMapOf<Long, Pair<AnnotationEntity, AnnotationEntity>>()
+    }
     LaunchedEffect(annotations, rightAnnotations) {
+        val dbAll = annotations + rightAnnotations
         if (pendingCommittedAnnotations.isNotEmpty()) {
-            val dbAll = annotations + rightAnnotations
             pendingCommittedAnnotations.removeAll { pending ->
                 dbAll.any { saved ->
                     saved.pageIndex == pending.pageIndex &&
@@ -923,6 +972,17 @@ fun PdfAnnotationCanvas(
                         saved.pointsEncoded == pending.pointsEncoded
                 }
             }
+        }
+        if (pendingCommittedUpdates.isNotEmpty()) {
+            val doneIds = pendingCommittedUpdates.entries.filter { (id, pair) ->
+                val target = pair.second
+                dbAll.any { saved ->
+                    saved.id == id &&
+                        saved.pointsEncoded == target.pointsEncoded &&
+                        saved.scaleFactor == target.scaleFactor
+                }
+            }.map { it.key }
+            doneIds.forEach { pendingCommittedUpdates.remove(it) }
         }
     }
     var hoverCursorNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
@@ -1520,12 +1580,84 @@ fun PdfAnnotationCanvas(
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(down.uptimeMillis, down.position)
 
-                // Direct Drag-to-Move or 8-Handle Resize when an annotation is selected in NONE mode!
+                // Direct Drag-to-Move or 8-Handle Resize when an annotation is selected in NONE (Read) mode!
                 val currentSelIds = if (multiSelectedIds.isNotEmpty()) multiSelectedIds else setOfNotNull(latestSelectedAnnotationId)
                 if (currentSelIds.isNotEmpty()) {
                     val startNorm = screenToNormalizedPage(startPos)
-                    val selectedAnns = latestAnnotations.filter { it.id in currentSelIds }
+                    val selectedAnns = latestAnnotations
+                        .filter { it.id in currentSelIds }
+                        .map { pendingCommittedUpdates[it.id]?.first ?: it }
                     val selBox = computeSelectionBoundsNorm(selectedAnns)
+                    val rawBox = computeRawContentBoundsNorm(selectedAnns)
+                    val handleTolX = (32f / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
+                    val handleTolY = (32f / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
+                    val hitHandleIndex = if (selBox != null) {
+                        val cx = (selBox.left + selBox.right) * 0.5f
+                        val cy = (selBox.top + selBox.bottom) * 0.5f
+                        val handlePoints = listOf(
+                            selBox.left to selBox.top,
+                            cx to selBox.top,
+                            selBox.right to selBox.top,
+                            selBox.left to cy,
+                            selBox.right to cy,
+                            selBox.left to selBox.bottom,
+                            cx to selBox.bottom,
+                            selBox.right to selBox.bottom
+                        )
+                        handlePoints.indexOfFirst { (hx, hy) ->
+                            abs(startNorm.x - hx) <= handleTolX && abs(startNorm.y - hy) <= handleTolY
+                        }
+                    } else -1
+
+                    if (hitHandleIndex in 0..7 && rawBox != null && selectedAnns.isNotEmpty()) {
+                        down.consume()
+                        soundEngine.triggerHaptic(10L, 65)
+                        val origPointsMap = selectedAnns.associate { it.id to it.getPoints() }
+                        var currentOverrides = selectedAnns.associateBy { it.id }
+                        var didResize = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.filter { it.pressed }
+                            if (active.isEmpty()) {
+                                event.changes.forEach { it.consume() }
+                                break
+                            }
+                            if (active.size >= 2) break
+                            val ch = active.first()
+                            ch.consume()
+                            latestBoostRefreshRate()
+                            val curr = screenToNormalizedPage(ch.position)
+                            val dragDelta = Offset(curr.x - startNorm.x, curr.y - startNorm.y)
+                            if (hypot(dragDelta.x, dragDelta.y) > 0.0004f) {
+                                didResize = true
+                                val resizedList = resizeAnnotationsByHandle(
+                                    selectedAnns = selectedAnns,
+                                    origPointsMap = origPointsMap,
+                                    rawBounds = rawBox,
+                                    handleIndex = hitHandleIndex,
+                                    dragDeltaNorm = dragDelta
+                                )
+                                currentOverrides = resizedList.associateBy { it.id }
+                                liveTransformOverrides = currentOverrides
+                                liveStrokeDrawVersion++
+                            }
+                        }
+                        if (didResize) {
+                            val committed = currentOverrides.values.map { spreadAnn ->
+                                val pageAnn = fromSpreadToPageAnnotation(spreadAnn, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                pendingCommittedUpdates[spreadAnn.id] = spreadAnn to pageAnn
+                                pageAnn
+                            }
+                            liveTransformOverrides = emptyMap()
+                            liveStrokeDrawVersion++
+                            latestOnUpdateAnnotationsBatch(committed)
+                        } else {
+                            liveTransformOverrides = emptyMap()
+                            liveStrokeDrawVersion++
+                        }
+                        return@awaitEachGesture
+                    }
+
                     if (selBox != null && startNorm.x in (selBox.left - 0.02f)..(selBox.right + 0.02f) &&
                         startNorm.y in (selBox.top - 0.02f)..(selBox.bottom + 0.02f)
                     ) {
@@ -1566,13 +1698,17 @@ fun PdfAnnotationCanvas(
                                     ann.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
                                 }
                                 liveTransformOverrides = currentOverrides
+                                liveStrokeDrawVersion++
                             }
                         }
                         if (didDragSelected) {
-                            val committed = currentOverrides.values.map {
-                                fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                            val committed = currentOverrides.values.map { spreadAnn ->
+                                val pageAnn = fromSpreadToPageAnnotation(spreadAnn, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                pendingCommittedUpdates[spreadAnn.id] = spreadAnn to pageAnn
+                                pageAnn
                             }
                             liveTransformOverrides = emptyMap()
+                            liveStrokeDrawVersion++
                             latestOnUpdateAnnotationsBatch(committed)
                             return@awaitEachGesture
                         }
@@ -2056,7 +2192,9 @@ fun PdfAnnotationCanvas(
                     } else {
                         setOfNotNull(latestSelectedAnnotationId)
                     }
-                    val activeSelectedAnns = latestAnnotations.filter { it.id in activeSelIds }
+                    val activeSelectedAnns = latestAnnotations
+                        .filter { it.id in activeSelIds }
+                        .map { pendingCommittedUpdates[it.id]?.first ?: it }
                     val existingRegionBox = liveRegionRectOverride ?: latestSelectedRegionRect
                     val existingBox = computeSelectionBoundsNorm(activeSelectedAnns) ?: existingRegionBox
 
@@ -2124,6 +2262,7 @@ fun PdfAnnotationCanvas(
                                 )
                                 currentOverrides = resizedList.associateBy { it.id }
                                 liveTransformOverrides = currentOverrides
+                                liveStrokeDrawVersion++
                             } else if (origRegion != null) {
                                 val nextR = resizeRectNormByHandle(
                                     origRect = origRegion,
@@ -2133,6 +2272,7 @@ fun PdfAnnotationCanvas(
                                 )
                                 updatedRegion = nextR
                                 liveRegionRectOverride = nextR
+                                liveStrokeDrawVersion++
                             }
                         }
 
@@ -2142,13 +2282,17 @@ fun PdfAnnotationCanvas(
                         }
                         if (didResize) {
                             if (rawBox != null && activeSelectedAnns.isNotEmpty()) {
-                                val updatedList = currentOverrides.values.map {
-                                    fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                val updatedList = currentOverrides.values.map { spreadAnn ->
+                                    val pageAnn = fromSpreadToPageAnnotation(spreadAnn, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                    pendingCommittedUpdates[spreadAnn.id] = spreadAnn to pageAnn
+                                    pageAnn
                                 }
                                 liveTransformOverrides = emptyMap()
+                                liveStrokeDrawVersion++
                                 latestOnUpdateAnnotationsBatch(updatedList)
                             } else if (updatedRegion != null) {
                                 liveRegionRectOverride = null
+                                liveStrokeDrawVersion++
                                 latestOnSelectedRegionChange(updatedRegion, emptyList())
                             }
                         }
@@ -2204,6 +2348,7 @@ fun PdfAnnotationCanvas(
                                         ann.copy(pointsEncoded = NormalizedPoint.encodeList(shiftedPts))
                                     }
                                     liveTransformOverrides = currentOverrides
+                                    liveStrokeDrawVersion++
                                 }
                                 draggingRegion?.let { reg ->
                                     val w = (reg.right - reg.left).coerceAtLeast(0.02f)
@@ -2214,6 +2359,7 @@ fun PdfAnnotationCanvas(
                                     draggingRegion = movedRect
                                     if (activeSelectedAnns.isEmpty()) {
                                         liveRegionRectOverride = movedRect
+                                        liveStrokeDrawVersion++
                                     }
                                 }
                             }
@@ -2222,18 +2368,28 @@ fun PdfAnnotationCanvas(
                             runSelectPinchZoomLoop(scaleAnim.value, panXAnim.value, panYAnim.value)
                             return@awaitEachGesture
                         }
-                        liveTransformOverrides = emptyMap()
-                        liveRegionRectOverride = null
                         if (movedAny) {
                             if (activeSelectedAnns.isNotEmpty()) {
-                                val committed = currentOverrides.values.map {
-                                    fromSpreadToPageAnnotation(it, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                val committed = currentOverrides.values.map { spreadAnn ->
+                                    val pageAnn = fromSpreadToPageAnnotation(spreadAnn, latestActiveSpread, pageIndex, latestRightPageIndex)
+                                    pendingCommittedUpdates[spreadAnn.id] = spreadAnn to pageAnn
+                                    pageAnn
                                 }
+                                liveTransformOverrides = emptyMap()
+                                liveStrokeDrawVersion++
                                 latestOnUpdateAnnotationsBatch(committed)
+                            } else {
+                                liveTransformOverrides = emptyMap()
+                                liveStrokeDrawVersion++
                             }
                             if (draggingRegion != null && activeSelectedAnns.isEmpty()) {
+                                liveRegionRectOverride = null
                                 latestOnSelectedRegionChange(draggingRegion, emptyList())
                             }
+                        } else {
+                            liveTransformOverrides = emptyMap()
+                            liveRegionRectOverride = null
+                            liveStrokeDrawVersion++
                         }
                         return@awaitEachGesture
                     }
@@ -3186,8 +3342,11 @@ fun PdfAnnotationCanvas(
 
                     val baseSpreadAnns = erasingLiveAnnotations ?: combinedAnnotations
                     val effectiveSpreadAnns = (baseSpreadAnns
-                        .filter { it.id != draggingId }
-                        .map { liveTransformOverrides[it.id] ?: it }
+                        .filter {
+                            it.id != draggingId &&
+                                it.id !in liveTransformOverrides &&
+                                it.id !in pendingCommittedUpdates
+                        }
                         .map { fromSpreadToPageAnnotation(it, true, pageIndex, rightPageIndex) }) +
                         pendingCommittedAnnotations
                     val leftPageAnns = effectiveSpreadAnns.filter { it.pageIndex == pageIndex }
@@ -3352,12 +3511,14 @@ fun PdfAnnotationCanvas(
                         }
                     }
 
-                    // 3. Committed Vector Annotations (uses 120Hz local eraser preview, 8-handle resize overrides, + zero-blink pending overlay!)
+                    // 3. Committed Vector Annotations (excludes actively moved/resized items so Layer 2 renders them with zero ghosting!)
                     val baseAnnotations = erasingLiveAnnotations ?: annotations
                     val staticAnns = baseAnnotations
-                        .filter { it.id != draggingId }
-                        .map { liveTransformOverrides[it.id] ?: it } +
-                        pendingCommittedAnnotations.filter { it.pageIndex == pageIndex }
+                        .filter {
+                            it.id != draggingId &&
+                                it.id !in liveTransformOverrides &&
+                                it.id !in pendingCommittedUpdates
+                        } + pendingCommittedAnnotations.filter { it.pageIndex == pageIndex }
                     if (staticAnns.isNotEmpty()) {
                         canvas.save()
                         canvas.translate(drawLeft, drawTop)
@@ -3412,6 +3573,37 @@ fun PdfAnnotationCanvas(
                                 height = drawH,
                                 annotations = listOf(dragged)
                             )
+                        }
+                    }
+
+                    // 1B. Live 120Hz moved/resized annotations & zero-ghost pending DB commits rendered exclusively on Layer 2
+                    if (liveTransformOverrides.isNotEmpty() || pendingCommittedUpdates.isNotEmpty()) {
+                        val overlayAnns = LinkedHashMap<Long, AnnotationEntity>(
+                            pendingCommittedUpdates.size + liveTransformOverrides.size
+                        ).apply {
+                            pendingCommittedUpdates.forEach { (id, pair) -> put(id, pair.first) }
+                            liveTransformOverrides.forEach { (id, ann) -> put(id, ann) }
+                        }.values.filter { it.id != draggingAnnotation?.id }
+                        if (overlayAnns.isNotEmpty()) {
+                            if (activeSpread) {
+                                val singleW = drawW * 0.5f
+                                val mappedAll = overlayAnns.map {
+                                    fromSpreadToPageAnnotation(it, true, pageIndex, rightPageIndex)
+                                }
+                                val leftLive = mappedAll.filter { it.pageIndex == pageIndex }
+                                val rightLive = mappedAll.filter { it.pageIndex == rightPageIndex }
+                                if (leftLive.isNotEmpty()) {
+                                    pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, leftLive)
+                                }
+                                if (rightLive.isNotEmpty()) {
+                                    canvas.save()
+                                    canvas.translate(singleW, 0f)
+                                    pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, singleW, drawH, rightLive)
+                                    canvas.restore()
+                                }
+                            } else {
+                                pdfEngine.drawAnnotationsOnAndroidCanvas(canvas, drawW, drawH, overlayAnns)
+                            }
                         }
                     }
 
@@ -3682,7 +3874,11 @@ fun PdfAnnotationCanvas(
                     val normBox = if (activeSelIds.isNotEmpty()) {
                         val selectedAnns = combinedAnnotations
                             .filter { it.id in activeSelIds }
-                            .map { liveTransformOverrides[it.id] ?: (draggingAnnotation?.takeIf { d -> d.id == it.id } ?: it) }
+                            .map {
+                                liveTransformOverrides[it.id]
+                                    ?: pendingCommittedUpdates[it.id]?.first
+                                    ?: (draggingAnnotation?.takeIf { d -> d.id == it.id } ?: it)
+                            }
                         computeSelectionBoundsNorm(selectedAnns) ?: activeRegionNormBox
                     } else {
                         activeRegionNormBox

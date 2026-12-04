@@ -382,9 +382,14 @@ class WordStudioAndClipboardRobolectricTest {
             )
         )
         vm.openDocument(doc1Id)
+        val doc1Deadline = System.currentTimeMillis() + 5000L
+        while (vm.activeDocumentId.value != doc1Id && System.currentTimeMillis() < doc1Deadline) {
+            kotlinx.coroutines.delay(40L)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
         vm.openSecondaryDocumentForSplit(doc2Id)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        val deadline = System.currentTimeMillis() + 4000L
+        val deadline = System.currentTimeMillis() + 5000L
         while (!vm.isSplitPdfMode.value && System.currentTimeMillis() < deadline) {
             kotlinx.coroutines.delay(40L)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

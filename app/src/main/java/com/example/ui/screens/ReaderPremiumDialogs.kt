@@ -57,7 +57,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -319,41 +318,82 @@ fun InPlaceTextEditDialog(
         listOf("।", "—", "‘", "’", "“", "”", "৳", "ঃ", "ং", "ঁ", "০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯")
     }
 
-    AlertDialog(
+    FolioBottomModalPlate(
         onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        title = if (initial.existingAnnotationId != null) "Edit PDF Patch" else "PDF Text Editor",
+        subtitle = if (initial.existingAnnotationId != null) "Fine-tune text & word styling" else "Format & place text on page",
+        icon = Icons.Default.TextFields,
+        trailingHeaderContent = {
+            IconButton(
+                onClick = { showFindReplace = !showFindReplace },
+                modifier = Modifier.size(34.dp).testTag("toggle_find_replace_word")
             ) {
-                Text(
-                    text = if (initial.existingAnnotationId != null) "Edit PDF Patch" else "PDF Text Editor",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                Icon(
+                    imageVector = Icons.Default.FindReplace,
+                    contentDescription = "Find & replace word",
+                    tint = if (showFindReplace) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
-                IconButton(
-                    onClick = { showFindReplace = !showFindReplace },
-                    modifier = Modifier.size(34.dp).testTag("toggle_find_replace_word")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FindReplace,
-                        contentDescription = "Find & replace word",
-                        tint = if (showFindReplace) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
         },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (initial.existingAnnotationId != null && onDeleteExisting != null) {
+                    TextButton(onClick = { onDeleteExisting(initial.existingAnnotationId) }) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        val payload = TextEditPayload(
+                            editedText = text,
+                            fontFamily = fontFamily,
+                            isBold = isBold,
+                            isItalic = isItalic,
+                            bgColorArgb = bgColor,
+                            originalFontHint = initial.originalFontHint,
+                            alignment = alignment,
+                            isUnderline = isUnderline,
+                            isStrikethrough = isStrike,
+                            letterSpacingEm = letterSpacingEm,
+                            lineSpacingMult = lineSpacingMult,
+                            offsetXNorm = offsetXNorm,
+                            offsetYNorm = offsetYNorm,
+                            widthExpandNorm = widthExpandNorm,
+                            bgFeatherPad = bgFeatherPad,
+                            highlightColorArgb = highlightColor,
+                            wordStyles = wordStylesMap.values.filter { !it.isEmpty() }.sortedBy { it.wordIndex }
+                        )
+                        onSave(
+                            TextEditSaveResult(
+                                existingAnnotationId = initial.existingAnnotationId,
+                                payload = payload,
+                                fontSizePt = fontSize,
+                                inkColorArgb = inkColor
+                            )
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f).testTag("inplace_text_edit_confirm")
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Apply Edit", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
                 // Live WYSIWYG Preview Box with Exact Per-Word & Whole-Line Rich Styling!
                 val previewAnnotated = remember(
                     text, isBold, isItalic, fontSize, inkColor, highlightColor, wordStylesMap, wordTokens
@@ -889,59 +929,7 @@ fun InPlaceTextEditDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val payload = TextEditPayload(
-                        editedText = text,
-                        fontFamily = fontFamily,
-                        isBold = isBold,
-                        isItalic = isItalic,
-                        bgColorArgb = bgColor,
-                        originalFontHint = initial.originalFontHint,
-                        alignment = alignment,
-                        isUnderline = isUnderline,
-                        isStrikethrough = isStrike,
-                        letterSpacingEm = letterSpacingEm,
-                        lineSpacingMult = lineSpacingMult,
-                        offsetXNorm = offsetXNorm,
-                        offsetYNorm = offsetYNorm,
-                        widthExpandNorm = widthExpandNorm,
-                        bgFeatherPad = bgFeatherPad,
-                        highlightColorArgb = highlightColor,
-                        wordStyles = wordStylesMap.values.filter { !it.isEmpty() }.sortedBy { it.wordIndex }
-                    )
-                    onSave(
-                        TextEditSaveResult(
-                            existingAnnotationId = initial.existingAnnotationId,
-                            payload = payload,
-                            fontSizePt = fontSize,
-                            inkColorArgb = inkColor
-                        )
-                    )
-                },
-                modifier = Modifier.testTag("inplace_text_edit_confirm")
-            ) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Apply Edit", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (initial.existingAnnotationId != null && onDeleteExisting != null) {
-                    TextButton(onClick = { onDeleteExisting(initial.existingAnnotationId) }) {
-                        Text("Remove", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
-            }
-        }
-    )
+    }
 }
 
 /**
@@ -1128,14 +1116,38 @@ fun StampPickerDialog(
 
     val dateStr = remember { SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date()) }
 
-    AlertDialog(
+    FolioBottomModalPlate(
         onDismissRequest = onDismiss,
-        title = { Text("Stamp & Seal Studio", maxLines = 1, softWrap = false) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        title = "Stamp & Seal Studio",
+        subtitle = "Upload transparent seals or customize stamps",
+        icon = Icons.Default.Approval,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        onApplyStampConfig(selectedStyle, customLabel, includeDate)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f).testTag("confirm_stamp_config_button")
+                ) {
+                    Icon(Icons.Default.Approval, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Use Stamp", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
                 // Prominent Manual Stamp Image Upload + Auto Transparent BG Remover Studio
                 Surface(
                     onClick = {
@@ -1338,27 +1350,7 @@ fun StampPickerDialog(
                     Text("Include Today's Date", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
                     Switch(checked = includeDate, onCheckedChange = { includeDate = it })
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onApplyStampConfig(selectedStyle, customLabel, includeDate)
-                    onDismiss()
-                },
-                modifier = Modifier.testTag("confirm_stamp_config_button")
-            ) {
-                Icon(Icons.Default.Approval, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Use Stamp", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", maxLines = 1, softWrap = false)
-            }
-        }
-    )
+    }
 
     // Full-Screen Transparent Background Remover & Refine Studio for Uploaded Stamp
     pendingUploadUri?.let { uri ->
@@ -1409,14 +1401,39 @@ fun SignaturePadAndLibraryDialog(
         0xFFEA580C.toInt()
     )
 
-    AlertDialog(
+    FolioBottomModalPlate(
         onDismissRequest = onDismiss,
-        title = { Text("Signature Studio", maxLines = 1, softWrap = false) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        title = "Signature Studio",
+        subtitle = "Draw signature or import transparent photo",
+        icon = Icons.Default.Draw,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Close", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        onSaveNewSignature(signatureLabel, strokes.toList(), inkColorArgb)
+                        onDismiss()
+                    },
+                    enabled = strokes.isNotEmpty(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f).testTag("save_signature_button")
+                ) {
+                    Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save & Place", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
                 // Prominent Manual Signature Image Upload + Auto Transparent BG Remover Studio
                 Surface(
                     onClick = {
@@ -1664,30 +1681,10 @@ fun SignaturePadAndLibraryDialog(
                     onValueChange = { signatureLabel = it },
                     label = { Text("Signature Name") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSaveNewSignature(signatureLabel, strokes.toList(), inkColorArgb)
-                    onDismiss()
-                },
-                enabled = strokes.isNotEmpty(),
-                modifier = Modifier.testTag("save_signature_button")
-            ) {
-                Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Save & Place", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", maxLines = 1, softWrap = false)
-            }
-        }
-    )
+    }
 
     // Full-Screen Transparent Background Remover & Refine Studio for Uploaded Signature
     pendingUploadUri?.let { uri ->
@@ -1720,115 +1717,102 @@ fun SaveAnnotatedCopyOnExitDialog(
 ) {
     var copyTitle by remember(documentTitle) { mutableStateOf("$documentTitle (Annotated)") }
 
-    AlertDialog(
+    FolioBottomModalPlate(
         onDismissRequest = onStayInReader,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        title = "Save Changes",
+        subtitle = if (annotationCount > 0) "$annotationCount edit(s) in $documentTitle" else documentTitle,
+        icon = Icons.Default.Save,
+        trailingHeaderContent = {
+            if (annotationCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "$annotationCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        },
+        footer = {
+            OutlinedButton(
+                onClick = onStayInReader,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
+                Text("Stay in Reader", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        if (annotationCount > 0) {
+            FolioPlateSectionCard {
+                OutlinedTextField(
+                    value = copyTitle,
+                    onValueChange = { copyTitle = it },
+                    label = { Text("New PDF Copy Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("exit_copy_title_input")
+                )
+                Button(
+                    onClick = { onSaveAsNewCopy(copyTitle) },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("exit_save_new_copy_button")
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Save as New PDF Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        FolioPlateSectionCard(contentPadding = PaddingValues(10.dp)) {
+            OutlinedButton(
+                onClick = onKeepDraftAndExit,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("exit_keep_draft_button")
+            ) {
+                Text("Keep Draft & Exit", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+            }
+            if (annotationCount > 0) {
+                OutlinedButton(
+                    onClick = onOverwriteOriginal,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Overwrite Original PDF", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                }
+            }
+            OutlinedButton(
+                onClick = onDiscardChangesAndExit,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("exit_discard_changes_button")
+            ) {
+                Icon(
+                    Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Save Changes",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = "Discard & Exit",
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false
                 )
-                if (annotationCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "$annotationCount",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (annotationCount > 0) {
-                    OutlinedTextField(
-                        value = copyTitle,
-                        onValueChange = { copyTitle = it },
-                        label = { Text("New PDF Copy Name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("exit_copy_title_input")
-                    )
-                    Button(
-                        onClick = { onSaveAsNewCopy(copyTitle) },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("exit_save_new_copy_button")
-                    ) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Save as New PDF Copy", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
-                }
-                OutlinedButton(
-                    onClick = onKeepDraftAndExit,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("exit_keep_draft_button")
-                ) {
-                    Text("Keep Draft & Exit", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-                }
-                if (annotationCount > 0) {
-                    OutlinedButton(
-                        onClick = onOverwriteOriginal,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Overwrite Original PDF", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-                    }
-                }
-                OutlinedButton(
-                    onClick = onDiscardChangesAndExit,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("exit_discard_changes_button")
-                ) {
-                    Icon(
-                        Icons.Default.DeleteOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Discard & Exit",
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onStayInReader) {
-                Text("Cancel", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
-    )
+    }
 }
 
 /**

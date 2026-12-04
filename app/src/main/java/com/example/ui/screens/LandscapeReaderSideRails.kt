@@ -656,7 +656,7 @@ fun LandscapeAnnotationSideRail(
                 .testTag("landscape_annotation_side_rail")
         ) {
             Row(modifier = Modifier.fillMaxHeight()) {
-                // Column 1: Vertical Scrollable Pen / Pencil / Glow / Select / Shape Tools
+                // Column 1: Vertical Scrollable Pen / Pencil / Glow / Select / Clean / Pro / Shape Tools
                 LazyColumn(
                     modifier = Modifier
                         .weight(1.16f)
@@ -666,7 +666,108 @@ fun LandscapeAnnotationSideRail(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     flingBehavior = rememberSilkyFlingBehavior()
                 ) {
-                    items(tools) { (tool, label, icon) ->
+                    val primaryTools = tools.take(2)
+                    val remainingTools = tools.drop(2)
+                    items(primaryTools) { (tool, label, icon) ->
+                        val selected = activeTool == tool
+                        val scale by rememberSpringSelectionScale(selected, 1.05f)
+                        FolioGlassyPillButton(
+                            onClick = { onSelectTool(tool) },
+                            selected = selected,
+                            shape = RoundedCornerShape(11.dp),
+                            unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { scaleX = scale; scaleY = scale }
+                                .testTag("editor_tool_${tool.name.lowercase()}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Auto-Clean BN+EN Toggle inside Pen Tray
+                    item(key = "pen_tray_clean") {
+                        Surface(
+                            onClick = onToggleAutoClean,
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("editor_autoclean_button")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = "Auto-Clean",
+                                    tint = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (autoCleanEnabled) autoCleanLanguage.shortLabel else "Clean",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Pro Pad Studio inside Pen Tray
+                    item(key = "pen_tray_pro") {
+                        Surface(
+                            onClick = onOpenProPadSheet,
+                            shape = RoundedCornerShape(11.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("editor_pro_pad_button")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoFixHigh,
+                                    contentDescription = "Pro Pad",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Pro",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    items(remainingTools) { (tool, label, icon) ->
                         val selected = activeTool == tool
                         val scale by rememberSpringSelectionScale(selected, 1.05f)
                         FolioGlassyPillButton(
@@ -706,7 +807,7 @@ fun LandscapeAnnotationSideRail(
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
 
-                // Column 2: Pro Actions + 16-Color Vertical Palette + Undo/Redo/Save
+                // Column 2: Contextual Chip + 16-Color Vertical Palette + Tune/Undo/Redo/Save
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -715,60 +816,6 @@ fun LandscapeAnnotationSideRail(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    // Auto-Clean BN+EN Toggle
-                    Surface(
-                        onClick = onToggleAutoClean,
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (autoCleanEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth().testTag("editor_autoclean_button")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.AutoAwesome,
-                                contentDescription = "Auto-Clean",
-                                tint = if (autoCleanEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = if (autoCleanEnabled) autoCleanLanguage.shortLabel else "Clean",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    // Pro Pad Studio (iPad + Samsung Tools)
-                    Surface(
-                        onClick = onOpenProPadSheet,
-                        shape = RoundedCornerShape(9.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.fillMaxWidth().testTag("editor_pro_pad_button")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.AutoFixHigh,
-                                contentDescription = "Pro Pad",
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Pro",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
 
                     // Contextual Quick Chip (Auto-Straight for Highlight, Lines/Stamp/Sign)
                     if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
