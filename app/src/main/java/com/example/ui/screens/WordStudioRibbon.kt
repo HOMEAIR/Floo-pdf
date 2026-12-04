@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.DocumentEntity
@@ -118,10 +119,11 @@ fun WordDocsDashboardTab(
     onOpenWordDoc: (DocumentEntity) -> Unit,
     onToggleStar: (DocumentEntity) -> Unit,
     onRenameDoc: (DocumentEntity) -> Unit,
-    onDeleteDoc: (DocumentEntity) -> Unit
+    onDeleteDoc: (DocumentEntity) -> Unit,
+    bottomContentPadding: Dp = 22.dp
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(top = 2.dp, bottom = 22.dp),
+        contentPadding = PaddingValues(top = 2.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         flingBehavior = rememberSilkyFlingBehavior(),
         modifier = Modifier

@@ -88,6 +88,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.converter.CompressInputItem
@@ -230,7 +231,8 @@ fun UniversalCompressorStudioBody(
     onShareResult: (CompressionResult) -> Unit,
     onSaveCompressedPdfToLibrary: (CompressionResult, Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    headerContent: (@Composable () -> Unit)? = null
+    headerContent: (@Composable () -> Unit)? = null,
+    bottomContentPadding: Dp = 24.dp
 ) {
     // Auto-select first available PDF when switching to PDF category if none is loaded
     LaunchedEffect(activeCategory, allDocuments.size) {
@@ -335,7 +337,7 @@ fun UniversalCompressorStudioBody(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(bottomContentPadding))
     }
 }
 

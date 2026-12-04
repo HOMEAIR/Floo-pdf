@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -136,6 +137,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -236,23 +238,15 @@ fun DashboardScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpandedScreen = maxWidth >= 700.dp
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val bottomScrollPadding = if (isExpandedScreen) 18.dp else navBarBottom + 108.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            containerColor = Color.Transparent,
-            bottomBar = {
-                if (!isExpandedScreen) {
-                    DashboardBottomBar(
-                        currentSection = currentSection,
-                        onSelectSection = { viewModel.selectDashboardSection(it) }
-                    )
-                }
-            }
-        ) { innerPadding ->
+            containerColor = Color.Transparent
+        ) { _ ->
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = innerPadding.calculateBottomPadding())
+                modifier = Modifier.fillMaxSize()
             ) {
                 if (isExpandedScreen) {
                     DashboardNavigationRail(
@@ -367,7 +361,8 @@ fun DashboardScreen(
                                 onSaveCompressedPdfToLibrary = { res, overwrite ->
                                     viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
                                 },
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
+                                bottomContentPadding = bottomScrollPadding
                             )
                         }
                         DashboardSection.WORD_DOCS -> {
@@ -379,7 +374,8 @@ fun DashboardScreen(
                                 onOpenWordDoc = { viewModel.openWordDocument(it.id) },
                                 onToggleStar = { viewModel.toggleStarDocument(it) },
                                 onRenameDoc = { documentToRename = it },
-                                onDeleteDoc = { viewModel.deleteDocument(it) }
+                                onDeleteDoc = { viewModel.deleteDocument(it) },
+                                bottomContentPadding = bottomScrollPadding
                             )
                         }
                         DashboardSection.HISTORY -> {
@@ -387,7 +383,8 @@ fun DashboardScreen(
                                 historyEntries = historyEntries,
                                 headerContent = scrollableSubHeader,
                                 onOpenDocId = { docId -> viewModel.openDocument(docId) },
-                                onClearHistory = { viewModel.clearReadingHistory() }
+                                onClearHistory = { viewModel.clearReadingHistory() },
+                                bottomContentPadding = bottomScrollPadding
                             )
                         }
                         else -> {
@@ -404,12 +401,21 @@ fun DashboardScreen(
                                 onShare = { viewModel.shareDocument(it) },
                                 onPrint = { viewModel.printDocument(context, it) },
                                 onDelete = { viewModel.deleteDocument(it) },
-                                onOpenPdfPicker = onRequestOpenPdfPicker
+                                onOpenPdfPicker = onRequestOpenPdfPicker,
+                                bottomContentPadding = bottomScrollPadding
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (!isExpandedScreen) {
+            DashboardBottomBar(
+                currentSection = currentSection,
+                onSelectSection = { viewModel.selectDashboardSection(it) },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
     }
 
@@ -1080,7 +1086,8 @@ private fun DocumentCollectionView(
     onShare: (DocumentEntity) -> Unit,
     onPrint: (DocumentEntity) -> Unit,
     onDelete: (DocumentEntity) -> Unit,
-    onOpenPdfPicker: () -> Unit
+    onOpenPdfPicker: () -> Unit,
+    bottomContentPadding: Dp = 18.dp
 ) {
     val boostRefreshRate = LocalRefreshRateBooster.current
 
@@ -1098,7 +1105,7 @@ private fun DocumentCollectionView(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(if (isGridView) 16.dp else 10.dp),
             flingBehavior = rememberSilkyFlingBehavior(),
             modifier = Modifier
@@ -1647,10 +1654,11 @@ private fun HistorySectionView(
     historyEntries: List<HistoryEntity>,
     headerContent: @Composable () -> Unit,
     onOpenDocId: (Long) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    bottomContentPadding: Dp = 18.dp
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp),
+        contentPadding = PaddingValues(top = 2.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         flingBehavior = rememberSilkyFlingBehavior(),
         modifier = Modifier.fillMaxSize()
@@ -1779,7 +1787,8 @@ private fun EmptyLibraryView(onOpenPdfPicker: () -> Unit) {
 @Composable
 private fun DashboardBottomBar(
     currentSection: DashboardSection,
-    onSelectSection: (DashboardSection) -> Unit
+    onSelectSection: (DashboardSection) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val sections = DashboardSection.entries
     val count = sections.size
@@ -1840,14 +1849,8 @@ private fun DashboardBottomBar(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 16.dp,
-                shape = curvyDialerShape,
-                ambientColor = Color.Black.copy(alpha = 0.25f),
-                spotColor = primaryColor.copy(alpha = 0.28f)
-            )
             .clip(curvyDialerShape)
             .background(
                 if (isDark) {
@@ -1894,7 +1897,7 @@ private fun DashboardBottomBar(
             for (t in 0..tickCount) {
                 val frac = (t.toFloat() / tickCount) * 2f - 1f // -1..1
                 val tx = w * 0.5f + frac * (w * 0.45f)
-                val curveY = (frac * frac) * archRisePx * 0.88f
+                val curveY = (frac * frac) * archRisePx * 0.94f
                 val isMajor = t % 4 == 0
                 val tickLen = if (isMajor) 6.dp.toPx() else 3.5.dp.toPx()
                 drawLine(
