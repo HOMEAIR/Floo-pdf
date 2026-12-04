@@ -73,6 +73,7 @@ import com.example.core.database.DocumentCategory
 import com.example.core.database.DocumentEntity
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.NotebookPaperStyle
+import com.example.core.database.PencilGrade
 import com.example.core.database.UserSettingsState
 import com.example.editor.PdfAnnotationCanvas
 import com.example.pdf.engine.PositionedTextLine
@@ -100,6 +101,7 @@ fun DualPdfSplitStage(
     secondaryRequiresPasswordUnlock: Boolean,
     activeSplitPane: SplitPdfPane,
     activeTool: AnnotationToolType,
+    activePencilGrade: PencilGrade = PencilGrade.B2,
     activeColorArgb: Int,
     activeStrokeWidth: Float,
     activeOpacity: Float,
@@ -142,6 +144,7 @@ fun DualPdfSplitStage(
             annotations = primaryAnnotations,
             positionedTextLines = primaryPositionedTextLines,
             activeTool = activeTool,
+            activePencilGrade = activePencilGrade,
             activeColorArgb = activeColorArgb,
             activeStrokeWidth = activeStrokeWidth,
             activeOpacity = activeOpacity,
@@ -325,6 +328,7 @@ fun DualPdfSplitStage(
                         annotations = secondaryAnnotations,
                         positionedTextLines = secondaryPositionedTextLines,
                         activeTool = activeTool,
+                        activePencilGrade = activePencilGrade,
                         activeColorArgb = activeColorArgb,
                         activeStrokeWidth = activeStrokeWidth,
                         activeOpacity = activeOpacity,
@@ -381,6 +385,7 @@ private fun SplitSinglePdfPane(
     annotations: List<AnnotationEntity>,
     positionedTextLines: List<PositionedTextLine>,
     activeTool: AnnotationToolType,
+    activePencilGrade: PencilGrade = PencilGrade.B2,
     activeColorArgb: Int,
     activeStrokeWidth: Float,
     activeOpacity: Float,
@@ -467,6 +472,7 @@ private fun SplitSinglePdfPane(
             annotations = pageAnnotations,
             positionedTextLines = positionedTextLines,
             activeTool = activeTool,
+            activePencilGrade = activePencilGrade,
             activeColorArgb = activeColorArgb,
             activeStrokeWidth = activeStrokeWidth,
             activeOpacity = activeOpacity,

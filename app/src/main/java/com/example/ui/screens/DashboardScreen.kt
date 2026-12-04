@@ -185,6 +185,7 @@ fun DashboardScreen(
     val context = LocalContext.current
     var isSearchExpanded by remember { mutableStateOf(false) }
     var showThemeSettingsSheet by remember { mutableStateOf(false) }
+    var showWordStudioLauncherSheet by remember { mutableStateOf(false) }
     var documentToRename by remember { mutableStateOf<DocumentEntity?>(null) }
 
     val compressorCategory by viewModel.compressorCategory.collectAsState()
@@ -207,7 +208,7 @@ fun DashboardScreen(
         val base = when (currentSection) {
             DashboardSection.RECENT -> documents.sortedByDescending { it.lastOpenedAt }.take(600)
             DashboardSection.ALL_PDFS -> documents.filter { it.category != DocumentCategory.WORD_DOC.name }
-            DashboardSection.WORD_DOCS -> documents.filter { it.category == DocumentCategory.WORD_DOC.name }
+            DashboardSection.NOTES -> documents.filter { it.category == DocumentCategory.NOTEBOOK.name }
             DashboardSection.STARRED -> starredDocuments
             DashboardSection.FOLDERS -> {
                 if (selectedFolder == null) documents
@@ -289,7 +290,7 @@ fun DashboardScreen(
                             // Colorful Classic Studio Action Strip
                             StudioQuickActionsRow(
                                 onOpenPdf = onRequestOpenPdfPicker,
-                                onOpenWordStudio = { viewModel.selectDashboardSection(DashboardSection.WORD_DOCS) },
+                                onOpenWordStudio = { showWordStudioLauncherSheet = true },
                                 onOpenScanner = { viewModel.navigateToScreen(AppScreen.DOCUMENT_SCANNER) },
                                 onCreateNotebook = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
                                 onImageToPdf = { viewModel.navigateToScreen(AppScreen.IMAGE_TO_PDF) },
@@ -314,10 +315,63 @@ fun DashboardScreen(
                                 )
                             }
 
+                            // Quick "+ New Notebook" banner when browsing the dedicated Note tab
+                            if (currentSection == DashboardSection.NOTES) {
+                                Surface(
+                                    onClick = { viewModel.navigateToScreen(AppScreen.CREATE_NOTEBOOK) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                                        .testTag("notes_tab_create_notebook_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(MaterialTheme.colorScheme.primary),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.EditNote,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Notepad & Notebooks",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "Create ruled, grid, dotted or Cornell study notebooks",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "New Notebook",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
                             // Google Drive-style Sort Row (Recent / Name A–Z / Largest / Progress)
                             if (currentSection != DashboardSection.HISTORY &&
-                                currentSection != DashboardSection.COMPRESSOR &&
-                                currentSection != DashboardSection.WORD_DOCS
+                                currentSection != DashboardSection.COMPRESSOR
                             ) {
                                 DocumentSortBar(
                                     currentSort = settings.documentSortOrder,
@@ -362,19 +416,6 @@ fun DashboardScreen(
                                     viewModel.saveCompressedPdfResultToLibrary(res, overwrite)
                                 },
                                 modifier = Modifier.fillMaxSize(),
-                                bottomContentPadding = bottomScrollPadding
-                            )
-                        }
-                        DashboardSection.WORD_DOCS -> {
-                            WordDocsDashboardTab(
-                                wordDocuments = filteredDocuments,
-                                headerContent = scrollableSubHeader,
-                                onCreateFromTemplate = { tpl -> viewModel.createNewWordDocument(tpl) },
-                                onImportExternalWordDoc = onRequestImportWordDoc,
-                                onOpenWordDoc = { viewModel.openWordDocument(it.id) },
-                                onToggleStar = { viewModel.toggleStarDocument(it) },
-                                onRenameDoc = { documentToRename = it },
-                                onDeleteDoc = { viewModel.deleteDocument(it) },
                                 bottomContentPadding = bottomScrollPadding
                             )
                         }
@@ -495,6 +536,49 @@ fun DashboardScreen(
             onTogglePalmRejection = { viewModel.updateStylusPalmRejection(it) },
             onDismiss = { showThemeSettingsSheet = false }
         )
+    }
+
+    // Word Studio Hub Modal (accessible via Quick Actions "Word Studio" strip)
+    if (showWordStudioLauncherSheet) {
+        val wordDocsList = remember(documents) {
+            documents.filter { it.category == DocumentCategory.WORD_DOC.name }
+                .sortedByDescending { it.lastOpenedAt }
+        }
+        FolioBottomModalPlate(
+            onDismissRequest = { showWordStudioLauncherSheet = false },
+            title = "Word Studio & Reader",
+            subtitle = "Create, view, edit & export .DOCX / PDF",
+            icon = Icons.Default.Description,
+            scrollable = false,
+            maxBodyHeight = 560.dp
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(480.dp)
+            ) {
+                WordDocsDashboardTab(
+                    wordDocuments = wordDocsList,
+                    headerContent = {},
+                    onCreateFromTemplate = { tpl ->
+                        showWordStudioLauncherSheet = false
+                        viewModel.createNewWordDocument(tpl)
+                    },
+                    onImportExternalWordDoc = {
+                        showWordStudioLauncherSheet = false
+                        onRequestImportWordDoc()
+                    },
+                    onOpenWordDoc = { doc ->
+                        showWordStudioLauncherSheet = false
+                        viewModel.openWordDocument(doc.id)
+                    },
+                    onToggleStar = { viewModel.toggleStarDocument(it) },
+                    onRenameDoc = { documentToRename = it },
+                    onDeleteDoc = { viewModel.deleteDocument(it) },
+                    bottomContentPadding = 16.dp
+                )
+            }
+        }
     }
 }
 
@@ -1988,7 +2072,7 @@ private fun DashboardBottomBar(
                     val icon = when (section) {
                         DashboardSection.RECENT -> if (selected) Icons.Default.AutoStories else Icons.Outlined.PictureAsPdf
                         DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
-                        DashboardSection.WORD_DOCS -> if (selected) Icons.Default.Description else Icons.Outlined.Description
+                        DashboardSection.NOTES -> Icons.Default.EditNote
                         DashboardSection.STARRED -> if (selected) Icons.Default.Star else Icons.Outlined.StarBorder
                         DashboardSection.FOLDERS -> if (selected) Icons.Default.Folder else Icons.Outlined.Folder
                         DashboardSection.COMPRESSOR -> Icons.Default.Compress
@@ -2126,7 +2210,7 @@ private fun DashboardNavigationRail(
             val icon = when (section) {
                 DashboardSection.RECENT -> Icons.Default.AutoStories
                 DashboardSection.ALL_PDFS -> Icons.Default.PictureAsPdf
-                DashboardSection.WORD_DOCS -> Icons.Default.Description
+                DashboardSection.NOTES -> Icons.Default.EditNote
                 DashboardSection.STARRED -> Icons.Default.Star
                 DashboardSection.FOLDERS -> Icons.Default.Folder
                 DashboardSection.COMPRESSOR -> Icons.Default.Compress

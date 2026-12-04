@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Flare
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
@@ -100,7 +101,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
+import com.example.core.database.PencilGrade
 import com.example.editor.AutoCleanLanguageMode
 import com.example.editor.MathNotesEvaluator
 import com.example.ui.theme.AnnotationAmberGold
@@ -1547,7 +1550,9 @@ fun RedmiGoogleSwitchableStudioBar(
     autoCleanEnabled: Boolean = false,
     autoCleanShortLabel: String = "Clean",
     onToggleAutoClean: (() -> Unit)? = null,
-    onOpenProPadSheet: (() -> Unit)? = null
+    onOpenProPadSheet: (() -> Unit)? = null,
+    activePencilGrade: PencilGrade = PencilGrade.B2,
+    onSelectPencilGrade: ((PencilGrade) -> Unit)? = null
 ) {
     // Determine which of the 13 base hues best matches activeColorArgb
     var selectedHueIndex by remember {
@@ -1722,7 +1727,55 @@ fun RedmiGoogleSwitchableStudioBar(
             } else {
                 // =========================================================================
                 // VIEW MODE 1: ANIMATED INSTRUMENT TRAY WITH CATCHY SHORT NAMES
+                // + Pencil Hardness / Density Grades (2H .. 12B) + Clean & Pro AFTER Note!
                 // =========================================================================
+                if (activeTool == AnnotationToolType.PENCIL && onSelectPencilGrade != null) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pencil_grade_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item(key = "pencil_grade_label") {
+                            Text(
+                                text = "Lead",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(end = 2.dp)
+                            )
+                        }
+                        items(PencilGrade.entries) { grade ->
+                            val isSel = grade == activePencilGrade
+                            Surface(
+                                onClick = { onSelectPencilGrade(grade) },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                contentColor = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .border(
+                                        width = if (isSel) 1.2.dp else 0.7.dp,
+                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(9.dp)
+                                    )
+                                    .testTag("pencil_grade_${grade.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = grade.code,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1750,13 +1803,19 @@ fun RedmiGoogleSwitchableStudioBar(
 
                     val instruments: List<Triple<AnnotationToolType, String, Color>> = listOf(
                         Triple(AnnotationToolType.SELECT, "Grab", Color(0xFF2563EB)),
-                        Triple(AnnotationToolType.PENCIL, "Pencil", Color(0xFF374151)),
-                        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", activeColor),
+                        Triple(AnnotationToolType.PINPOINT_PEN, "Pin", activeColor),
+                        Triple(AnnotationToolType.BALLPOINT_PEN, "Ball", activeColor),
+                        Triple(AnnotationToolType.GEL_PEN, "Gel", activeColor),
+                        Triple(AnnotationToolType.ROLLERBALL_PEN, "Roller", activeColor),
                         Triple(AnnotationToolType.PEN, "Pen", activeColor),
+                        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", activeColor),
+                        Triple(AnnotationToolType.BRUSH_PEN, "Brush", activeColor),
+                        Triple(AnnotationToolType.PENCIL, "Pencil", Color(0xFF374151)),
                         Triple(AnnotationToolType.MARKER, "Mark", activeColor),
                         Triple(AnnotationToolType.HIGHLIGHTER, "Glow", activeColor),
                         Triple(AnnotationToolType.ERASER, "Erase", Color(0xFF94A3B8)),
-                        Triple(AnnotationToolType.RECTANGLE, "Shape", activeColor)
+                        Triple(AnnotationToolType.RECTANGLE, "Shape", activeColor),
+                        Triple(AnnotationToolType.STICKY_NOTE, "Note", Color(0xFFF59E0B))
                     )
 
                     LazyRow(
@@ -1765,11 +1824,22 @@ fun RedmiGoogleSwitchableStudioBar(
                         verticalAlignment = Alignment.Bottom,
                         flingBehavior = rememberSilkyFlingBehavior()
                     ) {
-                        items(instruments.take(1)) { (tool, label, nibTint) ->
-                            val isSelected = activeTool == tool
+                        items(instruments) { (tool, label, nibTint) ->
+                            val isSelected = activeTool == tool ||
+                                (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
+                                    AnnotationToolType.RECTANGLE,
+                                    AnnotationToolType.CIRCLE,
+                                    AnnotationToolType.LINE,
+                                    AnnotationToolType.ARROW
+                                ))
+                            val effectiveLabel = if (tool == AnnotationToolType.PENCIL && isSelected) {
+                                activePencilGrade.code
+                            } else {
+                                label
+                            }
                             RedmiInstrumentNibItem(
                                 tool = tool,
-                                label = label,
+                                label = effectiveLabel,
                                 nibColor = nibTint,
                                 isSelected = isSelected,
                                 onClick = { onSelectTool(tool) }
@@ -1860,22 +1930,6 @@ fun RedmiGoogleSwitchableStudioBar(
                                     }
                                 }
                             }
-                        }
-                        items(instruments.drop(1)) { (tool, label, nibTint) ->
-                            val isSelected = activeTool == tool ||
-                                (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
-                                    AnnotationToolType.RECTANGLE,
-                                    AnnotationToolType.CIRCLE,
-                                    AnnotationToolType.LINE,
-                                    AnnotationToolType.ARROW
-                                ))
-                            RedmiInstrumentNibItem(
-                                tool = tool,
-                                label = label,
-                                nibColor = nibTint,
-                                isSelected = isSelected,
-                                onClick = { onSelectTool(tool) }
-                            )
                         }
                     }
                 }
@@ -2092,6 +2146,125 @@ private fun RedmiInstrumentNibItem(
                         drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left + boxW - sq * 0.5f, top - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
                         drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left - sq * 0.5f, top + boxH - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
                         drawRect(Color(0xFF2563EB), androidx.compose.ui.geometry.Offset(left + boxW - sq * 0.5f, top + boxH - sq * 0.5f), androidx.compose.ui.geometry.Size(sq, sq))
+                    }
+                    AnnotationToolType.PINPOINT_PEN -> {
+                        // Ultra-fine Micro-Needle Drafting Nib (0.25mm technical collar)
+                        drawLine(
+                            color = nibColor,
+                            start = androidx.compose.ui.geometry.Offset(cx, h * 0.03f),
+                            end = androidx.compose.ui.geometry.Offset(cx, h * 0.26f),
+                            strokeWidth = 2.2f
+                        )
+                        drawRoundRect(
+                            color = Color(0xFF94A3B8),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.14f, h * 0.26f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.28f, h * 0.20f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                        )
+                        drawRoundRect(
+                            color = Color(0xFF1E293B),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.20f, h * 0.46f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.40f, h * 0.54f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                        drawCircle(color = nibColor, radius = 2.4f, center = androidx.compose.ui.geometry.Offset(cx, h * 0.74f))
+                    }
+                    AnnotationToolType.BALLPOINT_PEN -> {
+                        // Sleek Metal Cone Ballpoint with Colored Grip
+                        val cone = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.06f)
+                            lineTo(cx - w * 0.18f, h * 0.40f)
+                            lineTo(cx + w * 0.18f, h * 0.40f)
+                            close()
+                        }
+                        drawPath(cone, color = Color(0xFFCBD5E1))
+                        drawCircle(color = nibColor, radius = 2.5f, center = androidx.compose.ui.geometry.Offset(cx, h * 0.07f))
+                        drawRoundRect(
+                            color = nibColor,
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.22f, h * 0.40f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.60f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                    }
+                    AnnotationToolType.GEL_PEN -> {
+                        // Vivid Translucent Gel Ink Tube
+                        val tipPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.05f)
+                            lineTo(cx - w * 0.20f, h * 0.42f)
+                            lineTo(cx + w * 0.20f, h * 0.42f)
+                            close()
+                        }
+                        drawPath(tipPath, color = nibColor)
+                        drawRoundRect(
+                            color = Color(0xFFE0F2FE),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.24f, h * 0.42f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.58f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(5f, 5f)
+                        )
+                        drawRoundRect(
+                            color = nibColor.copy(alpha = 0.85f),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.11f, h * 0.48f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.46f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                        )
+                    }
+                    AnnotationToolType.ROLLERBALL_PEN -> {
+                        // Fluid Wet Rollerball Nib with Chrome Band
+                        val tip = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.05f)
+                            lineTo(cx - w * 0.19f, h * 0.46f)
+                            lineTo(cx + w * 0.19f, h * 0.46f)
+                            close()
+                        }
+                        drawPath(tip, color = nibColor)
+                        drawRoundRect(
+                            color = Color(0xFF94A3B8),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.24f, h * 0.46f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.11f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                        )
+                        drawRoundRect(
+                            color = Color(0xFF334155),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.24f, h * 0.57f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.43f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                    }
+                    AnnotationToolType.BRUSH_PEN -> {
+                        // Tapered Calligraphic Brush Bristles
+                        val bristles = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx, h * 0.02f)
+                            quadraticTo(cx - w * 0.30f, h * 0.32f, cx - w * 0.18f, h * 0.52f)
+                            lineTo(cx + w * 0.18f, h * 0.52f)
+                            quadraticTo(cx + w * 0.30f, h * 0.32f, cx, h * 0.02f)
+                            close()
+                        }
+                        drawPath(bristles, color = nibColor)
+                        drawRoundRect(
+                            color = Color(0xFFD97706),
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - w * 0.22f, h * 0.52f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.48f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                    }
+                    AnnotationToolType.STICKY_NOTE -> {
+                        // Folded-Corner Sticky Note Icon
+                        val notePath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx - w * 0.32f, h * 0.16f)
+                            lineTo(cx + w * 0.32f, h * 0.16f)
+                            lineTo(cx + w * 0.32f, h * 0.64f)
+                            lineTo(cx + w * 0.10f, h * 0.84f)
+                            lineTo(cx - w * 0.32f, h * 0.84f)
+                            close()
+                        }
+                        drawPath(notePath, color = Color(0xFFFEF08A))
+                        val foldPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx + w * 0.10f, h * 0.84f)
+                            lineTo(cx + w * 0.10f, h * 0.64f)
+                            lineTo(cx + w * 0.32f, h * 0.64f)
+                            close()
+                        }
+                        drawPath(foldPath, color = Color(0xFFEAB308))
                     }
                     else -> {
                         // Smart Geometric Shape Triangle

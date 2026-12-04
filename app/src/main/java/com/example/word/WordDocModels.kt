@@ -190,6 +190,26 @@ data class WordTextSpan(
     }
 }
 
+fun isWordDarkColorArgb(argb: Int): Boolean {
+    val alpha = (argb ushr 24) and 0xFF
+    if (alpha < 110) return false
+    val r = ((argb ushr 16) and 0xFF) / 255f
+    val g = ((argb ushr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    val luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b
+    return luminance < 0.50f
+}
+
+data class WordTableCell(
+    val text: String = "",
+    val spans: List<WordTextSpan> = emptyList(),
+    val bgColorArgb: Int? = null,
+    val borderColorArgb: Int? = null,
+    val alignment: WordTextAlign = WordTextAlign.LEFT,
+    val colSpan: Int = 1,
+    val isHeader: Boolean = false
+)
+
 data class WordParagraph(
     val id: Long = nextWordParagraphId(),
     val text: String = "",
@@ -205,10 +225,31 @@ data class WordParagraph(
     val imagePath: String? = null,
     val imageAspectRatio: Float = 1.33f,
     val imageWidthFraction: Float = 0.85f,
-    val tableRows: List<List<String>>? = null
+    val tableRows: List<List<String>>? = null,
+    val bgColorArgb: Int? = null,
+    val borderColorArgb: Int? = null,
+    val borderLeftColorArgb: Int? = null,
+    val spaceBeforeDp: Float? = null,
+    val spaceAfterDp: Float? = null,
+    val richTableRows: List<List<WordTableCell>>? = null,
+    val tableColumnWeights: List<Float>? = null,
+    val tableBorderColorArgb: Int? = null
 ) {
     val isRichTextParagraph: Boolean
-        get() = imagePath == null && tableRows == null && !isHorizontalRule
+        get() = imagePath == null && tableRows == null && richTableRows == null && !isHorizontalRule
+
+    fun effectiveRichTableRows(): List<List<WordTableCell>>? {
+        if (richTableRows != null) return richTableRows
+        val raw = tableRows ?: return null
+        return raw.mapIndexed { rIdx, row ->
+            row.map { cellText ->
+                WordTableCell(
+                    text = cellText,
+                    isHeader = (rIdx == 0)
+                )
+            }
+        }
+    }
 }
 
 data class WordDocumentStats(
@@ -237,11 +278,12 @@ data class WordDocumentData(
                 chars += p.text.length
                 words += p.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
             }
-            p.tableRows?.forEach { row ->
+            val tableSource = p.effectiveRichTableRows()
+            tableSource?.forEach { row ->
                 row.forEach { cell ->
-                    if (cell.isNotBlank()) {
-                        chars += cell.length
-                        words += cell.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                    if (cell.text.isNotBlank()) {
+                        chars += cell.text.length
+                        words += cell.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
                     }
                 }
             }
@@ -434,20 +476,31 @@ object WordSpanTransform {
         paragraph: WordParagraph,
         paperTheme: WordPaperTheme,
         defaultFont: WordFontOption,
-        searchQuery: String = ""
+        searchQuery: String = "",
+        zoomScale: Float = 1.0f,
+        overrideBaseColorArgb: Int? = null
     ): AnnotatedString {
         val text = paragraph.text
         val baseFont = if (paragraph.style == WordParagraphStyle.CODE) WordFontOption.JETBRAINS_MONO else defaultFont
-        val baseColor = when (paragraph.style) {
-            WordParagraphStyle.SUBTITLE, WordParagraphStyle.QUOTE -> Color(paperTheme.defaultTextColorArgb).copy(alpha = 0.78f)
-            else -> Color(paperTheme.defaultTextColorArgb)
+        val resolvedDefaultColor = overrideBaseColorArgb
+            ?: if (paragraph.bgColorArgb != null && isWordDarkColorArgb(paragraph.bgColorArgb)) {
+                0xFFFFFFFF.toInt()
+            } else {
+                paperTheme.defaultTextColorArgb
+            }
+        val baseColor = when {
+            overrideBaseColorArgb != null -> Color(overrideBaseColorArgb)
+            paragraph.bgColorArgb != null && isWordDarkColorArgb(paragraph.bgColorArgb) -> Color.White
+            paragraph.style == WordParagraphStyle.SUBTITLE || paragraph.style == WordParagraphStyle.QUOTE ->
+                Color(resolvedDefaultColor).copy(alpha = 0.78f)
+            else -> Color(resolvedDefaultColor)
         }
         return buildAnnotatedString {
             append(text)
             addStyle(
                 SpanStyle(
                     fontFamily = baseFont.composeFontFamily(),
-                    fontSize = paragraph.style.defaultSizeSp.sp,
+                    fontSize = (paragraph.style.defaultSizeSp * zoomScale).sp,
                     fontWeight = if (paragraph.style.defaultBold) FontWeight.Bold else FontWeight.Normal,
                     fontStyle = if (paragraph.style.defaultItalic) FontStyle.Italic else FontStyle.Normal,
                     color = baseColor
@@ -472,7 +525,79 @@ object WordSpanTransform {
                         textDecoration = deco,
                         color = sp.colorArgb?.let { Color(it) } ?: Color.Unspecified,
                         background = sp.highlightArgb?.let { Color(it) } ?: Color.Unspecified,
-                        fontSize = sp.fontSizeSp?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+                        fontSize = sp.fontSizeSp?.let { (it * zoomScale).sp } ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+                        fontFamily = sp.fontFamily?.composeFontFamily()
+                    ),
+                    start = sp.start,
+                    end = sp.end
+                )
+            }
+            if (searchQuery.isNotBlank() && text.isNotEmpty()) {
+                var idx = text.indexOf(searchQuery, ignoreCase = true)
+                while (idx >= 0) {
+                    val end = (idx + searchQuery.length).coerceAtMost(text.length)
+                    addStyle(
+                        SpanStyle(
+                            background = Color(0xFFFFD54F),
+                            color = Color(0xFF18181B),
+                            fontWeight = FontWeight.Bold
+                        ),
+                        start = idx,
+                        end = end
+                    )
+                    idx = text.indexOf(searchQuery, startIndex = end.coerceAtLeast(idx + 1), ignoreCase = true)
+                }
+            }
+        }
+    }
+
+    fun buildStyledCellAnnotatedString(
+        cell: WordTableCell,
+        paperTheme: WordPaperTheme,
+        defaultFont: WordFontOption,
+        searchQuery: String = "",
+        zoomScale: Float = 1.0f
+    ): AnnotatedString {
+        val text = cell.text
+        val darkBg = cell.bgColorArgb?.let { isWordDarkColorArgb(it) } == true
+        val baseColor = if (darkBg) Color.White else Color(paperTheme.defaultTextColorArgb)
+        val hasExplicitBoldSpans = cell.spans.any { it.isBold }
+        val defaultWeight = if (cell.isHeader && !hasExplicitBoldSpans) FontWeight.Bold else FontWeight.Normal
+
+        return buildAnnotatedString {
+            append(text)
+            addStyle(
+                SpanStyle(
+                    fontFamily = defaultFont.composeFontFamily(),
+                    fontSize = (11f * zoomScale).sp,
+                    fontWeight = defaultWeight,
+                    color = baseColor
+                ),
+                start = 0,
+                end = text.length
+            )
+            val norm = normalizeSpans(cell.spans, text.length)
+            for (sp in norm) {
+                val deco = when {
+                    sp.isUnderline && sp.isStrikethrough -> TextDecoration.combine(
+                        listOf(TextDecoration.Underline, TextDecoration.LineThrough)
+                    )
+                    sp.isUnderline -> TextDecoration.Underline
+                    sp.isStrikethrough -> TextDecoration.LineThrough
+                    else -> TextDecoration.None
+                }
+                val safeSpanColor = sp.colorArgb?.let { c ->
+                    // Guard against invisible dark-on-dark if a theme defaulted ink to black on a dark shaded cell
+                    if (darkBg && isWordDarkColorArgb(c)) Color.White else Color(c)
+                } ?: Color.Unspecified
+                addStyle(
+                    SpanStyle(
+                        fontWeight = if (sp.isBold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (sp.isItalic) FontStyle.Italic else null,
+                        textDecoration = deco,
+                        color = safeSpanColor,
+                        background = sp.highlightArgb?.let { Color(it) } ?: Color.Unspecified,
+                        fontSize = sp.fontSizeSp?.let { (it * zoomScale).sp } ?: androidx.compose.ui.unit.TextUnit.Unspecified,
                         fontFamily = sp.fontFamily?.composeFontFamily()
                     ),
                     start = sp.start,

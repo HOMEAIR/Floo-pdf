@@ -257,16 +257,20 @@ object FolioClipboardTransform {
                 (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
             val halfW = if (isCentered) 0.16f * ann.scaleFactor else 0f
             val halfH = if (isCentered) 0.08f * ann.scaleFactor else 0f
+            val stickySize = if (ann.toolType == AnnotationToolType.STICKY_NOTE.name) {
+                com.example.core.database.StickyNotePayload.decode(ann.textContent, ann.colorArgb)
+                    .computeBoxSizeNorm(ann.scaleFactor)
+            } else null
             val extraW = when {
                 is2PtText -> 0f
                 ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.42f * ann.scaleFactor
-                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+                stickySize != null -> stickySize.first
                 else -> 0f
             }
             val extraH = when {
                 is2PtText -> 0f
                 ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.05f * ann.scaleFactor
-                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.11f * ann.scaleFactor
+                stickySize != null -> stickySize.second
                 else -> 0f
             }
             minX = min(minX, pts.minOf { it.x } - halfW)

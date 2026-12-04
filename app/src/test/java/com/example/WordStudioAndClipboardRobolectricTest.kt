@@ -422,5 +422,181 @@ class WordStudioAndClipboardRobolectricTest {
         assertTrue("Expected >= 520 recent records, got ${observedHistory.size}", observedHistory.size >= 520)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
+
+    @Test
+    fun `pencil grades dedicated pen tools sticky note wire binding stamp shapes and Note tab work properly`() {
+        // 1. Pencil grades scale darkness & width monotonically from 2H to 12B
+        val h2 = com.example.core.database.PencilGrade.H2
+        val b6 = com.example.core.database.PencilGrade.B6
+        val b8 = com.example.core.database.PencilGrade.B8
+        val b12 = com.example.core.database.PencilGrade.B12
+        assertTrue(b12.alphaMult > b8.alphaMult && b8.alphaMult > b6.alphaMult && b6.alphaMult > h2.alphaMult)
+        assertTrue(b12.widthMult > h2.widthMult)
+        assertTrue(b12.grainDensity > h2.grainDensity)
+
+        // 2. Dedicated Pen family tools
+        val penTools = listOf(
+            AnnotationToolType.PINPOINT_PEN,
+            AnnotationToolType.BALLPOINT_PEN,
+            AnnotationToolType.GEL_PEN,
+            AnnotationToolType.ROLLERBALL_PEN,
+            AnnotationToolType.PEN,
+            AnnotationToolType.FOUNTAIN_PEN,
+            AnnotationToolType.BRUSH_PEN
+        )
+        assertTrue(penTools.all { it.isPenFamilyTool && it.isFreehandInkTool })
+        assertFalse(AnnotationToolType.STICKY_NOTE.isFreehandInkTool)
+
+        // 3. Compact StickyNotePayload & wire gate binding round-trip
+        val tinyBox = com.example.core.database.StickyNotePayload(text = "hhiiii").computeBoxSizeNorm(1.0f)
+        assertTrue("Compact short sticky note should stay small, got w=${tinyBox.first}, h=${tinyBox.second}", tinyBox.first <= 0.16f && tinyBox.second <= 0.12f)
+
+        val wiredSticky = com.example.core.database.StickyNotePayload(
+            text = "Key Formula",
+            bgColorArgb = 0xFF0F172A.toInt(),
+            textColorArgb = 0xFFFFFFFF.toInt(),
+            shape = com.example.core.database.StickyNoteShape.CALLOUT,
+            hasConnector = true,
+            anchorXNorm = 0.24f,
+            anchorYNorm = 0.58f,
+            boundLinePreview = "E = 4pi^2 p n^2"
+        )
+        val encodedSticky = wiredSticky.encode()
+        val decodedSticky = com.example.core.database.StickyNotePayload.decode(encodedSticky)
+        assertEquals("Key Formula", decodedSticky.text)
+        assertEquals(0xFF0F172A.toInt(), decodedSticky.bgColorArgb)
+        assertEquals(0xFFFFFFFF.toInt(), decodedSticky.textColorArgb)
+        assertEquals(com.example.core.database.StickyNoteShape.CALLOUT, decodedSticky.shape)
+        assertTrue(decodedSticky.hasConnector)
+        assertEquals(0.24f, decodedSticky.anchorXNorm, 0.001f)
+        assertEquals(0.58f, decodedSticky.anchorYNorm, 0.001f)
+        assertEquals("E = 4pi^2 p n^2", decodedSticky.boundLinePreview)
+
+        // 4. StampPayload frameShape round-trip
+        val stamp = com.example.core.database.StampPayload(
+            label = "REVIEWED",
+            subLabel = "04 Dec 2026",
+            frameShape = com.example.core.database.StampFrameShape.PILL
+        )
+        val decodedStamp = com.example.core.database.StampPayload.decode(stamp.encode())
+        assertEquals("REVIEWED", decodedStamp.label)
+        assertEquals("04 Dec 2026", decodedStamp.subLabel)
+        assertEquals(com.example.core.database.StampFrameShape.PILL, decodedStamp.frameShape)
+
+        // 5. Bottom navigation uses Note tab in place of Word tab
+        val sections = com.example.viewmodel.DashboardSection.entries
+        assertTrue(sections.any { it == com.example.viewmodel.DashboardSection.NOTES && it.title == "Note" })
+    }
+
+    @Test
+    fun `rich docx executive banner kpi cards proportional table and json pdf export preserve design fidelity`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        val richDoc = WordDocumentData(
+            title = "HomAir Executive Report",
+            paragraphs = listOf(
+                WordParagraph(
+                    text = "1. EXECUTIVE OVERVIEW & ECOSYSTEM ARCHITECTURE",
+                    style = WordParagraphStyle.H1,
+                    bgColorArgb = 0xFF0F172A.toInt(),
+                    borderLeftColorArgb = 0xFFEA580C.toInt(),
+                    spans = listOf(
+                        WordTextSpan(0, 44, isBold = true, colorArgb = 0xFFFFFFFF.toInt(), fontSizeSp = 13f)
+                    )
+                ),
+                WordParagraph(isHorizontalRule = true, borderColorArgb = 0xFFCBD5E1.toInt()),
+                WordParagraph(
+                    richTableRows = listOf(
+                        listOf(
+                            com.example.word.WordTableCell(
+                                text = "4 PLATFORMS\nMobile, TV, Web",
+                                spans = listOf(
+                                    WordTextSpan(0, 11, isBold = true, colorArgb = 0xFFFFFFFF.toInt(), fontSizeSp = 12f),
+                                    WordTextSpan(12, 27, colorArgb = 0xFFFFFFFF.toInt(), fontSizeSp = 9f)
+                                ),
+                                bgColorArgb = 0xFFEA580C.toInt(),
+                                alignment = WordTextAlign.CENTER,
+                                isHeader = true
+                            ),
+                            com.example.word.WordTableCell(
+                                text = "LOW-RAM READY\nExoPlayer Engine",
+                                spans = listOf(
+                                    WordTextSpan(0, 13, isBold = true, colorArgb = 0xFFFFFFFF.toInt(), fontSizeSp = 12f),
+                                    WordTextSpan(14, 30, colorArgb = 0xFFCBD5E1.toInt(), fontSizeSp = 9f)
+                                ),
+                                bgColorArgb = 0xFF0F172A.toInt(),
+                                alignment = WordTextAlign.CENTER,
+                                isHeader = true
+                            ),
+                            com.example.word.WordTableCell(
+                                text = "100% COMPLIANT\nPlay Policy Safe",
+                                spans = listOf(
+                                    WordTextSpan(0, 14, isBold = true, colorArgb = 0xFF0F172A.toInt(), fontSizeSp = 12f)
+                                ),
+                                bgColorArgb = 0xFFF1F5F9.toInt(),
+                                alignment = WordTextAlign.CENTER,
+                                isHeader = true
+                            )
+                        )
+                    ),
+                    tableColumnWeights = listOf(1f, 1f, 1f),
+                    tableBorderColorArgb = 0
+                ),
+                WordParagraph(
+                    richTableRows = listOf(
+                        listOf(
+                            com.example.word.WordTableCell("Product Line", bgColorArgb = 0xFFEA580C.toInt(), isHeader = true),
+                            com.example.word.WordTableCell("Core Experience & Differentiation", bgColorArgb = 0xFFEA580C.toInt(), isHeader = true)
+                        ),
+                        listOf(
+                            com.example.word.WordTableCell("HomAir Mobile"),
+                            com.example.word.WordTableCell("Dynamic seasonal themes & adaptive low-RAM playback.")
+                        )
+                    ),
+                    tableColumnWeights = listOf(1f, 2.8f)
+                )
+            )
+        )
+
+        // JSON round-trip preserves rich banners, KPI cards & proportional weights
+        val jsonFile = File(context.cacheDir, "rich_report_roundtrip.foliodoc")
+        assertTrue(WordDocEngine.saveWordDocJson(jsonFile, richDoc))
+        val jsonLoaded = WordDocEngine.loadWordDocJson(jsonFile)!!
+        assertEquals(0xFF0F172A.toInt(), jsonLoaded.paragraphs[0].bgColorArgb)
+        assertEquals(0xFFEA580C.toInt(), jsonLoaded.paragraphs[0].borderLeftColorArgb)
+        assertEquals(0, jsonLoaded.paragraphs[2].tableBorderColorArgb)
+        assertEquals(0xFFEA580C.toInt(), jsonLoaded.paragraphs[2].richTableRows!![0][0].bgColorArgb)
+        assertEquals(WordTextAlign.CENTER, jsonLoaded.paragraphs[2].richTableRows!![0][0].alignment)
+        assertEquals(2.8f, jsonLoaded.paragraphs[3].tableColumnWeights!![1], 0.05f)
+
+        // DOCX export & re-import preserves banners, KPI cell colors, center alignments, and proportional tblGrid
+        val baos = ByteArrayOutputStream()
+        WordDocEngine.exportToDocxStream(richDoc, baos)
+        val reimported = WordDocEngine.parseDocxBytes(context, baos.toByteArray(), "HomAir Report")!!
+        val banner = reimported.paragraphs.first { it.text.contains("EXECUTIVE OVERVIEW") }
+        assertEquals(0xFF0F172A.toInt(), banner.bgColorArgb)
+        assertEquals(0xFFEA580C.toInt(), banner.borderLeftColorArgb)
+
+        val kpiPara = reimported.paragraphs.first { (it.richTableRows?.firstOrNull()?.size ?: 0) == 3 }
+        assertEquals(0xFFEA580C.toInt(), kpiPara.richTableRows!![0][0].bgColorArgb)
+        assertEquals(0xFF0F172A.toInt(), kpiPara.richTableRows!![0][1].bgColorArgb)
+        assertEquals(0xFFF1F5F9.toInt(), kpiPara.richTableRows!![0][2].bgColorArgb)
+        assertEquals(WordTextAlign.CENTER, kpiPara.richTableRows!![0][0].alignment)
+        assertTrue(kpiPara.richTableRows!![0][0].text.contains("Mobile, TV, Web"))
+
+        val matrixPara = reimported.paragraphs.last { it.richTableRows != null }
+        val w = matrixPara.tableColumnWeights!!
+        assertTrue("Second column should be much wider than first: $w", w[1] > w[0] * 2.0f)
+
+        // Vector PDF export renders rich doc without failing
+        val outPdf = File(context.cacheDir, "rich_homair_report.pdf")
+        val exported = WordDocEngine.exportToPdfFile(context, reimported, outPdf)
+        assertNotNull(exported)
+        assertTrue(exported!!.exists() && exported.length() > 1000L)
+        jsonFile.delete()
+        outPdf.delete()
+        Unit
+    }
 }
+
 

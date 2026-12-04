@@ -129,11 +129,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.example.R
+import com.example.core.database.AnnotationEntity
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
+import com.example.core.database.StampFrameShape
+import com.example.core.database.StampPayload
 import com.example.core.database.StampStyle
+import com.example.core.database.StickyNotePayload
+import com.example.core.database.StickyNoteShape
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import com.example.core.database.TextEditAlignment
@@ -175,7 +180,8 @@ data class PendingTextLineEdit(
     val bgFeatherPad: Float = 1.0f,
     val highlightColorArgb: Int = 0,
     val wordStyles: List<WordStyleOverride> = emptyList(),
-    val isRichTextBox: Boolean = false
+    val isRichTextBox: Boolean = false,
+    val targetPageIndex: Int? = null
 )
 
 data class TextEditSaveResult(
@@ -1093,9 +1099,11 @@ fun StampPickerDialog(
     initialStyle: StampStyle,
     initialLabel: String,
     initialIncludeDate: Boolean,
+    initialFrameShape: StampFrameShape = StampFrameShape.RECTANGLE,
+    initialColorArgb: Int? = null,
     customStampFiles: List<File> = emptyList(),
     activeCustomStampPath: String? = null,
-    onApplyStampConfig: (StampStyle, String, Boolean) -> Unit,
+    onApplyStampConfig: (StampStyle, String, Boolean, StampFrameShape, Int) -> Unit,
     onSelectCustomStamp: (String) -> Unit = {},
     onSaveCustomStamp: (File, String) -> Unit = { _, _ -> },
     onDeleteCustomStamp: (File) -> Unit = {},
@@ -1104,6 +1112,10 @@ fun StampPickerDialog(
     var selectedStyle by remember { mutableStateOf(initialStyle) }
     var customLabel by remember { mutableStateOf(initialLabel) }
     var includeDate by remember { mutableStateOf(initialIncludeDate) }
+    var selectedShape by remember { mutableStateOf(initialFrameShape) }
+    var stampColorArgb by remember {
+        mutableIntStateOf(initialColorArgb ?: initialStyle.defaultColorArgb)
+    }
     var pendingUploadUri by remember { mutableStateOf<Uri?>(null) }
 
     val pickStampImageLauncher = rememberLauncherForActivityResult(
@@ -1135,7 +1147,7 @@ fun StampPickerDialog(
                 }
                 Button(
                     onClick = {
-                        onApplyStampConfig(selectedStyle, customLabel, includeDate)
+                        onApplyStampConfig(selectedStyle, customLabel, includeDate, selectedShape, stampColorArgb)
                         onDismiss()
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -1268,32 +1280,42 @@ fun StampPickerDialog(
 
                 // Live Built-In Rubber Stamp Preview Box
                 Text("Built-In Rubber Stamp", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                val previewShape = when (selectedShape) {
+                    StampFrameShape.RECTANGLE -> RoundedCornerShape(8.dp)
+                    StampFrameShape.PILL -> RoundedCornerShape(50)
+                    StampFrameShape.CIRCLE -> CircleShape
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(78.dp)
+                        .height(if (selectedShape == StampFrameShape.CIRCLE) 104.dp else 78.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(selectedStyle.defaultColorArgb).copy(alpha = 0.1f),
-                        modifier = Modifier.border(
-                            2.dp,
-                            Color(selectedStyle.defaultColorArgb),
-                            RoundedCornerShape(8.dp)
-                        )
+                        shape = previewShape,
+                        color = Color(stampColorArgb).copy(alpha = 0.1f),
+                        modifier = Modifier
+                            .then(if (selectedShape == StampFrameShape.CIRCLE) Modifier.size(90.dp) else Modifier)
+                            .border(
+                                2.dp,
+                                Color(stampColorArgb),
+                                previewShape
+                            )
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                            modifier = Modifier
+                                .then(if (selectedShape == StampFrameShape.CIRCLE) Modifier.fillMaxSize() else Modifier)
+                                .padding(horizontal = if (selectedShape == StampFrameShape.CIRCLE) 6.dp else 18.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Text(
                                 text = customLabel.ifBlank { selectedStyle.defaultText }.uppercase(Locale.US),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = if (selectedShape == StampFrameShape.CIRCLE) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color(selectedStyle.defaultColorArgb),
+                                color = Color(stampColorArgb),
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -1301,7 +1323,7 @@ fun StampPickerDialog(
                                 Text(
                                     text = dateStr,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(selectedStyle.defaultColorArgb),
+                                    color = Color(stampColorArgb),
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1317,6 +1339,7 @@ fun StampPickerDialog(
                             selected = selectedStyle == style,
                             onClick = {
                                 selectedStyle = style
+                                stampColorArgb = style.defaultColorArgb
                                 if (style != StampStyle.CUSTOM) {
                                     customLabel = style.defaultText
                                 }
@@ -1330,6 +1353,45 @@ fun StampPickerDialog(
                                         .background(Color(style.defaultColorArgb))
                                 )
                             }
+                        )
+                    }
+                }
+
+                // Frame Shape Selector
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StampFrameShape.entries.forEach { shapeOpt ->
+                        FilterChip(
+                            selected = selectedShape == shapeOpt,
+                            onClick = { selectedShape = shapeOpt },
+                            label = { Text(shapeOpt.displayName, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Stamp Color Swatches
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(
+                        listOf(
+                            0xFF15803D.toInt(), 0xFFDC2626.toInt(), 0xFF2563EB.toInt(),
+                            0xFFEA580C.toInt(), 0xFF7C3AED.toInt(), 0xFF0F766E.toInt(),
+                            0xFF1C1917.toInt(), 0xFFBE185D.toInt()
+                        )
+                    ) { col ->
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(col))
+                                .border(
+                                    width = if (stampColorArgb == col) 2.5.dp else 1.dp,
+                                    color = if (stampColorArgb == col) MaterialTheme.colorScheme.onSurface else Color.White,
+                                    shape = CircleShape
+                                )
+                                .clickable { stampColorArgb = col }
                         )
                     }
                 }
@@ -2138,3 +2200,623 @@ fun CleanReflowTextReaderSheet(
         }
     }
 }
+
+/**
+ * Full Sticky Note Studio Dialog (Create & Post-Placement Edit):
+ * - Auto-fit compact box around short text + adjustable size scale & opacity
+ * - 8 pastel/vivid note backgrounds, 6 ink text colors, 7 geometric shapes
+ * - Logic-Gate Wire Binding to any PDF text line on the page
+ */
+@Composable
+fun StickyNoteEditorDialog(
+    initialPayload: StickyNotePayload,
+    initialScale: Float = 1.0f,
+    initialOpacity: Float = 0.96f,
+    isEditingExisting: Boolean = false,
+    pageIndexLabel: Int = 1,
+    bindableLines: List<PositionedTextLine> = emptyList(),
+    onSave: (payload: StickyNotePayload, scaleFactor: Float, opacity: Float) -> Unit,
+    onDeleteExisting: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    var noteText by remember(initialPayload) { mutableStateOf(initialPayload.text) }
+    var bgColorArgb by remember(initialPayload) { mutableIntStateOf(initialPayload.bgColorArgb) }
+    var textColorArgb by remember(initialPayload) { mutableIntStateOf(initialPayload.textColorArgb) }
+    var shape by remember(initialPayload) { mutableStateOf(initialPayload.shape) }
+    var scaleFactor by remember(initialScale) { mutableFloatStateOf(initialScale.coerceIn(0.6f, 2.5f)) }
+    var opacity by remember(initialOpacity) { mutableFloatStateOf(initialOpacity.coerceIn(0.25f, 1.0f)) }
+    var hasConnector by remember(initialPayload) { mutableStateOf(initialPayload.hasConnector) }
+    var anchorXNorm by remember(initialPayload) { mutableFloatStateOf(initialPayload.anchorXNorm) }
+    var anchorYNorm by remember(initialPayload) { mutableFloatStateOf(initialPayload.anchorYNorm) }
+    var connectorColorArgb by remember(initialPayload) { mutableIntStateOf(initialPayload.connectorColorArgb) }
+    var boundLinePreview by remember(initialPayload) { mutableStateOf(initialPayload.boundLinePreview) }
+    var boxWidthNorm by remember(initialPayload) { mutableStateOf(initialPayload.boxWidthNorm) }
+    var boxHeightNorm by remember(initialPayload) { mutableStateOf(initialPayload.boxHeightNorm) }
+
+    val noteBgPalette = listOf(
+        0xFFFEF08A.toInt(), // Classic Yellow
+        0xFFFDE68A.toInt(), // Warm Amber
+        0xFFBBF7D0.toInt(), // Mint Green
+        0xFFBFDBFE.toInt(), // Sky Blue
+        0xFFE9D5FF.toInt(), // Lavender
+        0xFFFBCFE8.toInt(), // Rose Pink
+        0xFFFECACA.toInt(), // Soft Coral
+        0xFF1E293B.toInt()  // Slate Dark
+    )
+    val noteTextPalette = listOf(
+        0xFF1C1917.toInt(), // Charcoal
+        0xFF1E3A8A.toInt(), // Deep Navy
+        0xFFB91C1C.toInt(), // Crimson
+        0xFF065F46.toInt(), // Forest Green
+        0xFF5B21B6.toInt(), // Royal Violet
+        0xFFFFFFFF.toInt()  // White Ink
+    )
+    val wireColors = listOf(
+        0xFF2563EB.toInt(),
+        0xFFDC2626.toInt(),
+        0xFF059669.toInt(),
+        0xFFEA580C.toInt(),
+        0xFF7C3AED.toInt(),
+        0xFF111827.toInt()
+    )
+
+    FolioBottomModalPlate(
+        onDismissRequest = onDismiss,
+        title = if (isEditingExisting) "Edit Sticky Note" else "New Sticky Note",
+        subtitle = "Page $pageIndexLabel · Shape, colors & logic-gate link",
+        icon = Icons.Default.Edit,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isEditingExisting && onDeleteExisting != null) {
+                    OutlinedButton(
+                        onClick = onDeleteExisting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("sticky_note_delete_button")
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = "Delete note",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                Button(
+                    onClick = {
+                        val trimmed = noteText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onSave(
+                                StickyNotePayload(
+                                    text = trimmed,
+                                    bgColorArgb = bgColorArgb,
+                                    textColorArgb = textColorArgb,
+                                    shape = shape,
+                                    boxWidthNorm = boxWidthNorm,
+                                    boxHeightNorm = boxHeightNorm,
+                                    hasConnector = hasConnector,
+                                    anchorXNorm = anchorXNorm,
+                                    anchorYNorm = anchorYNorm,
+                                    connectorColorArgb = connectorColorArgb,
+                                    boundLinePreview = boundLinePreview
+                                ),
+                                scaleFactor,
+                                opacity
+                            )
+                        }
+                    },
+                    enabled = noteText.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.35f).testTag("annotation_text_confirm")
+                ) {
+                    Text(
+                        if (isEditingExisting) "Update" else "Place Note",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    ) {
+        // Live Sticky Preview Card
+        val previewShape = when (shape) {
+            StickyNoteShape.FOLDED, StickyNoteShape.RECTANGLE -> RoundedCornerShape(6.dp)
+            StickyNoteShape.ROUNDED, StickyNoteShape.CALLOUT -> RoundedCornerShape(14.dp)
+            StickyNoteShape.PILL -> RoundedCornerShape(50)
+            StickyNoteShape.CIRCLE -> CircleShape
+            StickyNoteShape.HEXAGON -> RoundedCornerShape(18.dp)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                .padding(vertical = 10.dp, horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = previewShape,
+                color = Color(bgColorArgb).copy(alpha = opacity),
+                shadowElevation = 4.dp,
+                modifier = Modifier.border(
+                    1.2.dp,
+                    if (hasConnector) Color(connectorColorArgb) else Color.Black.copy(alpha = 0.2f),
+                    previewShape
+                )
+            ) {
+                Text(
+                    text = noteText.ifBlank { "Sample note" },
+                    color = Color(textColorArgb),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Note Text Field
+        FolioPlateSectionCard {
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = {
+                    noteText = it
+                    // Reset custom manual dimensions when user changes text length significantly so auto-fit stays snug
+                    if (!isEditingExisting) {
+                        boxWidthNorm = null
+                        boxHeightNorm = null
+                    }
+                },
+                placeholder = { Text("Write concise or detailed note…") },
+                minLines = 2,
+                maxLines = 5,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("annotation_text_input")
+            )
+            if (isEditingExisting && (boxWidthNorm != null || boxHeightNorm != null)) {
+                TextButton(
+                    onClick = {
+                        boxWidthNorm = null
+                        boxHeightNorm = null
+                        scaleFactor = 1.0f
+                    }
+                ) {
+                    Text("Auto-Fit Box to Text", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        // Background Color & Ink Color
+        FolioPlateSectionCard(title = "Note Color & Text Ink", icon = Icons.Default.Tune) {
+            Text("Background", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(noteBgPalette) { col ->
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(col))
+                            .border(
+                                width = if (bgColorArgb == col) 2.6.dp else 1.dp,
+                                color = if (bgColorArgb == col) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.45f),
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                bgColorArgb = col
+                                if (col == 0xFF1E293B.toInt() && textColorArgb == 0xFF1C1917.toInt()) {
+                                    textColorArgb = 0xFFFFFFFF.toInt()
+                                } else if (col != 0xFF1E293B.toInt() && textColorArgb == 0xFFFFFFFF.toInt()) {
+                                    textColorArgb = 0xFF1C1917.toInt()
+                                }
+                            }
+                            .testTag("sticky_bg_color_$col")
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("Text Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(noteTextPalette) { col ->
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(col))
+                            .border(
+                                width = if (textColorArgb == col) 2.6.dp else 1.dp,
+                                color = if (textColorArgb == col) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.55f),
+                                shape = CircleShape
+                            )
+                            .clickable { textColorArgb = col }
+                            .testTag("sticky_text_color_$col")
+                    )
+                }
+            }
+        }
+
+        // Shape, Size & Opacity
+        FolioPlateSectionCard(title = "Shape & Size", icon = Icons.Default.Tune) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(StickyNoteShape.entries) { sh ->
+                    FilterChip(
+                        selected = shape == sh,
+                        onClick = { shape = sh },
+                        label = { Text(sh.displayName, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("sticky_shape_${sh.name.lowercase()}")
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Size", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                Slider(
+                    value = scaleFactor,
+                    onValueChange = { scaleFactor = it },
+                    valueRange = 0.6f..2.5f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("${String.format(Locale.US, "%.1fx", scaleFactor)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Alpha", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                Slider(
+                    value = opacity,
+                    onValueChange = { opacity = it },
+                    valueRange = 0.25f..1.0f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("${(opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Logic-Gate Wire Binding to any Line on the PDF Page
+        FolioPlateSectionCard(title = "Logic-Gate Wire Connector", icon = Icons.Default.FindReplace) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (hasConnector) "Connected to target word/line" else "Link note to text line with elbow wire",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = hasConnector,
+                    onCheckedChange = { enabled ->
+                        hasConnector = enabled
+                        if (enabled && boundLinePreview.isBlank() && bindableLines.isNotEmpty()) {
+                            val firstLine = bindableLines.first()
+                            anchorXNorm = ((firstLine.leftNorm + firstLine.rightNorm) * 0.5f).coerceIn(0.03f, 0.97f)
+                            anchorYNorm = ((firstLine.topNorm + firstLine.bottomNorm) * 0.5f).coerceIn(0.03f, 0.97f)
+                            boundLinePreview = firstLine.text.take(40)
+                        }
+                    },
+                    modifier = Modifier.testTag("sticky_wire_switch")
+                )
+            }
+
+            if (hasConnector) {
+                if (boundLinePreview.isNotBlank()) {
+                    Text(
+                        text = "Bound target: \"$boundLinePreview\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(connectorColorArgb),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(wireColors) { wc ->
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(wc))
+                                .border(
+                                    width = if (connectorColorArgb == wc) 2.5.dp else 1.dp,
+                                    color = if (connectorColorArgb == wc) MaterialTheme.colorScheme.onSurface else Color.White,
+                                    shape = CircleShape
+                                )
+                                .clickable { connectorColorArgb = wc }
+                        )
+                    }
+                }
+                if (bindableLines.isEmpty()) {
+                    Text(
+                        text = "No embedded PDF lines on this page; you can drag the cyan wire handle directly on the canvas.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "Tap a line to wire (${bindableLines.size} found):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(145.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        itemsIndexed(bindableLines) { idx, line ->
+                            val cx = ((line.leftNorm + line.rightNorm) * 0.5f).coerceIn(0.03f, 0.97f)
+                            val cy = ((line.topNorm + line.bottomNorm) * 0.5f).coerceIn(0.03f, 0.97f)
+                            val isChosen = kotlin.math.abs(anchorXNorm - cx) < 0.02f && kotlin.math.abs(anchorYNorm - cy) < 0.02f
+                            Surface(
+                                onClick = {
+                                    anchorXNorm = cx
+                                    anchorYNorm = cy
+                                    boundLinePreview = line.text.take(40)
+                                    hasConnector = true
+                                },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (isChosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sticky_wire_line_$idx")
+                            ) {
+                                Text(
+                                    text = line.text,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isChosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Post-Placement Stamp Editor Dialog: lets users edit an already-placed Stamp's text, date/subtext,
+ * preset style, frame shape, color, scale, and opacity without deleting and recreating it.
+ */
+@Composable
+fun StampEditorDialog(
+    annotation: AnnotationEntity,
+    onSave: (updated: AnnotationEntity) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isImageStamp = TransparentAssetProcessor.isImageEncoded(annotation.textContent)
+    val initialPayload = remember(annotation.id, annotation.textContent) {
+        if (isImageStamp) StampPayload(label = "Custom Image") else StampPayload.decode(annotation.textContent)
+    }
+    var label by remember(annotation.id) { mutableStateOf(initialPayload.label) }
+    var subLabel by remember(annotation.id) { mutableStateOf(initialPayload.subLabel) }
+    var style by remember(annotation.id) { mutableStateOf(initialPayload.style) }
+    var frameShape by remember(annotation.id) { mutableStateOf(initialPayload.frameShape) }
+    var colorArgb by remember(annotation.id) { mutableIntStateOf(annotation.colorArgb) }
+    var scaleFactor by remember(annotation.id) { mutableFloatStateOf(annotation.scaleFactor.coerceIn(0.45f, 2.8f)) }
+    var opacity by remember(annotation.id) { mutableFloatStateOf(annotation.opacity.coerceIn(0.2f, 1.0f)) }
+
+    FolioBottomModalPlate(
+        onDismissRequest = onDismiss,
+        title = "Edit Placed Stamp",
+        subtitle = "Adjust stamp text, color, shape & size",
+        icon = Icons.Default.Approval,
+        footer = {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(14.dp)) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Stamp", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                }
+                OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        val updatedText = if (isImageStamp) {
+                            annotation.textContent
+                        } else {
+                            StampPayload(
+                                label = label.ifBlank { style.defaultText },
+                                subLabel = subLabel,
+                                style = style,
+                                frameShape = frameShape
+                            ).encode()
+                        }
+                        onSave(
+                            annotation.copy(
+                                colorArgb = colorArgb,
+                                scaleFactor = scaleFactor,
+                                opacity = opacity,
+                                textContent = updatedText
+                            )
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f).testTag("edit_stamp_save_button")
+                ) {
+                    Text("Save Stamp", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
+        if (!isImageStamp) {
+            FolioPlateSectionCard {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Stamp Label") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = subLabel,
+                    onValueChange = { subLabel = it },
+                    label = { Text("Date / Sub-Label (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(StampStyle.entries) { st ->
+                        FilterChip(
+                            selected = style == st,
+                            onClick = {
+                                style = st
+                                colorArgb = st.defaultColorArgb
+                                if (st != StampStyle.CUSTOM) label = st.defaultText
+                            },
+                            label = { Text(st.displayName, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StampFrameShape.entries.forEach { fs ->
+                        FilterChip(
+                            selected = frameShape == fs,
+                            onClick = { frameShape = fs },
+                            label = { Text(fs.displayName, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(
+                        listOf(
+                            0xFF15803D.toInt(), 0xFFDC2626.toInt(), 0xFF2563EB.toInt(),
+                            0xFFEA580C.toInt(), 0xFF7C3AED.toInt(), 0xFF0F766E.toInt(),
+                            0xFF1C1917.toInt(), 0xFFBE185D.toInt()
+                        )
+                    ) { col ->
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(col))
+                                .border(
+                                    width = if (colorArgb == col) 2.5.dp else 1.dp,
+                                    color = if (colorArgb == col) MaterialTheme.colorScheme.onSurface else Color.White,
+                                    shape = CircleShape
+                                )
+                                .clickable { colorArgb = col }
+                        )
+                    }
+                }
+            }
+        }
+        FolioPlateSectionCard(title = "Size & Transparency", icon = Icons.Default.Tune) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Size", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                Slider(value = scaleFactor, onValueChange = { scaleFactor = it }, valueRange = 0.45f..2.8f, modifier = Modifier.weight(1f))
+                Text("${String.format(Locale.US, "%.1fx", scaleFactor)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Alpha", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.2f..1.0f, modifier = Modifier.weight(1f))
+                Text("${(opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/**
+ * Post-Placement Signature Editor Dialog: lets users recolor, resize, or adjust opacity on any placed signature.
+ */
+@Composable
+fun SignatureEditorDialog(
+    annotation: AnnotationEntity,
+    onSave: (updated: AnnotationEntity) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isImageSig = TransparentAssetProcessor.isImageEncoded(annotation.textContent)
+    var colorArgb by remember(annotation.id) { mutableIntStateOf(annotation.colorArgb) }
+    var scaleFactor by remember(annotation.id) { mutableFloatStateOf(annotation.scaleFactor.coerceIn(0.45f, 3.0f)) }
+    var strokeWidth by remember(annotation.id) { mutableFloatStateOf(annotation.strokeWidth.coerceIn(1.5f, 12f)) }
+    var opacity by remember(annotation.id) { mutableFloatStateOf(annotation.opacity.coerceIn(0.25f, 1.0f)) }
+
+    FolioBottomModalPlate(
+        onDismissRequest = onDismiss,
+        title = "Edit Placed Signature",
+        subtitle = "Adjust ink color, weight, size & opacity",
+        icon = Icons.Default.Draw,
+        scrollable = false,
+        footer = {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(14.dp)) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Signature", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                }
+                OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        onSave(
+                            annotation.copy(
+                                colorArgb = colorArgb,
+                                strokeWidth = strokeWidth,
+                                scaleFactor = scaleFactor,
+                                opacity = opacity
+                            )
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f).testTag("edit_signature_save_button")
+                ) {
+                    Text("Save Sign", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
+        if (!isImageSig) {
+            FolioPlateSectionCard(title = "Signature Ink Color", icon = Icons.Default.Draw) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(
+                        listOf(
+                            0xFF111827.toInt(), 0xFF1D4ED8.toInt(), 0xFFDC2626.toInt(),
+                            0xFF059669.toInt(), 0xFFEA580C.toInt(), 0xFF7C3AED.toInt()
+                        )
+                    ) { col ->
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(col))
+                                .border(
+                                    width = if (colorArgb == col) 2.5.dp else 1.dp,
+                                    color = if (colorArgb == col) MaterialTheme.colorScheme.primary else Color.White,
+                                    shape = CircleShape
+                                )
+                                .clickable { colorArgb = col }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Stroke", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                    Slider(value = strokeWidth, onValueChange = { strokeWidth = it }, valueRange = 1.5f..12f, modifier = Modifier.weight(1f))
+                    Text("${strokeWidth.toInt()}pt", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        FolioPlateSectionCard(title = "Size & Opacity", icon = Icons.Default.Tune) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Size", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                Slider(value = scaleFactor, onValueChange = { scaleFactor = it }, valueRange = 0.45f..3.0f, modifier = Modifier.weight(1f))
+                Text("${String.format(Locale.US, "%.1fx", scaleFactor)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Alpha", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
+                Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.25f..1.0f, modifier = Modifier.weight(1f))
+                Text("${(opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+

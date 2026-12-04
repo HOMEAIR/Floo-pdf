@@ -194,12 +194,16 @@ import com.example.core.database.DocumentCategory
 import com.example.core.database.DocumentEntity
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
+import com.example.core.database.PencilGrade
 import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.ReadingLayoutMode
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
+import com.example.core.database.StampFrameShape
 import com.example.core.database.StampPayload
 import com.example.core.database.StampStyle
+import com.example.core.database.StickyNotePayload
+import com.example.core.database.StickyNoteShape
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
@@ -287,6 +291,7 @@ fun ReaderEditorScreen(
     val rulerOverlayVisible by viewModel.rulerOverlayVisible.collectAsStateWithLifecycle()
     val rulerAngleDeg by viewModel.rulerAngleDeg.collectAsStateWithLifecycle()
     val laserPointerEnabled by viewModel.laserPointerEnabled.collectAsStateWithLifecycle()
+    val activePencilGrade by viewModel.activePencilGrade.collectAsStateWithLifecycle()
 
     // Universal PDF Region Selection & Cross-Page / Cross-Document Clipboard States
     val selectedPdfRegionRect by viewModel.selectedPdfRegionRect.collectAsStateWithLifecycle()
@@ -304,6 +309,7 @@ fun ReaderEditorScreen(
     val secondaryRequiresPasswordUnlock by viewModel.secondaryRequiresPasswordUnlock.collectAsStateWithLifecycle()
     val secondaryPageIndex by viewModel.secondaryPageIndex.collectAsStateWithLifecycle()
     val secondaryPositionedTextLines by viewModel.secondaryPositionedTextLines.collectAsStateWithLifecycle()
+    val rightPositionedTextLines by viewModel.rightPositionedTextLines.collectAsStateWithLifecycle()
     var showSplitPdfPicker by remember { mutableStateOf(false) }
 
     // Auto-rotate to Landscape whenever 2 PDFs are opened side-by-side; restore lock preference when closed
@@ -458,9 +464,14 @@ fun ReaderEditorScreen(
     var showClipboardHistorySheet by remember { mutableStateOf(false) }
     var showPageLinesPickerSheet by remember { mutableStateOf(false) }
     var showStampConfigDialog by remember { mutableStateOf(false) }
+    var activeStampFrameShape by remember { mutableStateOf(StampFrameShape.RECTANGLE) }
+    var activeStampCustomColorArgb by remember { mutableStateOf<Int?>(null) }
     var showSignatureDialog by remember { mutableStateOf(false) }
-    var pendingTextOrStickyInsert by remember { mutableStateOf<Pair<AnnotationToolType, NormalizedPoint>?>(null) }
+    var pendingTextOrStickyInsert by remember { mutableStateOf<Triple<AnnotationToolType, NormalizedPoint, Int>?>(null) }
     var pendingTextLineEdit by remember { mutableStateOf<PendingTextLineEdit?>(null) }
+    var editingStickyNoteAnn by remember { mutableStateOf<AnnotationEntity?>(null) }
+    var editingStampAnn by remember { mutableStateOf<AnnotationEntity?>(null) }
+    var editingSignatureAnn by remember { mutableStateOf<AnnotationEntity?>(null) }
     var autoScrollActive by remember { mutableStateOf(false) }
 
     val pageAnnotations = remember(annotations, currentPageIndex) {
@@ -618,10 +629,34 @@ fun ReaderEditorScreen(
         ReaderColorFilterMode.NORMAL -> MaterialTheme.colorScheme.background
     }
 
+    // Maps a spread-normalized coordinate (0..1 across left+right pages) into the target pageIndex and page-local (0..1) coordinate
+    fun resolveSpreadTarget(pt: NormalizedPoint, isDoubleSpread: Boolean): Pair<Int, NormalizedPoint> {
+        if (isDoubleSpread && currentPageIndex + 1 < totalPages) {
+            return if (pt.x >= 0.5f) {
+                (currentPageIndex + 1) to pt.copy(x = ((pt.x - 0.5f) * 2f).coerceIn(0f, 1f))
+            } else {
+                currentPageIndex to pt.copy(x = (pt.x * 2f).coerceIn(0f, 1f))
+            }
+        }
+        return resolvedPageIndex to pt
+    }
+
     // Helper: open Pro In-Place Bangla/English Text Line Editor with exact auto-sampled PDF colors (or reopen existing patch)
-    fun openTextLineEditor(line: PositionedTextLine) {
+    fun openTextLineEditor(line: PositionedTextLine, targetPageIdx: Int = resolvedPageIndex) {
+        val targetPageAnns = when {
+            focusedIsSecondary -> secondaryAnnotations.filter { it.pageIndex == targetPageIdx }
+            targetPageIdx == currentPageIndex -> pageAnnotations
+            targetPageIdx == currentPageIndex + 1 -> nextPageAnnotations
+            else -> annotations.filter { it.pageIndex == targetPageIdx }
+        }
+        val targetPageBmp = when {
+            focusedIsSecondary -> null
+            targetPageIdx == currentPageIndex -> currentBmp
+            targetPageIdx == currentPageIndex + 1 -> rightSpreadBmp
+            else -> resolvePageBitmapSync(targetPageIdx)
+        }
         // Check if user already placed a TEXT_EDIT patch over this line -> reopen it instead of stacking duplicates!
-        val existingPatch = pageAnnotations.lastOrNull { ann ->
+        val existingPatch = targetPageAnns.lastOrNull { ann ->
             if (ann.toolType != AnnotationToolType.TEXT_EDIT.name) return@lastOrNull false
             val pts = ann.getPoints()
             if (pts.size < 2) return@lastOrNull false
@@ -657,13 +692,14 @@ fun ReaderEditorScreen(
                 offsetXNorm = payload.offsetXNorm,
                 offsetYNorm = payload.offsetYNorm,
                 widthExpandNorm = payload.widthExpandNorm,
-                bgFeatherPad = payload.bgFeatherPad
+                bgFeatherPad = payload.bgFeatherPad,
+                targetPageIndex = targetPageIdx
             )
             return
         }
 
         // Note: sampleLineColorsFromBitmap returns Pair(bgColorArgb, inkColorArgb)
-        val (bgArgb, inkArgb) = viewModel.pdfEngine.sampleLineColorsFromBitmap(currentBmp, line)
+        val (bgArgb, inkArgb) = viewModel.pdfEngine.sampleLineColorsFromBitmap(targetPageBmp, line)
         val family = when {
             line.isBengali && line.fontName.contains("serif", ignoreCase = true) -> TextEditFontFamily.BENGALI_SERIF
             line.isBengali -> TextEditFontFamily.BENGALI_SANS
@@ -683,7 +719,8 @@ fun ReaderEditorScreen(
             isItalic = line.isItalic,
             textColorArgb = inkArgb,
             bgColorArgb = bgArgb,
-            originalFontHint = line.fontName
+            originalFontHint = line.fontName,
+            targetPageIndex = targetPageIdx
         )
     }
 
@@ -726,15 +763,24 @@ fun ReaderEditorScreen(
             offsetXNorm = payload.offsetXNorm,
             offsetYNorm = payload.offsetYNorm,
             widthExpandNorm = payload.widthExpandNorm,
-            bgFeatherPad = payload.bgFeatherPad
+            bgFeatherPad = payload.bgFeatherPad,
+            targetPageIndex = ann.pageIndex
         )
     }
 
     // Helper: place active WPS Rubber Stamp OR Uploaded Transparent PNG Stamp at tapped normalized coordinate
-    fun placeActiveStamp(pt: NormalizedPoint, targetPane: SplitPdfPane = activeSplitPane) {
+    fun placeActiveStamp(
+        pt: NormalizedPoint,
+        targetPane: SplitPdfPane = activeSplitPane,
+        isDoubleSpread: Boolean = false
+    ) {
         val stampOnSec = isSplitPdfMode && targetPane == SplitPdfPane.SECONDARY && secondaryDocument != null
         val targetDocId = if (stampOnSec) secondaryDocument!!.id else document.id
-        val targetPage = if (stampOnSec) secondaryPageIndex else currentPageIndex
+        val (targetPage, localPt) = if (stampOnSec) {
+            secondaryPageIndex to pt
+        } else {
+            resolveSpreadTarget(pt, isDoubleSpread)
+        }
         val customImgPath = activeCustomStampImagePath
         if (!customImgPath.isNullOrBlank()) {
             viewModel.commitAnnotation(
@@ -745,13 +791,13 @@ fun ReaderEditorScreen(
                     colorArgb = 0xFF111827.toInt(),
                     strokeWidth = 3.5f,
                     opacity = 1.0f,
-                    pointsEncoded = NormalizedPoint.encodeList(listOf(pt)),
+                    pointsEncoded = NormalizedPoint.encodeList(listOf(localPt)),
                     textContent = "${TransparentAssetProcessor.IMAGE_PREFIX}$customImgPath",
                     scaleFactor = 1.0f
                 )
             )
             viewModel.soundEngine.triggerHaptic(14L, 80)
-            viewModel.showBanner("Placed transparent stamp")
+            viewModel.showBanner("Placed transparent stamp on page ${targetPage + 1}")
             return
         }
 
@@ -761,27 +807,33 @@ fun ReaderEditorScreen(
         val payload = StampPayload(
             label = activeStampLabel.ifBlank { activeStampStyle.defaultText },
             subLabel = dateStr,
-            style = activeStampStyle
+            style = activeStampStyle,
+            frameShape = activeStampFrameShape
         )
+        val stampColor = activeStampCustomColorArgb ?: activeStampStyle.defaultColorArgb
         viewModel.commitAnnotation(
             AnnotationEntity(
                 documentId = targetDocId,
                 pageIndex = targetPage,
                 toolType = AnnotationToolType.STAMP.name,
-                colorArgb = activeStampStyle.defaultColorArgb,
+                colorArgb = stampColor,
                 strokeWidth = 3.5f,
                 opacity = 0.92f,
-                pointsEncoded = NormalizedPoint.encodeList(listOf(pt)),
+                pointsEncoded = NormalizedPoint.encodeList(listOf(localPt)),
                 textContent = payload.encode(),
                 scaleFactor = 1.0f
             )
         )
         viewModel.soundEngine.triggerHaptic(14L, 80)
-        viewModel.showBanner("Stamped '${payload.label}'")
+        viewModel.showBanner("Stamped '${payload.label}' on page ${targetPage + 1}")
     }
 
     // Helper: place active Handwritten Signature at tapped normalized coordinate
-    fun placeActiveSignature(pt: NormalizedPoint, targetPane: SplitPdfPane = activeSplitPane) {
+    fun placeActiveSignature(
+        pt: NormalizedPoint,
+        targetPane: SplitPdfPane = activeSplitPane,
+        isDoubleSpread: Boolean = false
+    ) {
         val sig = savedSignatures.firstOrNull { it.id == activeSignatureId }
             ?: savedSignatures.firstOrNull()
         if (sig == null) {
@@ -790,7 +842,11 @@ fun ReaderEditorScreen(
         }
         val signOnSec = isSplitPdfMode && targetPane == SplitPdfPane.SECONDARY && secondaryDocument != null
         val targetDocId = if (signOnSec) secondaryDocument!!.id else document.id
-        val targetPage = if (signOnSec) secondaryPageIndex else currentPageIndex
+        val (targetPage, localPt) = if (signOnSec) {
+            secondaryPageIndex to pt
+        } else {
+            resolveSpreadTarget(pt, isDoubleSpread)
+        }
         viewModel.commitAnnotation(
             AnnotationEntity(
                 documentId = targetDocId,
@@ -799,19 +855,20 @@ fun ReaderEditorScreen(
                 colorArgb = sig.colorArgb,
                 strokeWidth = sig.strokeWidth,
                 opacity = 1.0f,
-                pointsEncoded = NormalizedPoint.encodeList(listOf(pt)),
+                pointsEncoded = NormalizedPoint.encodeList(listOf(localPt)),
                 textContent = sig.strokesEncoded,
                 scaleFactor = 1.0f
             )
         )
         viewModel.soundEngine.triggerHaptic(12L, 70)
-        viewModel.showBanner("Placed signature '${sig.label}'")
+        viewModel.showBanner("Placed signature '${sig.label}' on page ${targetPage + 1}")
     }
 
     val anyModalOpen = showTocBookmarksSheet || showInPdfSearchSheet || showReadingDisplaySheet ||
         showWpsToolsSheet || showReflowReaderSheet || showGoToPageDialog || showDocInfoDialog ||
         showFlattenDialog || showPageLinesPickerSheet || showStampConfigDialog ||
         showSignatureDialog || pendingTextOrStickyInsert != null || pendingTextLineEdit != null ||
+        editingStickyNoteAnn != null || editingStampAnn != null || editingSignatureAnn != null ||
         showExitSaveCopyDialog || showNotepadProSheet || showSplitPdfPicker || showClipboardHistorySheet
     val latestAnyModalOpen by rememberUpdatedState(anyModalOpen)
     val latestIsLocked by rememberUpdatedState(isFullScreenLocked)
@@ -1005,6 +1062,7 @@ fun ReaderEditorScreen(
                         activeColorArgb = activeColorArgb,
                         activeStrokeWidth = activeStrokeWidth,
                         activeOpacity = activeOpacity,
+                        activePencilGrade = activePencilGrade,
                         selectedAnnotationId = selectedAnnotationId,
                         settings = settings,
                         autoStraightHighlightEnabled = autoStraightHighlightEnabled,
@@ -1015,9 +1073,18 @@ fun ReaderEditorScreen(
                         laserPointerEnabled = laserPointerEnabled,
                         selectedPdfRegionRect = selectedPdfRegionRect,
                         isTapToPasteArmed = isTapToPasteArmed,
-                        onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
-                        onTapTextLineToEdit = { line, _ -> openTextLineEditor(line) },
-                        onTapCustomTextEdit = { pt, _ ->
+                        onRequestTextOrStickyDialog = { tool, pt ->
+                            val targetPage = if (activeSplitPane == SplitPdfPane.SECONDARY && secondaryDocument != null) {
+                                secondaryPageIndex
+                            } else currentPageIndex
+                            pendingTextOrStickyInsert = Triple(tool, pt, targetPage)
+                        },
+                        onTapTextLineToEdit = { line, pane ->
+                            val targetPage = if (pane == SplitPdfPane.SECONDARY) secondaryPageIndex else currentPageIndex
+                            openTextLineEditor(line, targetPage)
+                        },
+                        onTapCustomTextEdit = { pt, pane ->
+                            val targetPage = if (pane == SplitPdfPane.SECONDARY) secondaryPageIndex else currentPageIndex
                             pendingTextLineEdit = PendingTextLineEdit(
                                 leftNorm = (pt.x - 0.14f).coerceIn(0.02f, 0.72f),
                                 topNorm = (pt.y - 0.02f).coerceIn(0.02f, 0.92f),
@@ -1030,7 +1097,8 @@ fun ReaderEditorScreen(
                                 isItalic = false,
                                 textColorArgb = 0xFF111827.toInt(),
                                 bgColorArgb = 0xFFFFFFFF.toInt(),
-                                originalFontHint = "Custom Patch"
+                                originalFontHint = "Custom Patch",
+                                targetPageIndex = targetPage
                             )
                         },
                         onPlaceStampAt = { pt, pane -> placeActiveStamp(pt, pane) },
@@ -1106,6 +1174,7 @@ fun ReaderEditorScreen(
                                     activeColorArgb = activeColorArgb,
                                     activeStrokeWidth = activeStrokeWidth,
                                     activeOpacity = activeOpacity,
+                                    activePencilGrade = activePencilGrade,
                                     stylusOnlyPalmRejection = settings.stylusOnlyPalmRejection,
                                     colorFilterMode = settings.readerFilterMode,
                                     zoomScale = zoomScale,
@@ -1118,8 +1187,8 @@ fun ReaderEditorScreen(
                                     onUpdateAnnotationsBatch = { viewModel.updateAnnotationsBatch(it) },
                                     onEraseAnnotation = { viewModel.eraseAnnotation(it) },
                                     onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
-                                    onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
-                                    onTapTextLineToEdit = { line -> openTextLineEditor(line) },
+                                    onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = Triple(tool, pt, page) },
+                                    onTapTextLineToEdit = { line -> openTextLineEditor(line, page) },
                                     onTapCustomTextEdit = { pt ->
                                         pendingTextLineEdit = PendingTextLineEdit(
                                             leftNorm = (pt.x - 0.14f).coerceIn(0.02f, 0.72f),
@@ -1133,7 +1202,8 @@ fun ReaderEditorScreen(
                                             isItalic = false,
                                             textColorArgb = 0xFF111827.toInt(),
                                             bgColorArgb = 0xFFFFFFFF.toInt(),
-                                            originalFontHint = "Custom Patch"
+                                            originalFontHint = "Custom Patch",
+                                            targetPageIndex = page
                                         )
                                     },
                                     onPlaceStampAt = { pt -> placeActiveStamp(pt) },
@@ -1208,6 +1278,7 @@ fun ReaderEditorScreen(
                                     activeColorArgb = activeColorArgb,
                                     activeStrokeWidth = activeStrokeWidth,
                                     activeOpacity = activeOpacity,
+                                    activePencilGrade = activePencilGrade,
                                     stylusOnlyPalmRejection = settings.stylusOnlyPalmRejection,
                                     colorFilterMode = settings.readerFilterMode,
                                     zoomScale = zoomScale,
@@ -1220,8 +1291,8 @@ fun ReaderEditorScreen(
                                     onUpdateAnnotationsBatch = { viewModel.updateAnnotationsBatch(it) },
                                     onEraseAnnotation = { viewModel.eraseAnnotation(it) },
                                     onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
-                                    onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
-                                    onTapTextLineToEdit = { line -> openTextLineEditor(line) },
+                                    onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = Triple(tool, pt, page) },
+                                    onTapTextLineToEdit = { line -> openTextLineEditor(line, page) },
                                     onPlaceStampAt = { pt -> placeActiveStamp(pt) },
                                     onPlaceSignatureAt = { pt -> placeActiveSignature(pt) },
                                     onCenterTap = { onStageCenterTap() },
@@ -1251,6 +1322,30 @@ fun ReaderEditorScreen(
                         }
 
                         else -> {
+                            val spreadPositionedTextLines = remember(
+                                effectiveDoubleSpread,
+                                positionedTextLines,
+                                rightPositionedTextLines,
+                                currentPageIndex,
+                                totalPages
+                            ) {
+                                if (!effectiveDoubleSpread || currentPageIndex + 1 >= totalPages) {
+                                    positionedTextLines
+                                } else {
+                                    positionedTextLines.map { line ->
+                                        line.copy(
+                                            leftNorm = (line.leftNorm * 0.5f).coerceIn(0f, 0.5f),
+                                            rightNorm = (line.rightNorm * 0.5f).coerceIn(0f, 0.5f)
+                                        )
+                                    } + rightPositionedTextLines.mapIndexed { idx, line ->
+                                        line.copy(
+                                            id = -(idx + 1),
+                                            leftNorm = (0.5f + line.leftNorm * 0.5f).coerceIn(0.5f, 1f),
+                                            rightNorm = (0.5f + line.rightNorm * 0.5f).coerceIn(0.5f, 1f)
+                                        )
+                                    }
+                                }
+                            }
                             // Direct Interactive High-DPI Vector Zoom + Annotation Canvas
                             PdfAnnotationCanvas(
                                 filePath = effectiveFilePath,
@@ -1258,11 +1353,12 @@ fun ReaderEditorScreen(
                                 pageIndex = currentPageIndex,
                                 documentId = document.id,
                                 annotations = pageAnnotations,
-                                positionedTextLines = positionedTextLines,
+                                positionedTextLines = spreadPositionedTextLines,
                                 activeTool = activeTool,
                                 activeColorArgb = activeColorArgb,
                                 activeStrokeWidth = activeStrokeWidth,
                                 activeOpacity = activeOpacity,
+                                activePencilGrade = activePencilGrade,
                                 stylusOnlyPalmRejection = settings.stylusOnlyPalmRejection,
                                 colorFilterMode = settings.readerFilterMode,
                                 zoomScale = zoomScale,
@@ -1275,14 +1371,36 @@ fun ReaderEditorScreen(
                                 onUpdateAnnotationsBatch = { viewModel.updateAnnotationsBatch(it) },
                                 onEraseAnnotation = { viewModel.eraseAnnotation(it) },
                                 onPartialEraseBatch = { rem, frags -> viewModel.applyPhysicalPartialEraseBatch(rem, frags) },
-                                onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
-                                onTapTextLineToEdit = { line -> openTextLineEditor(line) },
+                                onRequestTextOrStickyDialog = { tool, pt ->
+                                    val (tp, localPt) = resolveSpreadTarget(pt, effectiveDoubleSpread)
+                                    pendingTextOrStickyInsert = Triple(tool, localPt, tp)
+                                },
+                                onTapTextLineToEdit = { line ->
+                                    if (effectiveDoubleSpread && currentPageIndex + 1 < totalPages) {
+                                        if (line.id < 0 || line.leftNorm >= 0.5f) {
+                                            val localLine = line.copy(
+                                                leftNorm = ((line.leftNorm - 0.5f) * 2f).coerceIn(0f, 1f),
+                                                rightNorm = ((line.rightNorm - 0.5f) * 2f).coerceIn(0f, 1f)
+                                            )
+                                            openTextLineEditor(localLine, currentPageIndex + 1)
+                                        } else {
+                                            val localLine = line.copy(
+                                                leftNorm = (line.leftNorm * 2f).coerceIn(0f, 1f),
+                                                rightNorm = (line.rightNorm * 2f).coerceIn(0f, 1f)
+                                            )
+                                            openTextLineEditor(localLine, currentPageIndex)
+                                        }
+                                    } else {
+                                        openTextLineEditor(line, currentPageIndex)
+                                    }
+                                },
                                 onTapCustomTextEdit = { pt ->
+                                    val (tp, localPt) = resolveSpreadTarget(pt, effectiveDoubleSpread)
                                     pendingTextLineEdit = PendingTextLineEdit(
-                                        leftNorm = (pt.x - 0.14f).coerceIn(0.02f, 0.72f),
-                                        topNorm = (pt.y - 0.02f).coerceIn(0.02f, 0.92f),
-                                        rightNorm = (pt.x + 0.18f).coerceIn(0.25f, 0.98f),
-                                        bottomNorm = (pt.y + 0.03f).coerceIn(0.06f, 0.98f),
+                                        leftNorm = (localPt.x - 0.14f).coerceIn(0.02f, 0.72f),
+                                        topNorm = (localPt.y - 0.02f).coerceIn(0.02f, 0.92f),
+                                        rightNorm = (localPt.x + 0.18f).coerceIn(0.25f, 0.98f),
+                                        bottomNorm = (localPt.y + 0.03f).coerceIn(0.06f, 0.98f),
                                         initialText = "",
                                         fontSizePt = 13f,
                                         fontFamily = TextEditFontFamily.MATCH_AUTO,
@@ -1290,11 +1408,12 @@ fun ReaderEditorScreen(
                                         isItalic = false,
                                         textColorArgb = 0xFF111827.toInt(),
                                         bgColorArgb = 0xFFFFFFFF.toInt(),
-                                        originalFontHint = "Custom Patch"
+                                        originalFontHint = "Custom Patch",
+                                        targetPageIndex = tp
                                     )
                                 },
-                                onPlaceStampAt = { pt -> placeActiveStamp(pt) },
-                                onPlaceSignatureAt = { pt -> placeActiveSignature(pt) },
+                                onPlaceStampAt = { pt -> placeActiveStamp(pt, isDoubleSpread = effectiveDoubleSpread) },
+                                onPlaceSignatureAt = { pt -> placeActiveSignature(pt, isDoubleSpread = effectiveDoubleSpread) },
                                 onCenterTap = {
                                     if (activeTool == AnnotationToolType.NONE) {
                                         onStageCenterTap()
@@ -1654,6 +1773,8 @@ fun ReaderEditorScreen(
                 autoCleanEnabled = autoCleanHandwritingEnabled,
                 autoCleanLanguage = autoCleanLanguage,
                 autoStraightHighlight = autoStraightHighlightEnabled,
+                activePencilGrade = activePencilGrade,
+                onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
                 onSelectTool = { tool -> handleToolButtonClick(tool) },
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
@@ -2287,6 +2408,36 @@ fun ReaderEditorScreen(
                                 }
                             }
                         } else if (selectedAnn != null || multiSelectedAnns.isNotEmpty()) {
+                            if (selectedAnn != null && multiSelectedAnns.size <= 1 &&
+                                selectedAnn.toolType in setOf(
+                                    AnnotationToolType.STICKY_NOTE.name,
+                                    AnnotationToolType.STAMP.name,
+                                    AnnotationToolType.SIGNATURE.name
+                                )
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        when (selectedAnn.toolType) {
+                                            AnnotationToolType.STICKY_NOTE.name -> editingStickyNoteAnn = selectedAnn
+                                            AnnotationToolType.STAMP.name -> editingStampAnn = selectedAnn
+                                            AnnotationToolType.SIGNATURE.name -> editingSignatureAnn = selectedAnn
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.testTag("selection_edit_object_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Text("Edit", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                             IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(17.dp))
                             }
@@ -2410,6 +2561,8 @@ fun ReaderEditorScreen(
                     autoCleanEnabled = autoCleanHandwritingEnabled,
                     autoCleanLanguage = autoCleanLanguage,
                     autoStraightHighlight = autoStraightHighlightEnabled,
+                    activePencilGrade = activePencilGrade,
+                    onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
                     onSelectTool = { tool -> handleToolButtonClick(tool) },
                     onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                     onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
@@ -2656,7 +2809,7 @@ fun ReaderEditorScreen(
                     viewModel.commitAnnotation(
                         AnnotationEntity(
                             documentId = resolvedDocument.id,
-                            pageIndex = resolvedPageIndex,
+                            pageIndex = editReq.targetPageIndex ?: resolvedPageIndex,
                             toolType = AnnotationToolType.TEXT_EDIT.name,
                             colorArgb = result.inkColorArgb,
                             strokeWidth = result.fontSizePt,
@@ -2694,10 +2847,15 @@ fun ReaderEditorScreen(
             initialStyle = activeStampStyle,
             initialLabel = activeStampLabel,
             initialIncludeDate = activeStampIncludeDate,
+            initialFrameShape = activeStampFrameShape,
+            initialColorArgb = activeStampCustomColorArgb ?: activeStampStyle.defaultColorArgb,
             customStampFiles = customStampFiles,
             activeCustomStampPath = activeCustomStampImagePath,
-            onApplyStampConfig = { style, label, includeDate ->
+            onApplyStampConfig = { style, label, includeDate, frameShape, colorArgb ->
+                activeStampFrameShape = frameShape
+                activeStampCustomColorArgb = colorArgb
                 viewModel.updateActiveStampConfig(style, label, includeDate)
+                viewModel.setActiveColor(colorArgb)
                 viewModel.setActiveTool(AnnotationToolType.STAMP)
                 viewModel.showBanner("Tap anywhere on page to stamp '${label.ifBlank { style.defaultText }}'")
             },
@@ -2955,62 +3113,179 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 8. Text Box / Sticky Note Insert Modal Plate
-    pendingTextOrStickyInsert?.let { (toolType, point) ->
-        var textInput by remember { mutableStateOf("") }
-        val isNote = toolType == AnnotationToolType.STICKY_NOTE
-        FolioBottomModalPlate(
-            onDismissRequest = { pendingTextOrStickyInsert = null },
-            title = if (isNote) "Add Sticky Note" else "Insert Text Box",
-            subtitle = "Page ${resolvedPageIndex + 1} · Place onto canvas",
-            icon = if (isNote) Icons.Default.StickyNote2 else Icons.Default.TextFields,
-            scrollable = false,
-            footer = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { pendingTextOrStickyInsert = null },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Cancel", maxLines = 1, softWrap = false) }
-                    Button(
-                        onClick = {
-                            if (textInput.isNotBlank()) {
-                                viewModel.commitAnnotation(
-                                    AnnotationEntity(
-                                        documentId = resolvedDocument.id,
-                                        pageIndex = resolvedPageIndex,
-                                        toolType = toolType.name,
-                                        colorArgb = activeColorArgb,
-                                        strokeWidth = activeStrokeWidth,
-                                        opacity = activeOpacity,
-                                        pointsEncoded = NormalizedPoint.encodeList(listOf(point)),
-                                        textContent = textInput.trim(),
-                                        scaleFactor = 1.0f
+    // 8. Text Box / Sticky Note Insert Modal Plate (with full Sticky Color, Shape & Logic-Gate Wire Binding!)
+    pendingTextOrStickyInsert?.let { (toolType, point, targetPage) ->
+        val targetDocId = if (isSplitPdfMode && activeSplitPane == SplitPdfPane.SECONDARY && secondaryDocument != null) {
+            secondaryDocument!!.id
+        } else {
+            document.id
+        }
+        val bindableLinesForTarget = when {
+            isSplitPdfMode && activeSplitPane == SplitPdfPane.SECONDARY && secondaryDocument != null -> secondaryPositionedTextLines
+            targetPage == currentPageIndex + 1 -> rightPositionedTextLines
+            else -> positionedTextLines
+        }
+        if (toolType == AnnotationToolType.STICKY_NOTE) {
+            StickyNoteEditorDialog(
+                initialPayload = StickyNotePayload(
+                    text = "",
+                    bgColorArgb = 0xFFFEF08A.toInt(),
+                    textColorArgb = 0xFF1C1917.toInt(),
+                    shape = StickyNoteShape.FOLDED
+                ),
+                initialScale = 1.0f,
+                initialOpacity = 0.96f,
+                isEditingExisting = false,
+                pageIndexLabel = targetPage + 1,
+                bindableLines = bindableLinesForTarget,
+                onSave = { payload, scaleFactor, opacity ->
+                    viewModel.commitAnnotation(
+                        AnnotationEntity(
+                            documentId = targetDocId,
+                            pageIndex = targetPage,
+                            toolType = AnnotationToolType.STICKY_NOTE.name,
+                            colorArgb = payload.bgColorArgb,
+                            strokeWidth = activeStrokeWidth,
+                            opacity = opacity,
+                            pointsEncoded = NormalizedPoint.encodeList(listOf(point)),
+                            textContent = payload.encode(),
+                            scaleFactor = scaleFactor
+                        )
+                    )
+                    viewModel.soundEngine.triggerHaptic(12L, 70)
+                    pendingTextOrStickyInsert = null
+                },
+                onDismiss = { pendingTextOrStickyInsert = null }
+            )
+        } else {
+            var textInput by remember { mutableStateOf("") }
+            FolioBottomModalPlate(
+                onDismissRequest = { pendingTextOrStickyInsert = null },
+                title = "Insert Text Box",
+                subtitle = "Page ${targetPage + 1} · Place onto canvas",
+                icon = Icons.Default.TextFields,
+                scrollable = false,
+                footer = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { pendingTextOrStickyInsert = null },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                        Button(
+                            onClick = {
+                                if (textInput.isNotBlank()) {
+                                    viewModel.commitAnnotation(
+                                        AnnotationEntity(
+                                            documentId = targetDocId,
+                                            pageIndex = targetPage,
+                                            toolType = toolType.name,
+                                            colorArgb = activeColorArgb,
+                                            strokeWidth = activeStrokeWidth,
+                                            opacity = activeOpacity,
+                                            pointsEncoded = NormalizedPoint.encodeList(listOf(point)),
+                                            textContent = textInput.trim(),
+                                            scaleFactor = 1.0f
+                                        )
                                     )
-                                )
-                            }
-                            pendingTextOrStickyInsert = null
-                        },
+                                }
+                                pendingTextOrStickyInsert = null
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1.3f).testTag("annotation_text_confirm")
+                        ) { Text("Place", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                    }
+                }
+            ) {
+                FolioPlateSectionCard {
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        placeholder = { Text("Write text box content…") },
+                        minLines = 3,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1.3f).testTag("annotation_text_confirm")
-                    ) { Text("Place", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                        modifier = Modifier.fillMaxWidth().testTag("annotation_text_input")
+                    )
                 }
             }
-        ) {
-            FolioPlateSectionCard {
-                OutlinedTextField(
-                    value = textInput,
-                    onValueChange = { textInput = it },
-                    placeholder = { Text("Write text or note…") },
-                    minLines = 3,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("annotation_text_input")
-                )
-            }
         }
+    }
+
+    // 8B. Post-Placement Sticky Note Editor
+    editingStickyNoteAnn?.let { stickyAnn ->
+        val decodedPayload = remember(stickyAnn.id, stickyAnn.textContent, stickyAnn.colorArgb) {
+            StickyNotePayload.decode(stickyAnn.textContent, stickyAnn.colorArgb)
+        }
+        val bindableLinesForSticky = when {
+            isSplitPdfMode && stickyAnn.documentId == secondaryDocument?.id -> secondaryPositionedTextLines
+            stickyAnn.pageIndex == currentPageIndex + 1 -> rightPositionedTextLines
+            else -> positionedTextLines
+        }
+        StickyNoteEditorDialog(
+            initialPayload = decodedPayload,
+            initialScale = stickyAnn.scaleFactor,
+            initialOpacity = stickyAnn.opacity,
+            isEditingExisting = true,
+            pageIndexLabel = stickyAnn.pageIndex + 1,
+            bindableLines = bindableLinesForSticky,
+            onSave = { updatedPayload, scaleFactor, opacity ->
+                viewModel.updateAnnotation(
+                    stickyAnn.copy(
+                        colorArgb = updatedPayload.bgColorArgb,
+                        opacity = opacity,
+                        scaleFactor = scaleFactor,
+                        textContent = updatedPayload.encode()
+                    )
+                )
+                viewModel.showBanner("Updated sticky note")
+                editingStickyNoteAnn = null
+            },
+            onDeleteExisting = {
+                viewModel.eraseAnnotation(stickyAnn.id)
+                viewModel.clearPdfSelection()
+                editingStickyNoteAnn = null
+            },
+            onDismiss = { editingStickyNoteAnn = null }
+        )
+    }
+
+    // 8C. Post-Placement Stamp Editor
+    editingStampAnn?.let { stampAnn ->
+        StampEditorDialog(
+            annotation = stampAnn,
+            onSave = { updated ->
+                viewModel.updateAnnotation(updated)
+                viewModel.showBanner("Updated stamp")
+                editingStampAnn = null
+            },
+            onDelete = {
+                viewModel.eraseAnnotation(stampAnn.id)
+                viewModel.clearPdfSelection()
+                editingStampAnn = null
+            },
+            onDismiss = { editingStampAnn = null }
+        )
+    }
+
+    // 8D. Post-Placement Signature Editor
+    editingSignatureAnn?.let { sigAnn ->
+        SignatureEditorDialog(
+            annotation = sigAnn,
+            onSave = { updated ->
+                viewModel.updateAnnotation(updated)
+                viewModel.showBanner("Updated signature")
+                editingSignatureAnn = null
+            },
+            onDelete = {
+                viewModel.eraseAnnotation(sigAnn.id)
+                viewModel.clearPdfSelection()
+                editingSignatureAnn = null
+            },
+            onDismiss = { editingSignatureAnn = null }
+        )
     }
 
     // 9. Table of Contents & Bookmarks Sheet
@@ -3571,6 +3846,8 @@ private fun AnnotationEditorDock(
     autoCleanEnabled: Boolean,
     autoCleanLanguage: AutoCleanLanguageMode,
     autoStraightHighlight: Boolean,
+    activePencilGrade: PencilGrade = PencilGrade.B2,
+    onSelectPencilGrade: (PencilGrade) -> Unit = {},
     onSelectTool: (AnnotationToolType) -> Unit,
     onToggleAutoClean: () -> Unit,
     onToggleAutoStraightHighlight: () -> Unit,
@@ -3597,6 +3874,11 @@ private fun AnnotationEditorDock(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
         Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.OpenWith),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
+        Triple(AnnotationToolType.PINPOINT_PEN, "Pin", Icons.Default.Create),
+        Triple(AnnotationToolType.BALLPOINT_PEN, "Ball", Icons.Default.Create),
+        Triple(AnnotationToolType.GEL_PEN, "Gel", Icons.Default.Create),
+        Triple(AnnotationToolType.ROLLERBALL_PEN, "Roller", Icons.Default.Create),
+        Triple(AnnotationToolType.BRUSH_PEN, "Brush", Icons.Default.Brush),
         Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
         Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
         Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
@@ -3703,7 +3985,9 @@ private fun AnnotationEditorDock(
                 autoCleanEnabled = autoCleanEnabled,
                 autoCleanShortLabel = autoCleanLanguage.shortLabel,
                 onToggleAutoClean = onToggleAutoClean,
-                onOpenProPadSheet = onOpenProPadSheet
+                onOpenProPadSheet = onOpenProPadSheet,
+                activePencilGrade = activePencilGrade,
+                onSelectPencilGrade = onSelectPencilGrade
             )
 
             // Secondary Compact Digital Tool Pills (for PDF Text Edit, Stamps, Signatures, Shapes, Notes, Read Mode)

@@ -937,24 +937,39 @@ object NaturalHandwritingEngine {
         tiltRad: Float = 0f
     ): Float {
         val velocitySensitivity = when (tool) {
-            AnnotationToolType.FOUNTAIN_PEN -> 215f
+            AnnotationToolType.PINPOINT_PEN -> 45f
+            AnnotationToolType.BALLPOINT_PEN -> 90f
+            AnnotationToolType.GEL_PEN -> 130f
+            AnnotationToolType.ROLLERBALL_PEN -> 155f
             AnnotationToolType.PEN -> 150f
+            AnnotationToolType.FOUNTAIN_PEN -> 215f
+            AnnotationToolType.BRUSH_PEN -> 250f
             AnnotationToolType.PENCIL -> 85f
             AnnotationToolType.MARKER -> 65f
             AnnotationToolType.HIGHLIGHTER -> 15f
             else -> 110f
         }
         val minPressureClamp = when (tool) {
-            AnnotationToolType.FOUNTAIN_PEN -> 0.26f
+            AnnotationToolType.PINPOINT_PEN -> 0.78f
+            AnnotationToolType.BALLPOINT_PEN -> 0.64f
+            AnnotationToolType.GEL_PEN -> 0.56f
+            AnnotationToolType.ROLLERBALL_PEN -> 0.48f
             AnnotationToolType.PEN -> 0.42f
+            AnnotationToolType.FOUNTAIN_PEN -> 0.26f
+            AnnotationToolType.BRUSH_PEN -> 0.18f
             AnnotationToolType.PENCIL -> 0.62f
             AnnotationToolType.MARKER -> 0.78f
             AnnotationToolType.HIGHLIGHTER -> 0.96f
             else -> 0.56f
         }
         val maxPressureClamp = when (tool) {
-            AnnotationToolType.FOUNTAIN_PEN -> 1.48f
+            AnnotationToolType.PINPOINT_PEN -> 1.12f
+            AnnotationToolType.BALLPOINT_PEN -> 1.18f
+            AnnotationToolType.GEL_PEN -> 1.24f
+            AnnotationToolType.ROLLERBALL_PEN -> 1.28f
             AnnotationToolType.PEN -> 1.30f
+            AnnotationToolType.FOUNTAIN_PEN -> 1.48f
+            AnnotationToolType.BRUSH_PEN -> 1.65f
             AnnotationToolType.PENCIL -> 1.24f
             AnnotationToolType.MARKER -> 1.16f
             AnnotationToolType.HIGHLIGHTER -> 1.04f
@@ -963,15 +978,19 @@ object NaturalHandwritingEngine {
 
         val baseVelocityTarget = when (tool) {
             AnnotationToolType.HIGHLIGHTER -> 1.0f
+            AnnotationToolType.PINPOINT_PEN -> 1.04f
             AnnotationToolType.MARKER -> 1.06f
+            AnnotationToolType.BRUSH_PEN -> 1.38f
             else -> 1.28f
         }
 
         val velocityWidthFactor = (baseVelocityTarget - velocityNormPerMs * velocitySensitivity)
             .coerceIn(minPressureClamp, maxPressureClamp)
 
-        // Incorporating stylus tilt shading boost for Pencil & Marker when hardware reports tilt > 0
-        val tiltBoost = if (isStylus && tiltRad > 0.15f && (tool == AnnotationToolType.PENCIL || tool == AnnotationToolType.MARKER)) {
+        // Incorporating stylus tilt shading boost for Pencil, Brush, & Marker when hardware reports tilt > 0
+        val tiltBoost = if (isStylus && tiltRad > 0.15f &&
+            (tool == AnnotationToolType.PENCIL || tool == AnnotationToolType.MARKER || tool == AnnotationToolType.BRUSH_PEN)
+        ) {
             1.0f + (sin(tiltRad.toDouble()).toFloat() * 0.25f)
         } else {
             1.0f
@@ -979,8 +998,12 @@ object NaturalHandwritingEngine {
 
         val targetPressure = if (isStylus && rawHardwarePressure > 0.04f && rawHardwarePressure != 1.0f) {
             val hwWeight = when (tool) {
+                AnnotationToolType.BRUSH_PEN -> 0.80f
                 AnnotationToolType.FOUNTAIN_PEN -> 0.72f
-                AnnotationToolType.PEN -> 0.65f
+                AnnotationToolType.PEN, AnnotationToolType.ROLLERBALL_PEN -> 0.65f
+                AnnotationToolType.GEL_PEN -> 0.58f
+                AnnotationToolType.BALLPOINT_PEN -> 0.52f
+                AnnotationToolType.PINPOINT_PEN -> 0.35f
                 AnnotationToolType.PENCIL -> 0.78f
                 else -> 0.55f
             }
@@ -991,7 +1014,12 @@ object NaturalHandwritingEngine {
         }
 
         val pressureAlpha = when (tool) {
+            AnnotationToolType.PINPOINT_PEN -> 0.28f
+            AnnotationToolType.BALLPOINT_PEN -> 0.32f
+            AnnotationToolType.GEL_PEN -> 0.36f
+            AnnotationToolType.ROLLERBALL_PEN -> 0.36f
             AnnotationToolType.FOUNTAIN_PEN -> 0.38f
+            AnnotationToolType.BRUSH_PEN -> 0.42f
             AnnotationToolType.PEN -> 0.34f
             AnnotationToolType.PENCIL -> 0.28f
             else -> 0.40f
@@ -1014,7 +1042,12 @@ object NaturalHandwritingEngine {
         tool: AnnotationToolType
     ): NormalizedPoint {
         val baseCutoff = when (tool) {
+            AnnotationToolType.PINPOINT_PEN -> 0.84f
+            AnnotationToolType.BALLPOINT_PEN -> 0.78f
+            AnnotationToolType.GEL_PEN -> 0.74f
+            AnnotationToolType.ROLLERBALL_PEN -> 0.73f
             AnnotationToolType.FOUNTAIN_PEN -> 0.72f
+            AnnotationToolType.BRUSH_PEN -> 0.68f
             AnnotationToolType.PEN -> 0.76f
             AnnotationToolType.PENCIL -> 0.82f // Preserve organic graphite hand micro-texture with zero lag
             AnnotationToolType.MARKER -> 0.70f
@@ -1153,18 +1186,23 @@ object NaturalHandwritingEngine {
         tool: AnnotationToolType
     ): List<NormalizedPoint> {
         if (points.size < 5) return points
-        if (tool != AnnotationToolType.PEN &&
-            tool != AnnotationToolType.FOUNTAIN_PEN &&
+        if (!tool.isPenFamilyTool &&
             tool != AnnotationToolType.PENCIL &&
             tool != AnnotationToolType.MARKER
         ) {
             return points
         }
         val n = points.size
-        val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN
+        val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN || tool == AnnotationToolType.BRUSH_PEN
+        val isPinpoint = tool == AnnotationToolType.PINPOINT_PEN
         val isPencil = tool == AnnotationToolType.PENCIL
         return points.mapIndexed { i, pt ->
             val env = when {
+                isPinpoint -> when {
+                    i == 0 -> 0.84f
+                    i == n - 1 -> 0.76f
+                    else -> 1.0f
+                }
                 isPencil -> when {
                     i == 0 -> 0.72f
                     i == n - 1 -> 0.68f
@@ -1178,7 +1216,11 @@ object NaturalHandwritingEngine {
                 n >= 6 && i == n - 3 -> if (isFountain) 0.76f else 0.84f
                 else -> 1.0f
             }
-            val minP = if (isFountain) 0.22f else 0.32f
+            val minP = when {
+                isPinpoint -> 0.68f
+                isFountain -> 0.20f
+                else -> 0.32f
+            }
             pt.copy(pressure = (pt.pressure * env).coerceAtLeast(minP))
         }
     }

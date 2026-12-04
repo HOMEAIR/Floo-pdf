@@ -25,7 +25,12 @@ enum class AnnotationToolType(val displayName: String) {
     NONE("Read"),
     TEXT_EDIT("Edit Text"),
     PEN("Pen"),
+    PINPOINT_PEN("Pinpoint"),
+    BALLPOINT_PEN("Ballpoint"),
+    GEL_PEN("Gel Pen"),
+    ROLLERBALL_PEN("Roller"),
     FOUNTAIN_PEN("Fountain"),
+    BRUSH_PEN("Brush"),
     PENCIL("Pencil"),
     HIGHLIGHTER("Highlight"),
     MARKER("Marker"),
@@ -39,7 +44,175 @@ enum class AnnotationToolType(val displayName: String) {
     UNDERLINE("Underline"),
     TEXT("Add Text"),
     STICKY_NOTE("Note"),
-    SELECT("Move")
+    SELECT("Move");
+
+    val isPenFamilyTool: Boolean
+        get() = this == PEN ||
+            this == PINPOINT_PEN ||
+            this == BALLPOINT_PEN ||
+            this == GEL_PEN ||
+            this == ROLLERBALL_PEN ||
+            this == FOUNTAIN_PEN ||
+            this == BRUSH_PEN
+
+    val isFreehandInkTool: Boolean
+        get() = isPenFamilyTool ||
+            this == PENCIL ||
+            this == HIGHLIGHTER ||
+            this == MARKER
+}
+
+enum class PencilGrade(
+    val code: String,
+    val displayName: String,
+    val alphaMult: Float,
+    val widthMult: Float,
+    val grainDensity: Float,
+    val coreWeight: Float
+) {
+    H2("2H", "2H Light", 0.44f, 0.72f, 0.62f, 0.52f),
+    HB("HB", "HB Crisp", 0.68f, 0.88f, 0.80f, 0.74f),
+    B2("2B", "2B Classic", 0.82f, 0.98f, 0.94f, 0.88f),
+    B4("4B", "4B Sketch", 0.92f, 1.08f, 1.06f, 0.98f),
+    B6("6B", "6B Rich", 1.02f, 1.20f, 1.20f, 1.08f),
+    B8("8B", "8B Soft", 1.12f, 1.32f, 1.32f, 1.18f),
+    B10("10B", "10B Dark", 1.22f, 1.44f, 1.44f, 1.28f),
+    B12("12B", "12B Velvet", 1.32f, 1.56f, 1.58f, 1.38f);
+
+    fun encodeTag(): String = "$PREFIX$name"
+
+    companion object {
+        const val PREFIX = "PENCIL_GRADE:"
+
+        fun decodeFromAnnotation(raw: String): PencilGrade {
+            if (!raw.startsWith(PREFIX)) return B2
+            val name = raw.removePrefix(PREFIX).trim()
+            return runCatching { valueOf(name) }.getOrDefault(B2)
+        }
+    }
+}
+
+enum class StickyNoteShape(val displayName: String) {
+    FOLDED("Folded"),
+    ROUNDED("Rounded"),
+    RECTANGLE("Square"),
+    PILL("Pill"),
+    CALLOUT("Callout"),
+    CIRCLE("Badge"),
+    HEXAGON("Hex")
+}
+
+data class StickyNotePayload(
+    val text: String,
+    val bgColorArgb: Int = 0xFFFEF08A.toInt(),
+    val textColorArgb: Int = 0xFF1C1917.toInt(),
+    val shape: StickyNoteShape = StickyNoteShape.FOLDED,
+    val boxWidthNorm: Float? = null,
+    val boxHeightNorm: Float? = null,
+    val hasConnector: Boolean = false,
+    val anchorXNorm: Float = 0.5f,
+    val anchorYNorm: Float = 0.5f,
+    val connectorColorArgb: Int = 0xFF2563EB.toInt(),
+    val boundLinePreview: String = ""
+) {
+    fun encode(): String {
+        val safeText = text.replace("\u001F", " ")
+        val safePreview = boundLinePreview.replace("\u001F", " ").take(80)
+        val bw = boxWidthNorm?.let { String.format(Locale.US, "%.4f", it) } ?: ""
+        val bh = boxHeightNorm?.let { String.format(Locale.US, "%.4f", it) } ?: ""
+        return listOf(
+            HEADER,
+            bgColorArgb.toString(),
+            textColorArgb.toString(),
+            shape.name,
+            bw,
+            bh,
+            if (hasConnector) "1" else "0",
+            String.format(Locale.US, "%.5f", anchorXNorm),
+            String.format(Locale.US, "%.5f", anchorYNorm),
+            connectorColorArgb.toString(),
+            safePreview,
+            safeText
+        ).joinToString("\u001F")
+    }
+
+    fun computeBoxSizeNorm(scaleFactor: Float): Pair<Float, Float> {
+        val scale = scaleFactor.coerceIn(0.45f, 3.2f)
+        if (boxWidthNorm != null && boxHeightNorm != null) {
+            return (boxWidthNorm.coerceIn(0.055f, 0.55f) * scale) to
+                (boxHeightNorm.coerceIn(0.036f, 0.45f) * scale)
+        }
+        val clean = text.trim()
+        if (clean.isEmpty()) return (0.088f * scale) to (0.044f * scale)
+        val explicitLines = clean.split('\n')
+        val maxLineChars = explicitLines.maxOfOrNull { it.length } ?: clean.length
+        val wrappedWidth = when {
+            maxLineChars <= 3 -> 0.072f
+            maxLineChars <= 8 -> 0.082f + (maxLineChars - 3) * 0.011f
+            maxLineChars <= 24 -> 0.137f + (maxLineChars - 8) * 0.007f
+            else -> 0.255f
+        }
+        val estCharsPerLine = ((wrappedWidth - 0.022f) / 0.0086f).toInt().coerceAtLeast(5)
+        var totalLines = 0
+        for (ln in explicitLines) {
+            totalLines += ((ln.length.coerceAtLeast(1) + estCharsPerLine - 1) / estCharsPerLine).coerceAtLeast(1)
+        }
+        totalLines = totalLines.coerceIn(1, 8)
+        val rawH = 0.024f + totalLines * 0.022f
+        val extraPad = when (shape) {
+            StickyNoteShape.CIRCLE -> 0.022f
+            StickyNoteShape.HEXAGON -> 0.014f
+            StickyNoteShape.CALLOUT -> 0.010f
+            else -> 0f
+        }
+        val finalW = if (shape == StickyNoteShape.CIRCLE) {
+            maxOf(wrappedWidth, rawH + extraPad)
+        } else {
+            wrappedWidth
+        }
+        val finalH = if (shape == StickyNoteShape.CIRCLE) {
+            finalW * 0.78f
+        } else {
+            rawH + extraPad
+        }
+        return (finalW.coerceIn(0.068f, 0.34f) * scale) to
+            (finalH.coerceIn(0.040f, 0.28f) * scale)
+    }
+
+    companion object {
+        private const val HEADER = "SNV2"
+
+        fun isEncoded(raw: String): Boolean = raw.startsWith("$HEADER\u001F")
+
+        fun extractPlainText(raw: String): String =
+            if (isEncoded(raw)) decode(raw).text else raw
+
+        fun decode(raw: String, fallbackBgColor: Int = 0xFFFEF08A.toInt()): StickyNotePayload {
+            if (!raw.startsWith("$HEADER\u001F")) {
+                return StickyNotePayload(
+                    text = raw,
+                    bgColorArgb = fallbackBgColor.takeIf { it != 0 && it != 0xFFF59E0B.toInt() }
+                        ?: 0xFFFEF08A.toInt()
+                )
+            }
+            val p = raw.split("\u001F")
+            if (p.size < 12) return StickyNotePayload(text = raw, bgColorArgb = 0xFFFEF08A.toInt())
+            val sh = runCatching { StickyNoteShape.valueOf(p[3]) }.getOrDefault(StickyNoteShape.FOLDED)
+            return StickyNotePayload(
+                text = p.subList(11, p.size).joinToString("\u001F"),
+                bgColorArgb = p[1].toIntOrNull() ?: 0xFFFEF08A.toInt(),
+                textColorArgb = p[2].toIntOrNull() ?: 0xFF1C1917.toInt(),
+                shape = sh,
+                boxWidthNorm = p[4].toFloatOrNull(),
+                boxHeightNorm = p[5].toFloatOrNull(),
+                hasConnector = p[6] == "1",
+                anchorXNorm = p[7].toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.5f,
+                anchorYNorm = p[8].toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.5f,
+                connectorColorArgb = p[9].toIntOrNull() ?: 0xFF2563EB.toInt(),
+                boundLinePreview = p[10]
+            )
+        }
+    }
 }
 
 enum class TextEditFontFamily(val displayName: String) {
@@ -231,22 +404,33 @@ enum class StampStyle(val displayName: String, val defaultText: String, val defa
     CUSTOM("Custom", "VERIFIED", 0xFF1C1917.toInt())
 }
 
+enum class StampFrameShape(val displayName: String) {
+    RECTANGLE("Classic Box"),
+    PILL("Pill Banner"),
+    CIRCLE("Round Seal")
+}
+
 data class StampPayload(
     val label: String,
     val subLabel: String = "",
-    val style: StampStyle = StampStyle.APPROVED
+    val style: StampStyle = StampStyle.APPROVED,
+    val frameShape: StampFrameShape = StampFrameShape.RECTANGLE
 ) {
-    fun encode(): String = "${style.name}\u001F${label.replace("\u001F", " ")}\u001F${subLabel.replace("\u001F", " ")}"
+    fun encode(): String =
+        "${style.name}\u001F${label.replace("\u001F", " ")}\u001F${subLabel.replace("\u001F", " ")}\u001F${frameShape.name}"
 
     companion object {
         fun decode(raw: String): StampPayload {
             val parts = raw.split("\u001F")
             if (parts.size < 2) return StampPayload(label = raw.ifBlank { "APPROVED" })
             val st = runCatching { StampStyle.valueOf(parts[0]) }.getOrDefault(StampStyle.APPROVED)
+            val fs = parts.getOrNull(3)?.let { runCatching { StampFrameShape.valueOf(it) }.getOrNull() }
+                ?: StampFrameShape.RECTANGLE
             return StampPayload(
                 label = parts[1],
                 subLabel = parts.getOrNull(2) ?: "",
-                style = st
+                style = st,
+                frameShape = fs
             )
         }
     }

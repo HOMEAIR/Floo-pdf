@@ -103,14 +103,23 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.rememberSilkyFlingBehavior
 import com.example.viewmodel.FolioViewModel
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
 import com.example.word.WordDocumentData
+import com.example.word.WordFontOption
 import com.example.word.WordListType
 import com.example.word.WordPaperTheme
 import com.example.word.WordParagraph
 import com.example.word.WordParagraphStyle
 import com.example.word.WordSpanTransform
+import com.example.word.WordTableCell
 import com.example.word.WordTextAlign
 import com.example.word.WordTextSpan
+import com.example.word.isWordDarkColorArgb
 import com.example.word.nextWordParagraphId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -200,7 +209,12 @@ fun WordStudioScreen(
         )
     }
 
-    var isPrintPreview by remember { mutableStateOf(false) }
+    val startsInReaderMode = remember(docData.title) {
+        docData.paragraphs.size > 2 || docData.paragraphs.any {
+            it.bgColorArgb != null || it.richTableRows != null || (it.tableRows?.size ?: 0) > 1
+        }
+    }
+    var isPrintPreview by remember(docData.title) { mutableStateOf(startsInReaderMode) }
     var showFindReplaceBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
@@ -378,16 +392,32 @@ fun WordStudioScreen(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
-                        IconButton(
+                        Surface(
                             onClick = { isPrintPreview = !isPrintPreview },
-                            modifier = Modifier.size(36.dp).testTag("word_print_preview_button")
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (!isPrintPreview) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.testTag("word_print_preview_button")
                         ) {
-                            Icon(
-                                if (isPrintPreview) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle Print Preview",
-                                tint = if (isPrintPreview) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isPrintPreview) Icons.Default.Edit else Icons.Default.Visibility,
+                                    contentDescription = if (isPrintPreview) "Switch to Edit Mode" else "Switch to Read Mode",
+                                    tint = if (!isPrintPreview) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (isPrintPreview) "Edit" else "Read",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = if (!isPrintPreview) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { viewModel.saveActiveWordDocument(showToast = true) },
@@ -602,9 +632,12 @@ fun WordStudioScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clickable(enabled = !isPrintPreview) { activeParagraphId = para.id }
-                                                    .padding(vertical = 10.dp)
+                                                    .padding(vertical = 8.dp)
                                             ) {
-                                                HorizontalDivider(thickness = 1.5.dp, color = subtleLine)
+                                                HorizontalDivider(
+                                                    thickness = 1.5.dp,
+                                                    color = para.borderColorArgb?.let { Color(it) } ?: subtleLine
+                                                )
                                             }
                                         }
 
@@ -631,29 +664,58 @@ fun WordStudioScreen(
                                             )
                                         }
 
-                                        para.tableRows != null -> {
+                                        para.tableRows != null || para.richTableRows != null -> {
+                                            val richRows = para.effectiveRichTableRows().orEmpty()
                                             WordEditableTableBlock(
-                                                rows = para.tableRows,
+                                                paragraph = para,
                                                 isSelected = activeParagraphId == para.id && !isPrintPreview,
                                                 readOnly = isPrintPreview,
                                                 paperTheme = docData.paperTheme,
+                                                defaultFont = docData.defaultFont,
+                                                zoomScale = docData.zoomScale,
+                                                searchQuery = findQuery,
                                                 onSelect = { activeParagraphId = para.id },
                                                 onCellChange = { rIdx, cIdx, value ->
-                                                    val updatedRows = para.tableRows.mapIndexed { ri, row ->
-                                                        if (ri != rIdx) row else row.mapIndexed { ci, cell ->
-                                                            if (ci == cIdx) value else cell
+                                                    val updatedPlain = richRows.mapIndexed { ri, row ->
+                                                        row.mapIndexed { ci, cell ->
+                                                            if (ri == rIdx && ci == cIdx) value else cell.text
                                                         }
                                                     }
-                                                    updateParagraphAt(index, { it.copy(tableRows = updatedRows) }, recordUndo = false)
+                                                    val updatedRich = richRows.mapIndexed { ri, row ->
+                                                        if (ri != rIdx) row else row.mapIndexed { ci, cell ->
+                                                            if (ci == cIdx) {
+                                                                val adjustedSpans = WordSpanTransform.spansAfterTextEdit(
+                                                                    cell.text, value, cell.spans, null
+                                                                )
+                                                                cell.copy(text = value, spans = adjustedSpans)
+                                                            } else cell
+                                                        }
+                                                    }
+                                                    updateParagraphAt(
+                                                        index,
+                                                        { it.copy(tableRows = updatedPlain, richTableRows = updatedRich) },
+                                                        recordUndo = false
+                                                    )
                                                 },
                                                 onAddRow = {
-                                                    val cols = para.tableRows.firstOrNull()?.size ?: 3
-                                                    val updatedRows = para.tableRows + listOf(List(cols) { "" })
-                                                    updateParagraphAt(index, { it.copy(tableRows = updatedRows) }, recordUndo = true)
+                                                    val cols = richRows.firstOrNull()?.size ?: 3
+                                                    val updatedPlain = (para.tableRows ?: richRows.map { r -> r.map { it.text } }) + listOf(List(cols) { "" })
+                                                    val updatedRich = richRows + listOf(List(cols) { WordTableCell() })
+                                                    updateParagraphAt(
+                                                        index,
+                                                        { it.copy(tableRows = updatedPlain, richTableRows = updatedRich) },
+                                                        recordUndo = true
+                                                    )
                                                 },
                                                 onAddCol = {
-                                                    val updatedRows = para.tableRows.map { it + "" }
-                                                    updateParagraphAt(index, { it.copy(tableRows = updatedRows) }, recordUndo = true)
+                                                    val updatedPlain = (para.tableRows ?: richRows.map { r -> r.map { it.text } }).map { it + "" }
+                                                    val updatedRich = richRows.map { it + WordTableCell() }
+                                                    val updatedWeights = para.tableColumnWeights?.plus(1f)
+                                                    updateParagraphAt(
+                                                        index,
+                                                        { it.copy(tableRows = updatedPlain, richTableRows = updatedRich, tableColumnWeights = updatedWeights) },
+                                                        recordUndo = true
+                                                    )
                                                 }
                                             )
                                         }
@@ -661,12 +723,13 @@ fun WordStudioScreen(
                                         else -> {
                                             val freq = focusRequesters.getOrPut(para.id) { FocusRequester() }
                                             val tfv = tfvByParaId[para.id] ?: TextFieldValue(para.text, TextRange(para.text.length))
-                                            val styledAnnotated = remember(para, docData.paperTheme, docData.defaultFont, findQuery) {
+                                            val styledAnnotated = remember(para, docData.paperTheme, docData.defaultFont, docData.zoomScale, findQuery) {
                                                 WordSpanTransform.buildStyledAnnotatedString(
                                                     paragraph = para,
                                                     paperTheme = docData.paperTheme,
                                                     defaultFont = docData.defaultFont,
-                                                    searchQuery = findQuery
+                                                    searchQuery = findQuery,
+                                                    zoomScale = docData.zoomScale
                                                 )
                                             }
                                             val visualTransform = remember(styledAnnotated) {
@@ -684,42 +747,48 @@ fun WordStudioScreen(
                                             val isCode = para.style == WordParagraphStyle.CODE
                                             val indentDp = (para.indentLevel * 18).dp
                                             val isFocusedPara = activeParagraphId == para.id && !isPrintPreview
+                                            val darkParaBg = para.bgColorArgb?.let { isWordDarkColorArgb(it) } == true
+                                            val effectiveParaInk = if (darkParaBg) Color.White else paperText
+                                            val hasCardDecoration = para.bgColorArgb != null || para.borderColorArgb != null || para.borderLeftColorArgb != null
+                                            val topGapDp = (para.spaceBeforeDp ?: para.style.spaceBeforeDp).dp
+                                            val bottomGapDp = (para.spaceAfterDp ?: para.style.spaceAfterDp).dp
+
+                                            val cardBackground = when {
+                                                para.bgColorArgb != null -> Color(para.bgColorArgb)
+                                                isCode -> if (docData.paperTheme == WordPaperTheme.NIGHT_INK) Color(0xFF1F2430) else Color(0xFFF1F5F9)
+                                                isFocusedPara -> Color(0xFF2563EB).copy(alpha = 0.045f)
+                                                else -> Color.Transparent
+                                            }
 
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(
-                                                        start = indentDp,
-                                                        top = para.style.spaceBeforeDp.dp,
-                                                        bottom = para.style.spaceAfterDp.dp
-                                                    )
+                                                    .padding(start = indentDp, top = topGapDp, bottom = bottomGapDp)
+                                                    .height(IntrinsicSize.Min)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(cardBackground)
                                                     .then(
-                                                        if (isCode) Modifier
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(
-                                                                if (docData.paperTheme == WordPaperTheme.NIGHT_INK) Color(0xFF1F2430) else Color(0xFFF1F5F9)
-                                                            )
-                                                            .padding(8.dp)
-                                                        else if (isQuote) Modifier
-                                                            .border(0.dp, Color.Transparent)
-                                                            .padding(start = 6.dp)
-                                                        else Modifier
-                                                    )
-                                                    .then(
-                                                        if (isFocusedPara && para.style != WordParagraphStyle.CODE) {
-                                                            Modifier
-                                                                .clip(RoundedCornerShape(6.dp))
-                                                                .background(Color(0xFF2563EB).copy(alpha = 0.045f))
+                                                        if (para.borderColorArgb != null) {
+                                                            Modifier.border(0.9.dp, Color(para.borderColorArgb), RoundedCornerShape(6.dp))
                                                         } else Modifier
+                                                    )
+                                                    .then(
+                                                        when {
+                                                            hasCardDecoration -> Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                                            isCode -> Modifier.padding(8.dp)
+                                                            isQuote -> Modifier.padding(start = 6.dp)
+                                                            else -> Modifier
+                                                        }
                                                     ),
                                                 verticalAlignment = Alignment.Top
                                             ) {
-                                                if (isQuote) {
+                                                if (para.borderLeftColorArgb != null || isQuote) {
+                                                    val barColor = para.borderLeftColorArgb?.let { Color(it) } ?: Color(0xFF2563EB)
                                                     Box(
                                                         modifier = Modifier
-                                                            .width(3.dp)
-                                                            .height(26.dp)
-                                                            .background(Color(0xFF2563EB), RoundedCornerShape(2.dp))
+                                                            .width(3.5.dp)
+                                                            .fillMaxHeight()
+                                                            .background(barColor, RoundedCornerShape(2.dp))
                                                     )
                                                     Spacer(modifier = Modifier.width(8.dp))
                                                 }
@@ -730,7 +799,7 @@ fun WordStudioScreen(
                                                             text = "•",
                                                             fontWeight = FontWeight.Bold,
                                                             fontSize = (para.style.defaultSizeSp * docData.zoomScale).sp,
-                                                            color = paperText,
+                                                            color = effectiveParaInk,
                                                             modifier = Modifier.padding(end = 8.dp, top = 1.dp)
                                                         )
                                                     }
@@ -739,7 +808,7 @@ fun WordStudioScreen(
                                                             text = "$numberedCounter.",
                                                             fontWeight = FontWeight.SemiBold,
                                                             fontSize = (para.style.defaultSizeSp * docData.zoomScale).sp,
-                                                            color = paperText,
+                                                            color = effectiveParaInk,
                                                             modifier = Modifier.padding(end = 8.dp, top = 1.dp)
                                                         )
                                                     }
@@ -747,7 +816,7 @@ fun WordStudioScreen(
                                                         Icon(
                                                             imageVector = if (para.checked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
                                                             contentDescription = "Toggle checklist item",
-                                                            tint = if (para.checked) Color(0xFF2563EB) else paperText.copy(alpha = 0.7f),
+                                                            tint = if (para.checked) Color(0xFF2563EB) else effectiveParaInk.copy(alpha = 0.7f),
                                                             modifier = Modifier
                                                                 .padding(end = 8.dp, top = 2.dp)
                                                                 .size(20.dp)
@@ -760,94 +829,110 @@ fun WordStudioScreen(
                                                 }
 
                                                 Box(modifier = Modifier.weight(1f)) {
-                                                    if (para.text.isEmpty() && !isPrintPreview) {
-                                                        Text(
-                                                            text = if (index == 0) "Start writing your document…" else "Tap to type…",
-                                                            style = TextStyle(
+                                                    if (isPrintPreview) {
+                                                        if (para.text.isNotEmpty()) {
+                                                            SelectionContainer {
+                                                                Text(
+                                                                    text = styledAnnotated,
+                                                                    style = TextStyle(
+                                                                        fontFamily = docData.defaultFont.composeFontFamily(),
+                                                                        fontSize = (para.style.defaultSizeSp * docData.zoomScale).sp,
+                                                                        lineHeight = (para.style.defaultSizeSp * docData.zoomScale * para.lineSpacingMult).sp,
+                                                                        textAlign = textAlign
+                                                                    ),
+                                                                    modifier = Modifier.fillMaxWidth()
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Spacer(modifier = Modifier.height(6.dp))
+                                                        }
+                                                    } else {
+                                                        if (para.text.isEmpty()) {
+                                                            Text(
+                                                                text = if (index == 0) "Start writing your document…" else "Tap to type…",
+                                                                style = TextStyle(
+                                                                    fontFamily = docData.defaultFont.composeFontFamily(),
+                                                                    fontSize = (para.style.defaultSizeSp * docData.zoomScale).sp,
+                                                                    color = effectiveParaInk.copy(alpha = 0.35f),
+                                                                    textAlign = textAlign
+                                                                ),
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+
+                                                        BasicTextField(
+                                                            value = tfv,
+                                                            onValueChange = { nextTfv ->
+                                                                tfvByParaId[para.id] = nextTfv
+                                                                if (nextTfv.text != para.text) {
+                                                                    val nlIdx = nextTfv.text.indexOf('\n')
+                                                                    if (nlIdx >= 0 && !para.text.contains('\n')) {
+                                                                        val before = nextTfv.text.substring(0, nlIdx)
+                                                                        val after = nextTfv.text.substring(nlIdx + 1)
+                                                                        if (before.isEmpty() && para.listType != WordListType.NONE) {
+                                                                            updateParagraphAt(index, {
+                                                                                it.copy(text = after, listType = WordListType.NONE)
+                                                                            })
+                                                                        } else {
+                                                                            val normBefore = WordSpanTransform.normalizeSpans(para.spans, before.length)
+                                                                            val newParaId = nextWordParagraphId()
+                                                                            val nextPara = WordParagraph(
+                                                                                id = newParaId,
+                                                                                text = after,
+                                                                                alignment = para.alignment,
+                                                                                listType = para.listType,
+                                                                                indentLevel = para.indentLevel,
+                                                                                lineSpacingMult = para.lineSpacingMult
+                                                                            )
+                                                                            val list = docData.paragraphs.toMutableList()
+                                                                            list[index] = para.copy(text = before, spans = normBefore)
+                                                                            list.add(index + 1, nextPara)
+                                                                            tfvByParaId[para.id] = TextFieldValue(before, TextRange(before.length))
+                                                                            tfvByParaId[newParaId] = TextFieldValue(after, TextRange(0))
+                                                                            activeParagraphId = newParaId
+                                                                            pendingFocusParaId = newParaId
+                                                                            viewModel.updateActiveWordDoc(docData.copy(paragraphs = list), recordUndo = true)
+                                                                        }
+                                                                    } else {
+                                                                        val updatedSpans = WordSpanTransform.spansAfterTextEdit(
+                                                                            oldText = para.text,
+                                                                            newText = nextTfv.text,
+                                                                            oldSpans = para.spans,
+                                                                            activeTypingSpan = activeTypingSpan
+                                                                        )
+                                                                        val significantChange =
+                                                                            kotlin.math.abs(nextTfv.text.length - para.text.length) > 1 ||
+                                                                                nextTfv.text.endsWith(" ")
+                                                                        updateParagraphAt(
+                                                                            index,
+                                                                            { it.copy(text = nextTfv.text, spans = updatedSpans) },
+                                                                            recordUndo = significantChange
+                                                                        )
+                                                                    }
+                                                                }
+                                                            },
+                                                            readOnly = false,
+                                                            visualTransformation = visualTransform,
+                                                            cursorBrush = SolidColor(if (darkParaBg) Color(0xFF93C5FD) else Color(0xFF2563EB)),
+                                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                                            textStyle = TextStyle(
                                                                 fontFamily = docData.defaultFont.composeFontFamily(),
                                                                 fontSize = (para.style.defaultSizeSp * docData.zoomScale).sp,
-                                                                color = paperText.copy(alpha = 0.32f),
-                                                                textAlign = textAlign
+                                                                lineHeight = (para.style.defaultSizeSp * docData.zoomScale * para.lineSpacingMult).sp,
+                                                                color = effectiveParaInk,
+                                                                textAlign = textAlign,
+                                                                fontWeight = if (para.style.defaultBold) FontWeight.Bold else FontWeight.Normal,
+                                                                fontStyle = if (para.style.defaultItalic) FontStyle.Italic else FontStyle.Normal
                                                             ),
-                                                            modifier = Modifier.fillMaxWidth()
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .focusRequester(freq)
+                                                                .onFocusChanged { st ->
+                                                                    if (st.isFocused) activeParagraphId = para.id
+                                                                }
+                                                                .testTag("word_paragraph_input_$index")
                                                         )
                                                     }
-
-                                                    BasicTextField(
-                                                        value = tfv,
-                                                        onValueChange = { nextTfv ->
-                                                            if (isPrintPreview) return@BasicTextField
-                                                            tfvByParaId[para.id] = nextTfv
-                                                            if (nextTfv.text != para.text) {
-                                                                val nlIdx = nextTfv.text.indexOf('\n')
-                                                                if (nlIdx >= 0 && !para.text.contains('\n')) {
-                                                                    // Enter pressed: split cleanly into new Word paragraph!
-                                                                    val before = nextTfv.text.substring(0, nlIdx)
-                                                                    val after = nextTfv.text.substring(nlIdx + 1)
-                                                                    if (before.isEmpty() && para.listType != WordListType.NONE) {
-                                                                        // Exit list on blank line
-                                                                        updateParagraphAt(index, {
-                                                                            it.copy(text = after, listType = WordListType.NONE)
-                                                                        })
-                                                                    } else {
-                                                                        val normBefore = WordSpanTransform.normalizeSpans(para.spans, before.length)
-                                                                        val newParaId = nextWordParagraphId()
-                                                                        val nextPara = WordParagraph(
-                                                                            id = newParaId,
-                                                                            text = after,
-                                                                            alignment = para.alignment,
-                                                                            listType = para.listType,
-                                                                            indentLevel = para.indentLevel,
-                                                                            lineSpacingMult = para.lineSpacingMult
-                                                                        )
-                                                                        val list = docData.paragraphs.toMutableList()
-                                                                        list[index] = para.copy(text = before, spans = normBefore)
-                                                                        list.add(index + 1, nextPara)
-                                                                        tfvByParaId[para.id] = TextFieldValue(before, TextRange(before.length))
-                                                                        tfvByParaId[newParaId] = TextFieldValue(after, TextRange(0))
-                                                                        activeParagraphId = newParaId
-                                                                        pendingFocusParaId = newParaId
-                                                                        viewModel.updateActiveWordDoc(docData.copy(paragraphs = list), recordUndo = true)
-                                                                    }
-                                                                } else {
-                                                                    val updatedSpans = WordSpanTransform.spansAfterTextEdit(
-                                                                        oldText = para.text,
-                                                                        newText = nextTfv.text,
-                                                                        oldSpans = para.spans,
-                                                                        activeTypingSpan = activeTypingSpan
-                                                                    )
-                                                                    val significantChange =
-                                                                        kotlin.math.abs(nextTfv.text.length - para.text.length) > 1 ||
-                                                                            nextTfv.text.endsWith(" ")
-                                                                    updateParagraphAt(
-                                                                        index,
-                                                                        { it.copy(text = nextTfv.text, spans = updatedSpans) },
-                                                                        recordUndo = significantChange
-                                                                    )
-                                                                }
-                                                            }
-                                                        },
-                                                        readOnly = isPrintPreview,
-                                                        visualTransformation = visualTransform,
-                                                        cursorBrush = SolidColor(Color(0xFF2563EB)),
-                                                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                                        textStyle = TextStyle(
-                                                            fontFamily = docData.defaultFont.composeFontFamily(),
-                                                            fontSize = (para.style.defaultSizeSp * docData.zoomScale).sp,
-                                                            lineHeight = (para.style.defaultSizeSp * docData.zoomScale * para.lineSpacingMult).sp,
-                                                            color = paperText,
-                                                            textAlign = textAlign,
-                                                            fontWeight = if (para.style.defaultBold) FontWeight.Bold else FontWeight.Normal,
-                                                            fontStyle = if (para.style.defaultItalic) FontStyle.Italic else FontStyle.Normal
-                                                        ),
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .focusRequester(freq)
-                                                            .onFocusChanged { st ->
-                                                                if (st.isFocused) activeParagraphId = para.id
-                                                            }
-                                                            .testTag("word_paragraph_input_$index")
-                                                    )
                                                 }
                                             }
                                         }
@@ -907,20 +992,21 @@ fun WordStudioScreen(
                     Surface(
                         onClick = { isPrintPreview = false },
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.inverseSurface,
-                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
                         shadowElevation = 8.dp,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 18.dp)
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 18.dp, bottom = 18.dp)
+                            .testTag("word_enter_edit_mode_pill")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Exit Print Preview", style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Edit Document", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1226,54 +1312,168 @@ private fun WordEmbeddedImageBlock(
 
 @Composable
 private fun WordEditableTableBlock(
-    rows: List<List<String>>,
+    paragraph: WordParagraph,
     isSelected: Boolean,
     readOnly: Boolean,
     paperTheme: WordPaperTheme,
+    defaultFont: WordFontOption,
+    zoomScale: Float,
+    searchQuery: String,
     onSelect: () -> Unit,
     onCellChange: (Int, Int, String) -> Unit,
     onAddRow: () -> Unit,
     onAddCol: () -> Unit
 ) {
-    val borderColor = if (isSelected) Color(0xFF2563EB) else Color(paperTheme.subtleLineColorArgb)
-    val headerBg = if (paperTheme == WordPaperTheme.NIGHT_INK) Color(0xFF252B3B) else Color(0xFFEFF6FF)
-    val textColor = Color(paperTheme.defaultTextColorArgb)
+    val richRows = remember(paragraph) { paragraph.effectiveRichTableRows().orEmpty() }
+    if (richRows.isEmpty()) return
+
+    val logicalCols = remember(richRows) {
+        richRows.maxOf { row ->
+            row.sumOf { it.colSpan.coerceAtLeast(1) }.coerceAtLeast(row.size)
+        }.coerceAtLeast(1)
+    }
+    val colWeights = remember(paragraph.tableColumnWeights, logicalCols) {
+        val raw = paragraph.tableColumnWeights
+        if (raw != null && raw.size == logicalCols && raw.all { it > 0f }) raw
+        else List(logicalCols) { 1f }
+    }
+
+    val isCardStrip = remember(richRows, paragraph.tableBorderColorArgb) {
+        richRows.size == 1 && richRows.first().size > 1 && richRows.first().any { it.bgColorArgb != null } &&
+            paragraph.tableBorderColorArgb == 0
+    }
+    val isSingleBoxBanner = richRows.size == 1 && richRows.first().size == 1 && richRows.first().first().bgColorArgb != null
+    val hasUniformBorder = paragraph.tableBorderColorArgb != 0 && !isCardStrip && !isSingleBoxBanner
+
+    val defaultBorderColor = when {
+        isSelected -> Color(0xFF2563EB)
+        paragraph.tableBorderColorArgb != null && paragraph.tableBorderColorArgb != 0 -> Color(paragraph.tableBorderColorArgb)
+        else -> Color(paperTheme.subtleLineColorArgb)
+    }
+    val defaultHeaderBg = if (paperTheme == WordPaperTheme.NIGHT_INK) Color(0xFF252B3B) else Color(0xFFEFF6FF)
+    val defaultTextColor = Color(paperTheme.defaultTextColorArgb)
+    val needsHorizontalScroll = logicalCols >= 6
+    val outerShape = RoundedCornerShape(if (isSingleBoxBanner || isCardStrip) 8.dp else 4.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 6.dp)
             .clickable(enabled = !readOnly) { onSelect() }
-            .border(1.2.dp, borderColor, RoundedCornerShape(6.dp))
-            .clip(RoundedCornerShape(6.dp))
+            .then(
+                if (hasUniformBorder) Modifier.border(if (isSelected) 1.5.dp else 0.9.dp, defaultBorderColor, outerShape)
+                else if (isSelected) Modifier.border(1.5.dp, Color(0xFF2563EB), outerShape)
+                else Modifier
+            )
+            .clip(outerShape)
     ) {
-        rows.forEachIndexed { rIdx, row ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (rIdx == 0) headerBg else Color.Transparent)
+        Box(
+            modifier = if (needsHorizontalScroll) {
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            } else {
+                Modifier.fillMaxWidth()
+            }
+        ) {
+            Column(
+                modifier = if (needsHorizontalScroll) Modifier.widthIn(min = (logicalCols * 124).dp) else Modifier.fillMaxWidth(),
+                verticalArrangement = if (isCardStrip) Arrangement.spacedBy(6.dp) else Arrangement.Top
             ) {
-                row.forEachIndexed { cIdx, cellText ->
-                    Box(
+                richRows.forEachIndexed { rIdx, row ->
+                    val rowHasAnyCustomBg = row.any { it.bgColorArgb != null }
+                    var colCursor = 0
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .border(0.6.dp, Color(paperTheme.subtleLineColorArgb))
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = if (isCardStrip) Arrangement.spacedBy(5.dp) else Arrangement.Start
                     ) {
-                        BasicTextField(
-                            value = cellText,
-                            onValueChange = { onCellChange(rIdx, cIdx, it) },
-                            readOnly = readOnly,
-                            cursorBrush = SolidColor(Color(0xFF2563EB)),
-                            textStyle = TextStyle(
-                                fontSize = 11.5.sp,
-                                fontWeight = if (rIdx == 0) FontWeight.Bold else FontWeight.Normal,
-                                color = textColor
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { if (it.isFocused) onSelect() }
-                        )
+                        row.forEachIndexed { cIdx, cell ->
+                            val spanCols = cell.colSpan.coerceIn(1, (logicalCols - colCursor).coerceAtLeast(1))
+                            val cellWeight = colWeights.drop(colCursor).take(spanCols).sum().coerceAtLeast(0.35f)
+                            colCursor += spanCols
+
+                            val cellBg = when {
+                                cell.bgColorArgb != null -> Color(cell.bgColorArgb)
+                                !rowHasAnyCustomBg && rIdx == 0 && richRows.size > 1 -> defaultHeaderBg
+                                else -> Color.Transparent
+                            }
+                            val cellDarkBg = cell.bgColorArgb?.let { isWordDarkColorArgb(it) } == true
+                            val cellFallbackInk = if (cellDarkBg) Color.White else defaultTextColor
+                            val cellBorder = when {
+                                cell.borderColorArgb != null -> Color(cell.borderColorArgb)
+                                hasUniformBorder -> defaultBorderColor.copy(alpha = 0.85f)
+                                else -> null
+                            }
+                            val cellAlign = when (cell.alignment) {
+                                WordTextAlign.CENTER -> TextAlign.Center
+                                WordTextAlign.RIGHT -> TextAlign.End
+                                WordTextAlign.JUSTIFY -> TextAlign.Justify
+                                WordTextAlign.LEFT -> TextAlign.Start
+                            }
+                            val cellStyled = remember(cell, paperTheme, defaultFont, searchQuery, zoomScale) {
+                                WordSpanTransform.buildStyledCellAnnotatedString(
+                                    cell = cell,
+                                    paperTheme = paperTheme,
+                                    defaultFont = defaultFont,
+                                    searchQuery = searchQuery,
+                                    zoomScale = zoomScale
+                                )
+                            }
+                            val cellShape = RoundedCornerShape(if (isCardStrip || isSingleBoxBanner) 7.dp else 0.dp)
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(cellWeight)
+                                    .fillMaxHeight()
+                                    .clip(cellShape)
+                                    .background(cellBg)
+                                    .then(
+                                        if (cellBorder != null) Modifier.border(0.6.dp, cellBorder, cellShape) else Modifier
+                                    )
+                                    .padding(
+                                        horizontal = if (isSingleBoxBanner) 12.dp else 7.dp,
+                                        vertical = if (isSingleBoxBanner) 10.dp else 7.dp
+                                    )
+                            ) {
+                                if (readOnly) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = cellStyled,
+                                            style = TextStyle(
+                                                fontFamily = defaultFont.composeFontFamily(),
+                                                fontSize = (11f * zoomScale).sp,
+                                                lineHeight = (14.5f * zoomScale).sp,
+                                                textAlign = cellAlign,
+                                                color = cellFallbackInk
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                } else {
+                                    val cellVt = remember(cellStyled) {
+                                        VisualTransformation { TransformedText(cellStyled, OffsetMapping.Identity) }
+                                    }
+                                    BasicTextField(
+                                        value = cell.text,
+                                        onValueChange = { onCellChange(rIdx, cIdx, it) },
+                                        readOnly = false,
+                                        visualTransformation = cellVt,
+                                        cursorBrush = SolidColor(if (cellDarkBg) Color(0xFF93C5FD) else Color(0xFF2563EB)),
+                                        textStyle = TextStyle(
+                                            fontFamily = defaultFont.composeFontFamily(),
+                                            fontSize = (11f * zoomScale).sp,
+                                            lineHeight = (14.5f * zoomScale).sp,
+                                            fontWeight = if (cell.isHeader && cell.spans.none { it.isBold }) FontWeight.Bold else FontWeight.Normal,
+                                            color = cellFallbackInk,
+                                            textAlign = cellAlign
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onFocusChanged { if (it.isFocused) onSelect() }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

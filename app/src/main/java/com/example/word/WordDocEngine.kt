@@ -110,6 +110,58 @@ object WordDocEngine {
                         put("imageAspectRatio", p.imageAspectRatio.toDouble())
                         put("imageWidthFraction", p.imageWidthFraction.toDouble())
 
+                        p.bgColorArgb?.let { put("bg", it) }
+                        p.borderColorArgb?.let { put("bdr", it) }
+                        p.borderLeftColorArgb?.let { put("bdrL", it) }
+                        p.spaceBeforeDp?.let { put("sb", it.toDouble()) }
+                        p.spaceAfterDp?.let { put("sa", it.toDouble()) }
+                        p.tableBorderColorArgb?.let { put("tblBdr", it) }
+                        p.tableColumnWeights?.let { weights ->
+                            val wArr = JSONArray()
+                            weights.forEach { wArr.put(it.toDouble()) }
+                            put("tblW", wArr)
+                        }
+                        p.richTableRows?.let { rRows ->
+                            val rrArr = JSONArray()
+                            for (row in rRows) {
+                                val rCellArr = JSONArray()
+                                for (cell in row) {
+                                    rCellArr.put(
+                                        JSONObject().apply {
+                                            put("t", cell.text)
+                                            put("al", cell.alignment.name)
+                                            if (cell.colSpan > 1) put("cs", cell.colSpan)
+                                            if (cell.isHeader) put("hdr", true)
+                                            cell.bgColorArgb?.let { put("bg", it) }
+                                            cell.borderColorArgb?.let { put("bdr", it) }
+                                            if (cell.spans.isNotEmpty()) {
+                                                val csArr = JSONArray()
+                                                for (sp in cell.spans) {
+                                                    csArr.put(
+                                                        JSONObject().apply {
+                                                            put("s", sp.start)
+                                                            put("e", sp.end)
+                                                            if (sp.isBold) put("b", true)
+                                                            if (sp.isItalic) put("i", true)
+                                                            if (sp.isUnderline) put("u", true)
+                                                            if (sp.isStrikethrough) put("st", true)
+                                                            sp.colorArgb?.let { put("c", it) }
+                                                            sp.highlightArgb?.let { put("hi", it) }
+                                                            sp.fontSizeSp?.let { put("sz", it.toDouble()) }
+                                                            sp.fontFamily?.let { put("ff", it.name) }
+                                                        }
+                                                    )
+                                                }
+                                                put("spans", csArr)
+                                            }
+                                        }
+                                    )
+                                }
+                                rrArr.put(rCellArr)
+                            }
+                            put("richTableRows", rrArr)
+                        }
+
                         val spansArr = JSONArray()
                         for (sp in p.spans) {
                             spansArr.put(
@@ -163,18 +215,14 @@ object WordDocEngine {
             val showPageNumbers = root.optBoolean("showPageNumbers", true)
             val zoomScale = root.optDouble("zoomScale", 1.0).toFloat().coerceIn(0.6f, 2.0f)
 
-            val parasArr = root.optJSONArray("paragraphs") ?: JSONArray()
-            val paragraphs = mutableListOf<WordParagraph>()
-            for (i in 0 until parasArr.length()) {
-                val obj = parasArr.optJSONObject(i) ?: continue
-                val text = obj.optString("text", "")
-                val spansArr = obj.optJSONArray("spans") ?: JSONArray()
-                val spans = mutableListOf<WordTextSpan>()
-                for (j in 0 until spansArr.length()) {
-                    val sObj = spansArr.optJSONObject(j) ?: continue
+            fun decodeSpansArray(arr: JSONArray?): List<WordTextSpan> {
+                if (arr == null) return emptyList()
+                val list = mutableListOf<WordTextSpan>()
+                for (j in 0 until arr.length()) {
+                    val sObj = arr.optJSONObject(j) ?: continue
                     val ffName = if (sObj.has("ff")) sObj.optString("ff") else null
                     val ff = ffName?.let { runCatching { WordFontOption.valueOf(it) }.getOrNull() }
-                    spans.add(
+                    list.add(
                         WordTextSpan(
                             start = sObj.optInt("s", 0),
                             end = sObj.optInt("e", 0),
@@ -189,6 +237,15 @@ object WordDocEngine {
                         )
                     )
                 }
+                return list
+            }
+
+            val parasArr = root.optJSONArray("paragraphs") ?: JSONArray()
+            val paragraphs = mutableListOf<WordParagraph>()
+            for (i in 0 until parasArr.length()) {
+                val obj = parasArr.optJSONObject(i) ?: continue
+                val text = obj.optString("text", "")
+                val spans = decodeSpansArray(obj.optJSONArray("spans"))
 
                 val tableRows = if (obj.has("tableRows")) {
                     val rArr = obj.optJSONArray("tableRows")
@@ -203,6 +260,46 @@ object WordDocEngine {
                             rows.add(row)
                         }
                         rows
+                    } else null
+                } else null
+
+                val richTableRows = if (obj.has("richTableRows")) {
+                    val rrArr = obj.optJSONArray("richTableRows")
+                    if (rrArr != null) {
+                        val rows = mutableListOf<List<WordTableCell>>()
+                        for (r in 0 until rrArr.length()) {
+                            val rcArr = rrArr.optJSONArray(r) ?: continue
+                            val row = mutableListOf<WordTableCell>()
+                            for (c in 0 until rcArr.length()) {
+                                val cObj = rcArr.optJSONObject(c) ?: continue
+                                val cellText = cObj.optString("t", "")
+                                val cellSpans = WordSpanTransform.normalizeSpans(
+                                    decodeSpansArray(cObj.optJSONArray("spans")),
+                                    cellText.length
+                                )
+                                row.add(
+                                    WordTableCell(
+                                        text = cellText,
+                                        spans = cellSpans,
+                                        bgColorArgb = if (cObj.has("bg")) cObj.optInt("bg") else null,
+                                        borderColorArgb = if (cObj.has("bdr")) cObj.optInt("bdr") else null,
+                                        alignment = runCatching { WordTextAlign.valueOf(cObj.optString("al")) }
+                                            .getOrDefault(WordTextAlign.LEFT),
+                                        colSpan = cObj.optInt("cs", 1).coerceAtLeast(1),
+                                        isHeader = cObj.optBoolean("hdr", false)
+                                    )
+                                )
+                            }
+                            rows.add(row)
+                        }
+                        rows
+                    } else null
+                } else null
+
+                val tblWeights = if (obj.has("tblW")) {
+                    val wArr = obj.optJSONArray("tblW")
+                    if (wArr != null) {
+                        (0 until wArr.length()).map { idx -> wArr.optDouble(idx, 1.0).toFloat().coerceAtLeast(0.1f) }
                     } else null
                 } else null
 
@@ -222,7 +319,15 @@ object WordDocEngine {
                         imagePath = if (obj.has("imagePath")) obj.optString("imagePath") else null,
                         imageAspectRatio = obj.optDouble("imageAspectRatio", 1.33).toFloat().coerceIn(0.25f, 4.0f),
                         imageWidthFraction = obj.optDouble("imageWidthFraction", 0.85).toFloat().coerceIn(0.3f, 1.0f),
-                        tableRows = tableRows
+                        tableRows = tableRows,
+                        bgColorArgb = if (obj.has("bg")) obj.optInt("bg") else null,
+                        borderColorArgb = if (obj.has("bdr")) obj.optInt("bdr") else null,
+                        borderLeftColorArgb = if (obj.has("bdrL")) obj.optInt("bdrL") else null,
+                        spaceBeforeDp = if (obj.has("sb")) obj.optDouble("sb").toFloat() else null,
+                        spaceAfterDp = if (obj.has("sa")) obj.optDouble("sa").toFloat() else null,
+                        richTableRows = richTableRows,
+                        tableColumnWeights = tblWeights,
+                        tableBorderColorArgb = if (obj.has("tblBdr")) obj.optInt("tblBdr") else null
                     )
                 )
             }
@@ -366,6 +471,24 @@ object WordDocEngine {
         return WordDocumentData(title = title.ifBlank { "Document" }, paragraphs = paragraphs)
     }
 
+    private data class OoxmlStyleDef(
+        val styleId: String,
+        val basedOn: String? = null,
+        val mappedStyle: WordParagraphStyle? = null,
+        val bold: Boolean? = null,
+        val italic: Boolean? = null,
+        val underline: Boolean? = null,
+        val colorArgb: Int? = null,
+        val sizeSp: Float? = null,
+        val fontOption: WordFontOption? = null,
+        val bgColorArgb: Int? = null,
+        val borderColorArgb: Int? = null,
+        val borderLeftColorArgb: Int? = null,
+        val alignment: WordTextAlign? = null,
+        val spaceBeforeDp: Float? = null,
+        val spaceAfterDp: Float? = null
+    )
+
     fun parseDocxBytes(
         context: Context?,
         docxBytes: ByteArray,
@@ -373,6 +496,9 @@ object WordDocEngine {
     ): WordDocumentData? {
         var documentXml: ByteArray? = null
         var relsXml: ByteArray? = null
+        var stylesXml: ByteArray? = null
+        var themeXml: ByteArray? = null
+        var numberingXml: ByteArray? = null
         val mediaEntries = mutableMapOf<String, ByteArray>()
 
         try {
@@ -384,6 +510,9 @@ object WordDocEngine {
                     when {
                         name == "word/document.xml" -> documentXml = entryBytes
                         name == "word/_rels/document.xml.rels" -> relsXml = entryBytes
+                        name == "word/styles.xml" -> stylesXml = entryBytes
+                        name == "word/theme/theme1.xml" -> themeXml = entryBytes
+                        name == "word/numbering.xml" -> numberingXml = entryBytes
                         name.startsWith("word/media/") && !entry.isDirectory -> {
                             mediaEntries[name] = entryBytes
                         }
@@ -397,13 +526,21 @@ object WordDocEngine {
 
         val docBytes = documentXml ?: return null
         val relMap = relsXml?.let { parseDocxRelationships(it) } ?: emptyMap()
+        val themeColors = themeXml?.let { parseDocxThemeColors(it) } ?: emptyMap()
+        val styleDefs = stylesXml?.let { parseDocxStyles(it, themeColors) } ?: emptyMap()
+        val numListTypes = numberingXml?.let { parseDocxNumbering(it) } ?: emptyMap()
 
         // Persist embedded media into app filesDir/word_media so Word Studio & PDF export can render them
         val relIdToLocalImage = mutableMapOf<String, Pair<String, Float>>()
         if (context != null && relMap.isNotEmpty() && mediaEntries.isNotEmpty()) {
             val mediaDir = File(context.filesDir, "word_media").apply { mkdirs() }
             for ((rId, target) in relMap) {
-                val normalizedKey = if (target.startsWith("word/")) target else "word/${target.trimStart('/')}"
+                val cleanTarget = target.trimStart('/').removePrefix("../")
+                val normalizedKey = when {
+                    mediaEntries.containsKey(cleanTarget) -> cleanTarget
+                    mediaEntries.containsKey("word/$cleanTarget") -> "word/$cleanTarget"
+                    else -> mediaEntries.keys.firstOrNull { it.endsWith("/${cleanTarget.substringAfterLast('/')}") } ?: continue
+                }
                 val imgBytes = mediaEntries[normalizedKey] ?: continue
                 val ext = normalizedKey.substringAfterLast('.', "png")
                 val outFile = File(mediaDir, "docx_${System.currentTimeMillis()}_${rId}.$ext")
@@ -419,7 +556,14 @@ object WordDocEngine {
             }
         }
 
-        return parseDocumentXml(docBytes, title, relIdToLocalImage)
+        return parseDocumentXml(
+            xmlBytes = docBytes,
+            title = title,
+            relIdToLocalImage = relIdToLocalImage,
+            themeColors = themeColors,
+            styleDefs = styleDefs,
+            numListTypes = numListTypes
+        )
     }
 
     private fun parseDocxRelationships(relsBytes: ByteArray): Map<String, String> {
@@ -448,10 +592,404 @@ object WordDocEngine {
         return result
     }
 
+    private fun parserAttr(parser: XmlPullParser, name: String): String? {
+        for (i in 0 until parser.attributeCount) {
+            val aName = parser.getAttributeName(i)
+            if (aName == name || aName.substringAfter(':') == name.substringAfter(':')) {
+                return parser.getAttributeValue(i)
+            }
+        }
+        return null
+    }
+
+    private fun applyThemeTintShade(argb: Int, tintHex: String?, shadeHex: String?): Int {
+        var r = (argb ushr 16) and 0xFF
+        var g = (argb ushr 8) and 0xFF
+        var b = argb and 0xFF
+        tintHex?.toIntOrNull(16)?.let { tintInt ->
+            val factor = tintInt.coerceIn(0, 255) / 255f
+            r = (255f - (255f - r) * factor).roundToInt().coerceIn(0, 255)
+            g = (255f - (255f - g) * factor).roundToInt().coerceIn(0, 255)
+            b = (255f - (255f - b) * factor).roundToInt().coerceIn(0, 255)
+        }
+        shadeHex?.toIntOrNull(16)?.let { shadeInt ->
+            val factor = shadeInt.coerceIn(0, 255) / 255f
+            r = (r * factor).roundToInt().coerceIn(0, 255)
+            g = (g * factor).roundToInt().coerceIn(0, 255)
+            b = (b * factor).roundToInt().coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun resolveOoxmlColorAttr(
+        rawHex: String?,
+        themeKey: String?,
+        tintHex: String?,
+        shadeHex: String?,
+        themeColors: Map<String, Int>
+    ): Int? {
+        if (!rawHex.isNullOrBlank() &&
+            !rawHex.equals("auto", ignoreCase = true) &&
+            !rawHex.equals("none", ignoreCase = true) &&
+            !rawHex.equals("transparent", ignoreCase = true)
+        ) {
+            parseHexRgb(rawHex)?.let { return it }
+        }
+        if (!themeKey.isNullOrBlank()) {
+            val base = themeColors[themeKey.lowercase(Locale.US)] ?: return null
+            return applyThemeTintShade(base, tintHex, shadeHex)
+        }
+        return null
+    }
+
+    private fun parseDocxThemeColors(themeBytes: ByteArray): Map<String, Int> {
+        val map = mutableMapOf<String, Int>()
+        try {
+            val factory = XmlPullParserFactory.newInstance()
+            factory.isNamespaceAware = false
+            val parser = factory.newPullParser()
+            parser.setInput(ByteArrayInputStream(themeBytes), "UTF-8")
+            var currentSlot: String? = null
+            var inClrScheme = false
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = parser.name.substringAfter(':')
+                        if (tag == "clrScheme") {
+                            inClrScheme = true
+                        } else if (inClrScheme && tag in setOf(
+                                "dk1", "lt1", "dk2", "lt2",
+                                "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+                                "hlink", "folHlink"
+                            )
+                        ) {
+                            currentSlot = tag.lowercase(Locale.US)
+                        } else if (inClrScheme && currentSlot != null && (tag == "srgbClr" || tag == "sysClr")) {
+                            val hex = parserAttr(parser, "val")?.takeIf { it.length == 6 }
+                                ?: parserAttr(parser, "lastClr")
+                            if (!hex.isNullOrBlank()) {
+                                parseHexRgb(hex)?.let { argb ->
+                                    map[currentSlot!!] = argb
+                                    when (currentSlot) {
+                                        "dk1" -> map["tx1"] = argb
+                                        "lt1" -> map["bg1"] = argb
+                                        "dk2" -> map["tx2"] = argb
+                                        "lt2" -> map["bg2"] = argb
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val tag = parser.name.substringAfter(':')
+                        if (tag == "clrScheme") inClrScheme = false
+                        else if (tag.lowercase(Locale.US) == currentSlot) currentSlot = null
+                    }
+                }
+                event = parser.next()
+            }
+        } catch (_: Exception) {
+        }
+        return map
+    }
+
+    private fun parseDocxNumbering(numBytes: ByteArray): Map<String, WordListType> {
+        val abstractFmt = mutableMapOf<String, WordListType>()
+        val numIdToType = mutableMapOf<String, WordListType>()
+        try {
+            val factory = XmlPullParserFactory.newInstance()
+            factory.isNamespaceAware = false
+            val parser = factory.newPullParser()
+            parser.setInput(ByteArrayInputStream(numBytes), "UTF-8")
+            var curAbsId: String? = null
+            var curNumId: String? = null
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = parser.name.substringAfter(':')
+                        when (tag) {
+                            "abstractNum" -> curAbsId = parserAttr(parser, "abstractNumId")
+                            "numFmt" -> if (curAbsId != null && !abstractFmt.containsKey(curAbsId)) {
+                                val fmt = parserAttr(parser, "val")?.lowercase(Locale.US).orEmpty()
+                                abstractFmt[curAbsId!!] = if (fmt == "bullet" || fmt == "none") {
+                                    WordListType.BULLET
+                                } else {
+                                    WordListType.NUMBERED
+                                }
+                            }
+                            "num" -> curNumId = parserAttr(parser, "numId")
+                            "abstractNumId" -> if (curNumId != null) {
+                                val absRef = parserAttr(parser, "val")
+                                if (absRef != null) {
+                                    numIdToType[curNumId!!] = abstractFmt[absRef] ?: WordListType.BULLET
+                                }
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        when (parser.name.substringAfter(':')) {
+                            "abstractNum" -> curAbsId = null
+                            "num" -> curNumId = null
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        } catch (_: Exception) {
+        }
+        return numIdToType
+    }
+
+    private fun parseDocxStyles(
+        stylesBytes: ByteArray,
+        themeColors: Map<String, Int>
+    ): Map<String, OoxmlStyleDef> {
+        val rawMap = mutableMapOf<String, OoxmlStyleDef>()
+        try {
+            val factory = XmlPullParserFactory.newInstance()
+            factory.isNamespaceAware = false
+            val parser = factory.newPullParser()
+            parser.setInput(ByteArrayInputStream(stylesBytes), "UTF-8")
+
+            var curStyleId: String? = null
+            var basedOn: String? = null
+            var sName: String? = null
+            var inPPr = false
+            var inRPr = false
+            var inPBdr = false
+            var bold: Boolean? = null
+            var italic: Boolean? = null
+            var underline: Boolean? = null
+            var colorArgb: Int? = null
+            var sizeSp: Float? = null
+            var fontOpt: WordFontOption? = null
+            var bgArgb: Int? = null
+            var borderArgb: Int? = null
+            var borderLeftArgb: Int? = null
+            var align: WordTextAlign? = null
+            var sbDp: Float? = null
+            var saDp: Float? = null
+
+            fun resetCur() {
+                curStyleId = null
+                basedOn = null
+                sName = null
+                inPPr = false
+                inRPr = false
+                inPBdr = false
+                bold = null
+                italic = null
+                underline = null
+                colorArgb = null
+                sizeSp = null
+                fontOpt = null
+                bgArgb = null
+                borderArgb = null
+                borderLeftArgb = null
+                align = null
+                sbDp = null
+                saDp = null
+            }
+
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = parser.name.substringAfter(':')
+                        when (tag) {
+                            "docDefaults" -> {
+                                resetCur()
+                                curStyleId = "__docDefaults__"
+                            }
+                            "style" -> {
+                                resetCur()
+                                curStyleId = parserAttr(parser, "styleId")
+                            }
+                            "name" -> if (curStyleId != null) {
+                                sName = parserAttr(parser, "val")
+                            }
+                            "basedOn" -> if (curStyleId != null) {
+                                basedOn = parserAttr(parser, "val")
+                            }
+                            "pPr", "pPrDefault" -> if (curStyleId != null) inPPr = true
+                            "rPr", "rPrDefault" -> if (curStyleId != null) inRPr = true
+                            "pBdr" -> if (inPPr) inPBdr = true
+                            "left" -> if (inPBdr) {
+                                val v = parserAttr(parser, "val")
+                                if (!v.equals("none", true) && !v.equals("nil", true)) {
+                                    borderLeftArgb = resolveOoxmlColorAttr(
+                                        parserAttr(parser, "color"),
+                                        parserAttr(parser, "themeColor"),
+                                        parserAttr(parser, "themeTint"),
+                                        parserAttr(parser, "themeShade"),
+                                        themeColors
+                                    ) ?: 0xFFCBD5E1.toInt()
+                                }
+                            }
+                            "top", "bottom", "right" -> if (inPBdr) {
+                                val v = parserAttr(parser, "val")
+                                if (!v.equals("none", true) && !v.equals("nil", true)) {
+                                    borderArgb = resolveOoxmlColorAttr(
+                                        parserAttr(parser, "color"),
+                                        parserAttr(parser, "themeColor"),
+                                        parserAttr(parser, "themeTint"),
+                                        parserAttr(parser, "themeShade"),
+                                        themeColors
+                                    ) ?: 0xFFCBD5E1.toInt()
+                                }
+                            }
+                            "shd" -> if (inPPr) {
+                                bgArgb = resolveOoxmlColorAttr(
+                                    parserAttr(parser, "fill"),
+                                    parserAttr(parser, "themeFill"),
+                                    parserAttr(parser, "themeFillTint"),
+                                    parserAttr(parser, "themeFillShade"),
+                                    themeColors
+                                )
+                            }
+                            "jc" -> if (inPPr) align = WordTextAlign.fromOoxml(parserAttr(parser, "val"))
+                            "spacing" -> if (inPPr) {
+                                parserAttr(parser, "before")?.toIntOrNull()?.let { sbDp = (it / 20f).coerceIn(0f, 36f) }
+                                parserAttr(parser, "after")?.toIntOrNull()?.let { saDp = (it / 20f).coerceIn(0f, 36f) }
+                            }
+                            "b" -> if (inRPr) {
+                                val v = parserAttr(parser, "val")?.lowercase()
+                                bold = v != "false" && v != "0"
+                            }
+                            "i" -> if (inRPr) {
+                                val v = parserAttr(parser, "val")?.lowercase()
+                                italic = v != "false" && v != "0"
+                            }
+                            "u" -> if (inRPr) {
+                                val v = parserAttr(parser, "val")?.lowercase()
+                                underline = v != "none" && v != "false" && v != "0"
+                            }
+                            "color" -> if (inRPr) {
+                                colorArgb = resolveOoxmlColorAttr(
+                                    parserAttr(parser, "val"),
+                                    parserAttr(parser, "themeColor"),
+                                    parserAttr(parser, "themeTint"),
+                                    parserAttr(parser, "themeShade"),
+                                    themeColors
+                                )
+                            }
+                            "sz" -> if (inRPr) {
+                                parserAttr(parser, "val")?.toFloatOrNull()?.let { halfPts ->
+                                    if (halfPts in 10f..144f) sizeSp = halfPts / 2f
+                                }
+                            }
+                            "rFonts" -> if (inRPr) {
+                                val fn = parserAttr(parser, "ascii") ?: parserAttr(parser, "hAnsi") ?: parserAttr(parser, "cs")
+                                if (!fn.isNullOrBlank()) fontOpt = WordFontOption.fromOoxmlName(fn)
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        when (parser.name.substringAfter(':')) {
+                            "pBdr" -> inPBdr = false
+                            "pPr", "pPrDefault" -> inPPr = false
+                            "rPr", "rPrDefault" -> inRPr = false
+                            "docDefaults", "style" -> {
+                                curStyleId?.let { id ->
+                                    val mapped = if (id == "__docDefaults__") WordParagraphStyle.NORMAL
+                                    else WordParagraphStyle.fromOoxmlStyle(sName ?: id)
+                                    rawMap[id] = OoxmlStyleDef(
+                                        styleId = id,
+                                        basedOn = basedOn,
+                                        mappedStyle = mapped,
+                                        bold = bold,
+                                        italic = italic,
+                                        underline = underline,
+                                        colorArgb = colorArgb,
+                                        sizeSp = sizeSp,
+                                        fontOption = fontOpt,
+                                        bgColorArgb = bgArgb,
+                                        borderColorArgb = borderArgb,
+                                        borderLeftColorArgb = borderLeftArgb,
+                                        alignment = align,
+                                        spaceBeforeDp = sbDp,
+                                        spaceAfterDp = saDp
+                                    )
+                                }
+                                resetCur()
+                            }
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        } catch (_: Exception) {
+        }
+
+        // Flatten basedOn chain (up to depth 6) so child styles inherit font/color/size/bg cleanly
+        val defaults = rawMap["__docDefaults__"]
+        val resolved = mutableMapOf<String, OoxmlStyleDef>()
+        fun resolveStyle(id: String, depth: Int = 0): OoxmlStyleDef? {
+            resolved[id]?.let { return it }
+            val raw = rawMap[id] ?: return null
+            val parent = if (depth < 6 && raw.basedOn != null) resolveStyle(raw.basedOn, depth + 1) else defaults
+            val merged = OoxmlStyleDef(
+                styleId = raw.styleId,
+                basedOn = raw.basedOn,
+                mappedStyle = if (raw.mappedStyle != null && raw.mappedStyle != WordParagraphStyle.NORMAL) {
+                    raw.mappedStyle
+                } else {
+                    parent?.mappedStyle ?: raw.mappedStyle
+                },
+                bold = raw.bold ?: parent?.bold,
+                italic = raw.italic ?: parent?.italic,
+                underline = raw.underline ?: parent?.underline,
+                colorArgb = raw.colorArgb ?: parent?.colorArgb,
+                sizeSp = raw.sizeSp ?: parent?.sizeSp,
+                fontOption = raw.fontOption ?: parent?.fontOption,
+                bgColorArgb = raw.bgColorArgb ?: parent?.bgColorArgb,
+                borderColorArgb = raw.borderColorArgb ?: parent?.borderColorArgb,
+                borderLeftColorArgb = raw.borderLeftColorArgb ?: parent?.borderLeftColorArgb,
+                alignment = raw.alignment ?: parent?.alignment,
+                spaceBeforeDp = raw.spaceBeforeDp ?: parent?.spaceBeforeDp,
+                spaceAfterDp = raw.spaceAfterDp ?: parent?.spaceAfterDp
+            )
+            resolved[id] = merged
+            return merged
+        }
+        for (id in rawMap.keys) {
+            resolveStyle(id)
+        }
+        return resolved
+    }
+
+    private fun trimCellWithSpans(
+        rawText: String,
+        rawSpans: List<WordTextSpan>
+    ): Pair<String, List<WordTextSpan>> {
+        if (rawText.isEmpty()) return "" to emptyList()
+        var startIdx = 0
+        while (startIdx < rawText.length && (rawText[startIdx] == '\n' || rawText[startIdx] == '\r')) {
+            startIdx++
+        }
+        var endIdx = rawText.length
+        while (endIdx > startIdx && (rawText[endIdx - 1] == '\n' || rawText[endIdx - 1] == '\r' || rawText[endIdx - 1] == ' ')) {
+            endIdx--
+        }
+        if (endIdx <= startIdx) return "" to emptyList()
+        val trimmed = rawText.substring(startIdx, endIdx)
+        val shifted = rawSpans.mapNotNull { sp ->
+            val s = (sp.start - startIdx).coerceIn(0, trimmed.length)
+            val e = (sp.end - startIdx).coerceIn(0, trimmed.length)
+            if (e > s) sp.copy(start = s, end = e) else null
+        }
+        return trimmed to WordSpanTransform.normalizeSpans(shifted, trimmed.length)
+    }
+
     private fun parseDocumentXml(
         xmlBytes: ByteArray,
         title: String,
-        relIdToLocalImage: Map<String, Pair<String, Float>>
+        relIdToLocalImage: Map<String, Pair<String, Float>>,
+        themeColors: Map<String, Int> = emptyMap(),
+        styleDefs: Map<String, OoxmlStyleDef> = emptyMap(),
+        numListTypes: Map<String, WordListType> = emptyMap()
     ): WordDocumentData? {
         return try {
             val factory = XmlPullParserFactory.newInstance()
@@ -459,37 +997,79 @@ object WordDocEngine {
             val parser = factory.newPullParser()
             parser.setInput(ByteArrayInputStream(xmlBytes), "UTF-8")
 
+            val docDefaults = styleDefs["__docDefaults__"]
             val paragraphs = mutableListOf<WordParagraph>()
-            var dominantFont: WordFontOption? = null
+            var dominantFont: WordFontOption? = docDefaults?.fontOption
 
             // Table parsing state
             var inTable = false
-            val tableRows = mutableListOf<MutableList<String>>()
-            var currentTableRow: MutableList<String>? = null
-            var inTableCell = false
-            val currentCellText = StringBuilder()
+            var inTblPr = false
+            var inTblBorders = false
+            var inTblGrid = false
+            val gridColWidthsTwips = mutableListOf<Float>()
+            val firstRowCellWidthsTwips = mutableListOf<Float>()
+            var tblBorderColor: Int? = null
+            var tblVisibleBorders = 0
+            var tblExplicitNoneBorders = 0
+            var tblShdColor: Int? = null
 
-            // Paragraph parsing state
+            val richTableRows = mutableListOf<MutableList<WordTableCell>>()
+            var currentRichRow: MutableList<WordTableCell>? = null
+            var inTrPr = false
+            var trIsHeader = false
+
+            var inTableCell = false
+            var inTcPr = false
+            var inTcBorders = false
+            var tcBgColor: Int? = null
+            var tcBorderColor: Int? = null
+            var tcColSpan = 1
+            var tcWidthTwips: Float? = null
+            val cellText = StringBuilder()
+            val cellSpans = mutableListOf<WordTextSpan>()
+            var cellAlignment: WordTextAlign? = null
+
+            // Paragraph parsing state (both outside and inside table cells)
             var inParagraph = false
             var inParagraphProps = false
+            var inParaPBdr = false
+            var inParaRPr = false
+            var inNumPr = false
             var inRun = false
             var inRunProps = false
             var inText = false
 
+            var pStyleId: String? = null
             var pStyle = WordParagraphStyle.NORMAL
             var pAlign = WordTextAlign.LEFT
+            var pAlignExplicit = false
             var pListType = WordListType.NONE
             var pIndent = 0
             var pLineSpacing = 1.25f
             var pPageBreakBefore = false
             var pImageEmbedId: String? = null
+            var pBgColorArgb: Int? = null
+            var pBorderColorArgb: Int? = null
+            var pBorderLeftColorArgb: Int? = null
+            var pBottomBorderColorArgb: Int? = null
+            var pBottomBorderVisible = false
+            var pBoxBorderCount = 0
+            var pSpaceBeforeDp: Float? = null
+            var pSpaceAfterDp: Float? = null
+            var pDefaultBold: Boolean? = null
+            var pDefaultItalic: Boolean? = null
+            var pDefaultColor: Int? = docDefaults?.colorArgb
+            var pDefaultSizeSp: Float? = docDefaults?.sizeSp
+            var pDefaultFont: WordFontOption? = docDefaults?.fontOption
 
             val pText = StringBuilder()
             val pSpans = mutableListOf<WordTextSpan>()
 
             // Run style state
             var rBold = false
+            var rBoldSet = false
             var rItalic = false
+            var rItalicSet = false
             var rUnderline = false
             var rStrike = false
             var rColor: Int? = null
@@ -499,20 +1079,41 @@ object WordDocEngine {
             val rText = StringBuilder()
 
             fun resetParagraphState() {
+                pStyleId = null
                 pStyle = WordParagraphStyle.NORMAL
                 pAlign = WordTextAlign.LEFT
+                pAlignExplicit = false
                 pListType = WordListType.NONE
                 pIndent = 0
                 pLineSpacing = 1.25f
                 pPageBreakBefore = false
                 pImageEmbedId = null
+                pBgColorArgb = null
+                pBorderColorArgb = null
+                pBorderLeftColorArgb = null
+                pBottomBorderColorArgb = null
+                pBottomBorderVisible = false
+                pBoxBorderCount = 0
+                pSpaceBeforeDp = docDefaults?.spaceBeforeDp
+                pSpaceAfterDp = docDefaults?.spaceAfterDp
+                pDefaultBold = docDefaults?.bold
+                pDefaultItalic = docDefaults?.italic
+                pDefaultColor = docDefaults?.colorArgb
+                pDefaultSizeSp = docDefaults?.sizeSp
+                pDefaultFont = docDefaults?.fontOption
                 pText.clear()
                 pSpans.clear()
+                inParagraphProps = false
+                inParaPBdr = false
+                inParaRPr = false
+                inNumPr = false
             }
 
             fun resetRunState() {
                 rBold = false
+                rBoldSet = false
                 rItalic = false
+                rItalicSet = false
                 rUnderline = false
                 rStrike = false
                 rColor = null
@@ -522,15 +1123,26 @@ object WordDocEngine {
                 rText.clear()
             }
 
-            fun attr(name: String): String? {
-                for (i in 0 until parser.attributeCount) {
-                    val aName = parser.getAttributeName(i)
-                    if (aName == name || aName.substringAfter(':') == name.substringAfter(':')) {
-                        return parser.getAttributeValue(i)
-                    }
+            fun applyNamedStyleToParagraph(styleId: String) {
+                pStyleId = styleId
+                val def = styleDefs[styleId]
+                pStyle = def?.mappedStyle ?: WordParagraphStyle.fromOoxmlStyle(styleId)
+                if (def != null) {
+                    if (def.bold != null) pDefaultBold = def.bold
+                    if (def.italic != null) pDefaultItalic = def.italic
+                    if (def.colorArgb != null) pDefaultColor = def.colorArgb
+                    if (def.sizeSp != null) pDefaultSizeSp = def.sizeSp
+                    if (def.fontOption != null) pDefaultFont = def.fontOption
+                    if (def.bgColorArgb != null && pBgColorArgb == null) pBgColorArgb = def.bgColorArgb
+                    if (def.borderColorArgb != null && pBorderColorArgb == null) pBorderColorArgb = def.borderColorArgb
+                    if (def.borderLeftColorArgb != null && pBorderLeftColorArgb == null) pBorderLeftColorArgb = def.borderLeftColorArgb
+                    if (def.alignment != null && !pAlignExplicit) pAlign = def.alignment
+                    if (def.spaceBeforeDp != null && pSpaceBeforeDp == null) pSpaceBeforeDp = def.spaceBeforeDp
+                    if (def.spaceAfterDp != null && pSpaceAfterDp == null) pSpaceAfterDp = def.spaceAfterDp
                 }
-                return null
             }
+
+            fun attr(name: String): String? = parserAttr(parser, name)
 
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
@@ -540,34 +1152,154 @@ object WordDocEngine {
                         when (tag) {
                             "tbl" -> {
                                 inTable = true
-                                tableRows.clear()
+                                gridColWidthsTwips.clear()
+                                firstRowCellWidthsTwips.clear()
+                                tblBorderColor = null
+                                tblVisibleBorders = 0
+                                tblExplicitNoneBorders = 0
+                                tblShdColor = null
+                                richTableRows.clear()
+                            }
+                            "tblPr" -> if (inTable && !inTableCell) inTblPr = true
+                            "tblBorders" -> if (inTblPr) inTblBorders = true
+                            "tblGrid" -> if (inTable && !inTableCell) inTblGrid = true
+                            "gridCol" -> if (inTblGrid) {
+                                attr("w")?.toFloatOrNull()?.takeIf { it > 10f }?.let {
+                                    gridColWidthsTwips.add(it)
+                                }
                             }
                             "tr" -> if (inTable) {
-                                currentTableRow = mutableListOf()
+                                currentRichRow = mutableListOf()
+                                trIsHeader = false
+                            }
+                            "trPr" -> if (inTable && !inTableCell) inTrPr = true
+                            "tblHeader" -> if (inTrPr) {
+                                val v = attr("val")?.lowercase()
+                                if (v != "false" && v != "0") trIsHeader = true
                             }
                             "tc" -> if (inTable) {
                                 inTableCell = true
-                                currentCellText.clear()
+                                inTcPr = false
+                                inTcBorders = false
+                                tcBgColor = null
+                                tcBorderColor = null
+                                tcColSpan = 1
+                                tcWidthTwips = null
+                                cellText.clear()
+                                cellSpans.clear()
+                                cellAlignment = null
                             }
-                            "p" -> if (!inTable) {
+                            "tcPr" -> if (inTableCell && !inParagraph) inTcPr = true
+                            "tcBorders" -> if (inTcPr) inTcBorders = true
+                            "tcW" -> if (inTcPr) {
+                                val wVal = attr("w")?.toFloatOrNull()
+                                val wType = attr("type")?.lowercase()
+                                if (wVal != null && wVal > 10f && (wType == null || wType == "dxa")) {
+                                    tcWidthTwips = wVal
+                                }
+                            }
+                            "gridSpan" -> if (inTcPr) {
+                                attr("val")?.toIntOrNull()?.coerceIn(1, 16)?.let { tcColSpan = it }
+                            }
+
+                            "top", "bottom", "left", "right", "insideH", "insideV" -> {
+                                val bVal = attr("val")?.lowercase()
+                                val isHidden = bVal == "none" || bVal == "nil"
+                                val bColor = if (!isHidden) {
+                                    resolveOoxmlColorAttr(
+                                        attr("color"),
+                                        attr("themeColor"),
+                                        attr("themeTint"),
+                                        attr("themeShade"),
+                                        themeColors
+                                    ) ?: 0xFFCBD5E1.toInt()
+                                } else null
+
+                                when {
+                                    inTblBorders -> {
+                                        if (isHidden) tblExplicitNoneBorders++
+                                        else {
+                                            tblVisibleBorders++
+                                            if (tblBorderColor == null) tblBorderColor = bColor
+                                        }
+                                    }
+                                    inTcBorders -> {
+                                        if (!isHidden && tcBorderColor == null) tcBorderColor = bColor
+                                    }
+                                    inParaPBdr -> {
+                                        if (!isHidden && bColor != null) {
+                                            pBoxBorderCount++
+                                            if (tag == "left") {
+                                                pBorderLeftColorArgb = bColor
+                                            } else if (tag == "bottom") {
+                                                pBottomBorderVisible = true
+                                                pBottomBorderColorArgb = bColor
+                                                pBorderColorArgb = pBorderColorArgb ?: bColor
+                                            } else {
+                                                pBorderColorArgb = pBorderColorArgb ?: bColor
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            "shd" -> {
+                                val shdColor = resolveOoxmlColorAttr(
+                                    attr("fill"),
+                                    attr("themeFill"),
+                                    attr("themeFillTint"),
+                                    attr("themeFillShade"),
+                                    themeColors
+                                )
+                                if (shdColor != null) {
+                                    when {
+                                        inRunProps -> if (rHighlight == null) rHighlight = shdColor
+                                        inTcPr -> tcBgColor = shdColor
+                                        inTblPr -> tblShdColor = shdColor
+                                        inParagraphProps -> pBgColorArgb = shdColor
+                                    }
+                                }
+                            }
+
+                            "p" -> {
                                 inParagraph = true
                                 resetParagraphState()
+                                if (inTableCell && cellText.isNotEmpty()) {
+                                    cellText.append("\n")
+                                }
                             }
                             "pPr" -> if (inParagraph) inParagraphProps = true
+                            "pBdr" -> if (inParagraphProps) inParaPBdr = true
+                            "numPr" -> if (inParagraphProps) {
+                                inNumPr = true
+                                pListType = WordListType.BULLET
+                            }
+                            "numId" -> if (inNumPr) {
+                                val numId = attr("val")
+                                if (numId != null && numId != "0") {
+                                    pListType = numListTypes[numId] ?: WordListType.BULLET
+                                }
+                            }
+                            "ilvl" -> if (inNumPr) {
+                                attr("val")?.toIntOrNull()?.coerceIn(0, 4)?.let { pIndent = it }
+                            }
                             "pStyle" -> if (inParagraphProps) {
-                                pStyle = WordParagraphStyle.fromOoxmlStyle(attr("val"))
+                                attr("val")?.let { applyNamedStyleToParagraph(it) }
                             }
                             "jc" -> if (inParagraphProps) {
                                 pAlign = WordTextAlign.fromOoxml(attr("val"))
-                            }
-                            "numPr" -> if (inParagraphProps) {
-                                pListType = WordListType.BULLET
+                                pAlignExplicit = true
+                                if (inTableCell && cellAlignment == null) {
+                                    cellAlignment = pAlign
+                                }
                             }
                             "ind" -> if (inParagraphProps) {
-                                val leftTwips = attr("left")?.toIntOrNull() ?: 0
+                                val leftTwips = attr("left")?.toIntOrNull() ?: attr("start")?.toIntOrNull() ?: 0
                                 pIndent = (leftTwips / 720).coerceIn(0, 4)
                             }
                             "spacing" -> if (inParagraphProps) {
+                                attr("before")?.toIntOrNull()?.let { pSpaceBeforeDp = (it / 20f).coerceIn(0f, 36f) }
+                                attr("after")?.toIntOrNull()?.let { pSpaceAfterDp = (it / 20f).coerceIn(0f, 36f) }
                                 val line = attr("line")?.toIntOrNull()
                                 if (line != null && line in 200..600) {
                                     pLineSpacing = (line / 240f).coerceIn(1.0f, 2.0f)
@@ -577,21 +1309,42 @@ object WordDocEngine {
                                 val v = attr("val")?.lowercase()
                                 if (v != "false" && v != "0") pPageBreakBefore = true
                             }
-                            "pBdr" -> if (inParagraphProps && pText.isEmpty()) {
-                                // Paragraph border line — ignored or handled cleanly
-                            }
                             "r" -> if (inParagraph) {
                                 inRun = true
                                 resetRunState()
                             }
-                            "rPr" -> if (inRun) inRunProps = true
-                            "b" -> if (inRunProps) {
-                                val v = attr("val")?.lowercase()
-                                rBold = v != "false" && v != "0"
+                            "rPr" -> when {
+                                inRun -> inRunProps = true
+                                inParagraphProps -> inParaRPr = true
                             }
-                            "i" -> if (inRunProps) {
+                            "rStyle" -> if (inRunProps) {
+                                val rStyleDef = attr("val")?.let { styleDefs[it] }
+                                if (rStyleDef != null) {
+                                    if (rStyleDef.bold == true) { rBold = true; rBoldSet = true }
+                                    if (rStyleDef.italic == true) { rItalic = true; rItalicSet = true }
+                                    if (rStyleDef.underline == true) rUnderline = true
+                                    if (rStyleDef.colorArgb != null) rColor = rStyleDef.colorArgb
+                                    if (rStyleDef.sizeSp != null) rSizeSp = rStyleDef.sizeSp
+                                    if (rStyleDef.fontOption != null) rFont = rStyleDef.fontOption
+                                }
+                            }
+                            "b" -> if (inRunProps || inParaRPr) {
                                 val v = attr("val")?.lowercase()
-                                rItalic = v != "false" && v != "0"
+                                val flag = v != "false" && v != "0"
+                                if (inRunProps) {
+                                    rBold = flag; rBoldSet = true
+                                } else {
+                                    pDefaultBold = flag
+                                }
+                            }
+                            "i" -> if (inRunProps || inParaRPr) {
+                                val v = attr("val")?.lowercase()
+                                val flag = v != "false" && v != "0"
+                                if (inRunProps) {
+                                    rItalic = flag; rItalicSet = true
+                                } else {
+                                    pDefaultItalic = flag
+                                }
                             }
                             "u" -> if (inRunProps) {
                                 val v = attr("val")?.lowercase()
@@ -601,30 +1354,37 @@ object WordDocEngine {
                                 val v = attr("val")?.lowercase()
                                 rStrike = v != "false" && v != "0"
                             }
-                            "color" -> if (inRunProps) {
-                                val hex = attr("val")
-                                if (!hex.isNullOrBlank() && !hex.equals("auto", ignoreCase = true)) {
-                                    parseHexRgb(hex)?.let { rColor = it }
+                            "color" -> if (inRunProps || inParaRPr) {
+                                val col = resolveOoxmlColorAttr(
+                                    attr("val"),
+                                    attr("themeColor"),
+                                    attr("themeTint"),
+                                    attr("themeShade"),
+                                    themeColors
+                                )
+                                if (col != null) {
+                                    if (inRunProps) rColor = col else pDefaultColor = col
                                 }
                             }
                             "highlight" -> if (inRunProps) {
                                 parseOoxmlHighlightName(attr("val"))?.let { rHighlight = it }
                             }
-                            "sz" -> if (inRunProps) {
+                            "sz" -> if (inRunProps || inParaRPr) {
                                 val halfPts = attr("val")?.toFloatOrNull()
                                 if (halfPts != null && halfPts in 10f..144f) {
-                                    rSizeSp = halfPts / 2f
+                                    val sp = halfPts / 2f
+                                    if (inRunProps) rSizeSp = sp else pDefaultSizeSp = sp
                                 }
                             }
-                            "rFonts" -> if (inRunProps) {
+                            "rFonts" -> if (inRunProps || inParaRPr) {
                                 val fontName = attr("ascii") ?: attr("hAnsi") ?: attr("cs")
                                 if (!fontName.isNullOrBlank()) {
                                     val opt = WordFontOption.fromOoxmlName(fontName)
-                                    rFont = opt
+                                    if (inRunProps) rFont = opt else pDefaultFont = opt
                                     if (dominantFont == null) dominantFont = opt
                                 }
                             }
-                            "t" -> if (inRun || inTableCell) inText = true
+                            "t", "delText" -> if (inRun || inTableCell) inText = true
                             "tab" -> if (inRun) rText.append("    ")
                             "br" -> {
                                 val brType = attr("type")
@@ -640,17 +1400,21 @@ object WordDocEngine {
                                     pImageEmbedId = embedId
                                 }
                             }
+                            "imagedata" -> if (inParagraph && pImageEmbedId == null) {
+                                val embedId = attr("id")
+                                if (!embedId.isNullOrBlank()) {
+                                    pImageEmbedId = embedId
+                                }
+                            }
                         }
                     }
 
                     XmlPullParser.TEXT -> {
                         if (inText) {
-                            if (inTableCell && !inParagraph) {
-                                currentCellText.append(parser.text)
-                            } else if (inRun) {
+                            if (inRun) {
                                 rText.append(parser.text)
                             } else if (inTableCell) {
-                                currentCellText.append(parser.text)
+                                cellText.append(parser.text)
                             }
                         }
                     }
@@ -658,91 +1422,198 @@ object WordDocEngine {
                     XmlPullParser.END_TAG -> {
                         val tag = parser.name.substringAfter(':')
                         when (tag) {
-                            "t" -> inText = false
-                            "rPr" -> inRunProps = false
+                            "t", "delText" -> inText = false
+                            "rPr" -> {
+                                if (inRunProps) inRunProps = false
+                                if (inParaRPr) inParaRPr = false
+                            }
+                            "pBdr" -> inParaPBdr = false
+                            "numPr" -> inNumPr = false
+                            "tblBorders" -> inTblBorders = false
+                            "tblPr" -> inTblPr = false
+                            "tblGrid" -> inTblGrid = false
+                            "trPr" -> inTrPr = false
+                            "tcBorders" -> inTcBorders = false
+                            "tcPr" -> inTcPr = false
+
                             "r" -> if (inRun) {
                                 inRun = false
                                 val chunk = rText.toString()
-                                if (inTableCell) {
-                                    currentCellText.append(chunk)
-                                } else if (chunk.isNotEmpty()) {
-                                    val start = pText.length
-                                    pText.append(chunk)
-                                    val end = pText.length
-                                    val span = WordTextSpan(
-                                        start = start,
-                                        end = end,
-                                        isBold = rBold,
-                                        isItalic = rItalic,
-                                        isUnderline = rUnderline,
-                                        isStrikethrough = rStrike,
-                                        colorArgb = rColor,
-                                        highlightArgb = rHighlight,
-                                        fontSizeSp = rSizeSp,
-                                        fontFamily = rFont
-                                    )
-                                    if (span.hasAnyFormatting()) {
-                                        pSpans.add(span)
+                                val effBold = if (rBoldSet) rBold else (pDefaultBold == true)
+                                val effItalic = if (rItalicSet) rItalic else (pDefaultItalic == true)
+                                val effColor = rColor ?: pDefaultColor
+                                val effSize = rSizeSp ?: pDefaultSizeSp
+                                val effFont = rFont ?: pDefaultFont
+                                if (chunk.isNotEmpty()) {
+                                    if (inTableCell) {
+                                        val start = cellText.length
+                                        cellText.append(chunk)
+                                        val end = cellText.length
+                                        val span = WordTextSpan(
+                                            start = start,
+                                            end = end,
+                                            isBold = effBold,
+                                            isItalic = effItalic,
+                                            isUnderline = rUnderline,
+                                            isStrikethrough = rStrike,
+                                            colorArgb = effColor,
+                                            highlightArgb = rHighlight,
+                                            fontSizeSp = effSize,
+                                            fontFamily = effFont
+                                        )
+                                        if (span.hasAnyFormatting()) cellSpans.add(span)
+                                    } else if (inParagraph) {
+                                        val start = pText.length
+                                        pText.append(chunk)
+                                        val end = pText.length
+                                        val span = WordTextSpan(
+                                            start = start,
+                                            end = end,
+                                            isBold = effBold,
+                                            isItalic = effItalic,
+                                            isUnderline = rUnderline,
+                                            isStrikethrough = rStrike,
+                                            colorArgb = effColor,
+                                            highlightArgb = rHighlight,
+                                            fontSizeSp = effSize,
+                                            fontFamily = effFont
+                                        )
+                                        if (span.hasAnyFormatting()) {
+                                            pSpans.add(span)
+                                        }
                                     }
                                 }
                             }
+
                             "pPr" -> inParagraphProps = false
                             "p" -> if (inParagraph) {
                                 inParagraph = false
-                                val imgPair = pImageEmbedId?.let { relIdToLocalImage[it] }
-                                if (imgPair != null && pText.isEmpty()) {
-                                    paragraphs.add(
-                                        WordParagraph(
-                                            imagePath = imgPair.first,
-                                            imageAspectRatio = imgPair.second,
-                                            pageBreakBefore = pPageBreakBefore
-                                        )
-                                    )
+                                if (inTableCell) {
+                                    // Preserve cell-level paragraph background if cell itself had none
+                                    if (tcBgColor == null && pBgColorArgb != null) {
+                                        tcBgColor = pBgColorArgb
+                                    }
                                 } else {
+                                    val imgPair = pImageEmbedId?.let { relIdToLocalImage[it] }
                                     val txt = pText.toString()
-                                    paragraphs.add(
-                                        WordParagraph(
-                                            text = txt,
-                                            spans = WordSpanTransform.normalizeSpans(pSpans, txt.length),
-                                            style = pStyle,
-                                            alignment = pAlign,
-                                            listType = pListType,
-                                            indentLevel = pIndent,
-                                            lineSpacingMult = pLineSpacing,
-                                            pageBreakBefore = pPageBreakBefore
-                                        )
-                                    )
-                                    if (imgPair != null) {
+                                    if (imgPair != null && txt.isEmpty()) {
                                         paragraphs.add(
                                             WordParagraph(
                                                 imagePath = imgPair.first,
-                                                imageAspectRatio = imgPair.second
+                                                imageAspectRatio = imgPair.second,
+                                                pageBreakBefore = pPageBreakBefore
                                             )
                                         )
+                                    } else if (txt.isEmpty() && pBottomBorderVisible && pBgColorArgb == null) {
+                                        paragraphs.add(
+                                            WordParagraph(
+                                                isHorizontalRule = true,
+                                                borderColorArgb = pBottomBorderColorArgb,
+                                                pageBreakBefore = pPageBreakBefore
+                                            )
+                                        )
+                                    } else {
+                                        // Only keep box border when >= 2 sides or explicitly shaded, else left accent stripe
+                                        val boxBdr = if (pBoxBorderCount >= 2 || (pBorderColorArgb != null && pBorderLeftColorArgb == null)) {
+                                            pBorderColorArgb
+                                        } else null
+                                        paragraphs.add(
+                                            WordParagraph(
+                                                text = txt,
+                                                spans = WordSpanTransform.normalizeSpans(pSpans, txt.length),
+                                                style = pStyle,
+                                                alignment = pAlign,
+                                                listType = pListType,
+                                                indentLevel = pIndent,
+                                                lineSpacingMult = pLineSpacing,
+                                                pageBreakBefore = pPageBreakBefore,
+                                                bgColorArgb = pBgColorArgb,
+                                                borderColorArgb = boxBdr,
+                                                borderLeftColorArgb = pBorderLeftColorArgb,
+                                                spaceBeforeDp = pSpaceBeforeDp,
+                                                spaceAfterDp = pSpaceAfterDp
+                                            )
+                                        )
+                                        if (imgPair != null) {
+                                            paragraphs.add(
+                                                WordParagraph(
+                                                    imagePath = imgPair.first,
+                                                    imageAspectRatio = imgPair.second
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
+
                             "tc" -> if (inTable && inTableCell) {
                                 inTableCell = false
-                                currentTableRow?.add(currentCellText.toString().trim())
-                            }
-                            "tr" -> if (inTable) {
-                                val row = currentTableRow
-                                if (row != null && row.isNotEmpty()) {
-                                    tableRows.add(row)
+                                if (richTableRows.isEmpty() && tcWidthTwips != null) {
+                                    firstRowCellWidthsTwips.add(tcWidthTwips!!)
                                 }
-                                currentTableRow = null
+                                val (cleanTxt, cleanSpans) = trimCellWithSpans(cellText.toString(), cellSpans)
+                                val rowIsHdr = trIsHeader || richTableRows.isEmpty()
+                                currentRichRow?.add(
+                                    WordTableCell(
+                                        text = cleanTxt,
+                                        spans = cleanSpans,
+                                        bgColorArgb = tcBgColor ?: tblShdColor,
+                                        borderColorArgb = tcBorderColor,
+                                        alignment = cellAlignment ?: WordTextAlign.LEFT,
+                                        colSpan = tcColSpan,
+                                        isHeader = rowIsHdr
+                                    )
+                                )
                             }
+
+                            "tr" -> if (inTable) {
+                                val row = currentRichRow
+                                if (row != null && row.isNotEmpty()) {
+                                    richTableRows.add(row)
+                                }
+                                currentRichRow = null
+                            }
+
                             "tbl" -> if (inTable) {
                                 inTable = false
-                                if (tableRows.isNotEmpty()) {
-                                    val maxCols = tableRows.maxOf { it.size }.coerceAtLeast(1)
-                                    val normalizedRows = tableRows.map { r ->
-                                        if (r.size < maxCols) r + List(maxCols - r.size) { "" } else r
+                                if (richTableRows.isNotEmpty()) {
+                                    val maxLogicalCols = richTableRows.maxOf { row ->
+                                        row.sumOf { it.colSpan.coerceAtLeast(1) }.coerceAtLeast(row.size)
+                                    }.coerceAtLeast(1)
+
+                                    val rawWidths = when {
+                                        gridColWidthsTwips.isNotEmpty() -> gridColWidthsTwips
+                                        firstRowCellWidthsTwips.size == maxLogicalCols -> firstRowCellWidthsTwips
+                                        else -> emptyList()
                                     }
-                                    paragraphs.add(WordParagraph(tableRows = normalizedRows))
+                                    val weights = if (rawWidths.size == maxLogicalCols && rawWidths.all { it > 0f }) {
+                                        val minW = rawWidths.minOrNull()?.coerceAtLeast(100f) ?: 1000f
+                                        rawWidths.map { (it / minW).coerceIn(0.45f, 4.5f) }
+                                    } else null
+
+                                    // Keep plain tableRows mirror for backwards compatibility and editing sync
+                                    val plainRows = richTableRows.map { r ->
+                                        val plainCells = r.map { it.text }
+                                        if (plainCells.size < maxLogicalCols && r.sumOf { it.colSpan } < maxLogicalCols) {
+                                            plainCells + List(maxLogicalCols - plainCells.size) { "" }
+                                        } else plainCells
+                                    }
+                                    val effTableBorder = if (tblExplicitNoneBorders >= 4 && tblVisibleBorders == 0) {
+                                        0 // sentinel for borderless card strips
+                                    } else {
+                                        tblBorderColor
+                                    }
+
+                                    paragraphs.add(
+                                        WordParagraph(
+                                            tableRows = plainRows,
+                                            richTableRows = richTableRows.map { it.toList() },
+                                            tableColumnWeights = weights,
+                                            tableBorderColorArgb = effTableBorder
+                                        )
+                                    )
                                 }
-                                tableRows.clear()
+                                richTableRows.clear()
                             }
                         }
                     }
@@ -863,28 +1734,93 @@ object WordDocEngine {
                 for ((idx, p) in data.paragraphs.withIndex()) {
                     if (p.listType == WordListType.NUMBERED) numberedCounter++ else numberedCounter = 0
 
-                    // Table block
-                    val table = p.tableRows
-                    if (table != null && table.isNotEmpty()) {
+                    // Table block (rich proportional columns, colored cells, styled runs)
+                    val richTable = p.effectiveRichTableRows()
+                    if (richTable != null && richTable.isNotEmpty()) {
                         append("""<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/>""")
-                        append("""<w:tblBorders>""")
-                        append("""<w:top w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>""")
-                        append("""<w:left w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>""")
-                        append("""<w:bottom w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>""")
-                        append("""<w:right w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>""")
-                        append("""<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>""")
-                        append("""<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>""")
-                        append("""</w:tblBorders></w:tblPr>""")
-                        for ((rIdx, row) in table.withIndex()) {
+                        if (p.tableBorderColorArgb != 0) {
+                            val bdrHex = p.tableBorderColorArgb?.let { argbToHexRgb(it) } ?: "CBD5E1"
+                            append("""<w:tblBorders>""")
+                            append("""<w:top w:val="single" w:sz="6" w:space="0" w:color="$bdrHex"/>""")
+                            append("""<w:left w:val="single" w:sz="6" w:space="0" w:color="$bdrHex"/>""")
+                            append("""<w:bottom w:val="single" w:sz="6" w:space="0" w:color="$bdrHex"/>""")
+                            append("""<w:right w:val="single" w:sz="6" w:space="0" w:color="$bdrHex"/>""")
+                            append("""<w:insideH w:val="single" w:sz="4" w:space="0" w:color="$bdrHex"/>""")
+                            append("""<w:insideV w:val="single" w:sz="4" w:space="0" w:color="$bdrHex"/>""")
+                            append("""</w:tblBorders>""")
+                        } else {
+                            append("""<w:tblBorders><w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders>""")
+                        }
+                        append("""</w:tblPr>""")
+
+                        val colWeights = p.tableColumnWeights?.takeIf { it.isNotEmpty() }
+                        if (colWeights != null) {
+                            val totalWeight = colWeights.sum().coerceAtLeast(0.1f)
+                            append("<w:tblGrid>")
+                            colWeights.forEach { w ->
+                                val dxa = ((w / totalWeight) * 9000f).roundToInt().coerceAtLeast(450)
+                                append("""<w:gridCol w:w="$dxa"/>""")
+                            }
+                            append("</w:tblGrid>")
+                        }
+
+                        for ((rIdx, row) in richTable.withIndex()) {
                             append("<w:tr>")
+                            if (row.any { it.isHeader } || rIdx == 0) {
+                                append("<w:trPr><w:tblHeader/></w:trPr>")
+                            }
                             for (cell in row) {
-                                append("<w:tc><w:p>")
-                                if (rIdx == 0) {
-                                    append("<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">${xmlEscape(cell)}</w:t></w:r>")
-                                } else {
-                                    append("<w:r><w:t xml:space=\"preserve\">${xmlEscape(cell)}</w:t></w:r>")
+                                append("<w:tc>")
+                                if (cell.bgColorArgb != null || cell.colSpan > 1 || cell.borderColorArgb != null) {
+                                    append("<w:tcPr>")
+                                    if (cell.colSpan > 1) append("""<w:gridSpan w:val="${cell.colSpan}"/>""")
+                                    cell.bgColorArgb?.let { bg ->
+                                        append("""<w:shd w:val="clear" w:color="auto" w:fill="${argbToHexRgb(bg)}"/>""")
+                                    }
+                                    cell.borderColorArgb?.let { cb ->
+                                        val hx = argbToHexRgb(cb)
+                                        append("""<w:tcBorders><w:top w:val="single" w:sz="6" w:color="$hx"/><w:bottom w:val="single" w:sz="6" w:color="$hx"/><w:left w:val="single" w:sz="6" w:color="$hx"/><w:right w:val="single" w:sz="6" w:color="$hx"/></w:tcBorders>""")
+                                    }
+                                    append("</w:tcPr>")
                                 }
-                                append("</w:p></w:tc>")
+
+                                // Split cell text across newlines so multi-line cards keep distinct paragraphs & spans
+                                val fullCellText = cell.text
+                                val cellNormSpans = WordSpanTransform.normalizeSpans(cell.spans, fullCellText.length)
+                                val lines = fullCellText.split('\n')
+                                var lineOffset = 0
+                                for (line in lines) {
+                                    val lineStart = lineOffset
+                                    val lineEnd = lineStart + line.length
+                                    lineOffset = lineEnd + 1 // +1 for '\n'
+                                    append("<w:p><w:pPr><w:jc w:val=\"${cell.alignment.ooxmlValue}\"/><w:spacing w:before=\"30\" w:after=\"30\"/></w:pPr>")
+                                    if (line.isNotEmpty()) {
+                                        val lineSpans = cellNormSpans.mapNotNull { sp ->
+                                            val ovS = maxOf(sp.start, lineStart) - lineStart
+                                            val ovE = minOf(sp.end, lineEnd) - lineStart
+                                            if (ovE > ovS) sp.copy(start = ovS, end = ovE) else null
+                                        }
+                                        val segs = buildRunSegments(line, WordSpanTransform.normalizeSpans(lineSpans, line.length))
+                                        for ((segText, sp) in segs) {
+                                            if (segText.isEmpty()) continue
+                                            append("<w:r><w:rPr>")
+                                            val effFont = sp?.fontFamily ?: data.defaultFont
+                                            append("<w:rFonts w:ascii=\"${xmlEscape(effFont.ooxmlName)}\" w:hAnsi=\"${xmlEscape(effFont.ooxmlName)}\"/>")
+                                            if (sp?.isBold ?: cell.isHeader) append("<w:b/>")
+                                            if (sp?.isItalic == true) append("<w:i/>")
+                                            if (sp?.isUnderline == true) append("<w:u w:val=\"single\"/>")
+                                            if (sp?.isStrikethrough == true) append("<w:strike/>")
+                                            sp?.colorArgb?.let { c -> append("<w:color w:val=\"${argbToHexRgb(c)}\"/>") }
+                                            sp?.fontSizeSp?.let { sz ->
+                                                val hpt = (sz * 2f).roundToInt().coerceIn(14, 144)
+                                                append("<w:sz w:val=\"$hpt\"/><w:szCs w:val=\"$hpt\"/>")
+                                            }
+                                            append("</w:rPr><w:t xml:space=\"preserve\">${xmlEscape(segText)}</w:t></w:r>")
+                                        }
+                                    }
+                                    append("</w:p>")
+                                }
+                                append("</w:tc>")
                             }
                             append("</w:tr>")
                         }
@@ -916,7 +1852,8 @@ object WordDocEngine {
 
                     // Horizontal Divider block
                     if (p.isHorizontalRule) {
-                        append("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"94A3B8\"/></w:pBdr></w:pPr></w:p>")
+                        val hrHex = p.borderColorArgb?.let { argbToHexRgb(it) } ?: "94A3B8"
+                        append("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"$hrHex\"/></w:pBdr></w:pPr></w:p>")
                         continue
                     }
 
@@ -930,9 +1867,26 @@ object WordDocEngine {
                         append("<w:ind w:left=\"$leftTwips\"/>")
                     }
                     val lineVal = (p.lineSpacingMult * 240f).roundToInt().coerceIn(220, 520)
-                    append("<w:spacing w:line=\"$lineVal\" w:lineRule=\"auto\" w:after=\"120\"/>")
-                    if (p.style == WordParagraphStyle.QUOTE) {
-                        append("<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"10\" w:color=\"2563EB\"/></w:pBdr>")
+                    val sbTwips = ((p.spaceBeforeDp ?: p.style.spaceBeforeDp) * 20f).roundToInt().coerceAtLeast(0)
+                    val saTwips = ((p.spaceAfterDp ?: p.style.spaceAfterDp) * 20f).roundToInt().coerceAtLeast(0)
+                    append("<w:spacing w:line=\"$lineVal\" w:lineRule=\"auto\" w:before=\"$sbTwips\" w:after=\"$saTwips\"/>")
+                    p.bgColorArgb?.let { bg ->
+                        append("""<w:shd w:val="clear" w:color="auto" w:fill="${argbToHexRgb(bg)}"/>""")
+                    }
+                    if (p.borderLeftColorArgb != null || p.borderColorArgb != null || p.style == WordParagraphStyle.QUOTE) {
+                        append("<w:pBdr>")
+                        val leftHex = p.borderLeftColorArgb?.let { argbToHexRgb(it) }
+                            ?: if (p.style == WordParagraphStyle.QUOTE) "2563EB" else p.borderColorArgb?.let { argbToHexRgb(it) }
+                        if (leftHex != null) {
+                            append("<w:left w:val=\"single\" w:sz=\"18\" w:space=\"10\" w:color=\"$leftHex\"/>")
+                        }
+                        p.borderColorArgb?.let { box ->
+                            val bx = argbToHexRgb(box)
+                            append("<w:top w:val=\"single\" w:sz=\"6\" w:space=\"4\" w:color=\"$bx\"/>")
+                            append("<w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"4\" w:color=\"$bx\"/>")
+                            append("<w:right w:val=\"single\" w:sz=\"6\" w:space=\"4\" w:color=\"$bx\"/>")
+                        }
+                        append("</w:pBdr>")
                     }
                     append("</w:pPr>")
 
@@ -1151,45 +2105,92 @@ object WordDocEngine {
                         continue
                     }
 
-                    // 3. Table Block
-                    val table = p.tableRows
-                    if (table != null && table.isNotEmpty()) {
-                        val cols = table.maxOf { it.size }.coerceAtLeast(1)
-                        val colW = baseContentW.toFloat() / cols
-                        val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                            color = data.paperTheme.defaultTextColorArgb
-                            textSize = 10.5f
-                            typeface = typefaceCache[data.defaultFont] ?: Typeface.SANS_SERIF
-                        }
-                        val headerPaint = TextPaint(cellPaint).apply {
-                            isFakeBoldText = true
-                            typeface = Typeface.create(cellPaint.typeface, Typeface.BOLD)
+                    // 3. Rich Table Block (proportional columns, cell colors, styled cell spans)
+                    val richTable = p.effectiveRichTableRows()
+                    if (richTable != null && richTable.isNotEmpty()) {
+                        val logicalCols = richTable.maxOf { row ->
+                            row.sumOf { it.colSpan.coerceAtLeast(1) }.coerceAtLeast(row.size)
+                        }.coerceAtLeast(1)
+                        val weights = p.tableColumnWeights?.takeIf { it.size == logicalCols }
+                            ?: List(logicalCols) { 1f }
+                        val totalW = weights.sum().coerceAtLeast(0.1f)
+                        val colWidths = weights.map { (it / totalW) * baseContentW.toFloat() }
+                        val defaultCellBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+                        val cellBorderPaint = Paint(tableBorderPaint).apply {
+                            color = p.tableBorderColorArgb?.takeIf { it != 0 } ?: data.paperTheme.subtleLineColorArgb
                         }
 
-                        for ((rIdx, row) in table.withIndex()) {
-                            val cellLayouts = (0 until cols).map { cIdx ->
-                                val cellTxt = row.getOrNull(cIdx) ?: ""
-                                StaticLayout.Builder.obtain(
-                                    cellTxt,
-                                    0,
-                                    cellTxt.length,
-                                    if (rIdx == 0) headerPaint else cellPaint,
-                                    (colW - 12f).toInt().coerceAtLeast(30)
-                                ).setLineSpacing(0f, 1.15f).build()
+                        for ((rIdx, row) in richTable.withIndex()) {
+                            var colCursor = 0
+                            val cellRects = mutableListOf<Triple<WordTableCell, Float, Float>>()
+                            val cellLayouts = mutableListOf<StaticLayout>()
+                            for (cell in row) {
+                                val spanCols = cell.colSpan.coerceIn(1, (logicalCols - colCursor).coerceAtLeast(1))
+                                val cellLeft = marginH + colWidths.take(colCursor).sum()
+                                val cellW = colWidths.drop(colCursor).take(spanCols).sum().coerceAtLeast(36f)
+                                colCursor += spanCols
+
+                                val darkBg = cell.bgColorArgb?.let { isWordDarkColorArgb(it) } == true
+                                val cellBaseColor = if (darkBg) 0xFFFFFFFF.toInt() else data.paperTheme.defaultTextColorArgb
+                                val cellBasePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                                    color = cellBaseColor
+                                    textSize = 10f
+                                    val tf = typefaceCache[data.defaultFont] ?: Typeface.SANS_SERIF
+                                    typeface = if (cell.isHeader && cell.spans.none { it.isBold }) {
+                                        Typeface.create(tf, Typeface.BOLD)
+                                    } else tf
+                                }
+                                val cssb = SpannableStringBuilder(cell.text)
+                                val cellNormSpans = WordSpanTransform.normalizeSpans(cell.spans, cell.text.length)
+                                for (sp in cellNormSpans) {
+                                    if (sp.isBold && sp.isItalic) {
+                                        cssb.setSpan(StyleSpan(Typeface.BOLD_ITALIC), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    } else if (sp.isBold) {
+                                        cssb.setSpan(StyleSpan(Typeface.BOLD), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    } else if (sp.isItalic) {
+                                        cssb.setSpan(StyleSpan(Typeface.ITALIC), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    }
+                                    sp.colorArgb?.let { c ->
+                                        val safeC = if (darkBg && isWordDarkColorArgb(c)) 0xFFFFFFFF.toInt() else c
+                                        cssb.setSpan(ForegroundColorSpan(safeC), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    }
+                                    sp.fontSizeSp?.let { sz ->
+                                        cssb.setSpan(AbsoluteSizeSpan((sz * 0.88f).roundToInt().coerceAtLeast(7), false), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    }
+                                }
+                                val cAlign = when (cell.alignment) {
+                                    WordTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+                                    WordTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                                    else -> Layout.Alignment.ALIGN_NORMAL
+                                }
+                                val layout = StaticLayout.Builder.obtain(
+                                    cssb, 0, cssb.length, cellBasePaint, (cellW - 14f).toInt().coerceAtLeast(24)
+                                ).setAlignment(cAlign).setLineSpacing(0f, 1.15f).build()
+                                cellLayouts.add(layout)
+                                cellRects.add(Triple(cell, cellLeft, cellW))
                             }
-                            val rowH = (cellLayouts.maxOfOrNull { it.height } ?: 14) + 12f
+
+                            val rowH = (cellLayouts.maxOfOrNull { it.height } ?: 14) + 14f
                             if (cursorY + rowH > maxY && cursorY > marginTop + 8f) {
                                 finishCurrentPage(isFinal = false)
                             }
-                            if (rIdx == 0) {
-                                canvas.drawRect(marginH, cursorY, marginH + baseContentW, cursorY + rowH, tableHeaderBgPaint)
-                            }
-                            for (cIdx in 0 until cols) {
-                                val cellLeft = marginH + cIdx * colW
-                                canvas.drawRect(cellLeft, cursorY, cellLeft + colW, cursorY + rowH, tableBorderPaint)
+                            cellRects.forEachIndexed { idxCell, (cell, cellLeft, cellW) ->
+                                val bg = cell.bgColorArgb ?: if (rIdx == 0 && richTable.size > 1 && row.all { it.bgColorArgb == null }) {
+                                    tableHeaderBgPaint.color
+                                } else null
+                                if (bg != null) {
+                                    defaultCellBgPaint.color = bg
+                                    canvas.drawRect(cellLeft, cursorY, cellLeft + cellW, cursorY + rowH, defaultCellBgPaint)
+                                }
+                                if (p.tableBorderColorArgb != 0 || cell.borderColorArgb != null) {
+                                    cellBorderPaint.color = cell.borderColorArgb
+                                        ?: p.tableBorderColorArgb?.takeIf { it != 0 }
+                                        ?: data.paperTheme.subtleLineColorArgb
+                                    canvas.drawRect(cellLeft, cursorY, cellLeft + cellW, cursorY + rowH, cellBorderPaint)
+                                }
                                 canvas.save()
-                                canvas.translate(cellLeft + 6f, cursorY + 6f)
-                                cellLayouts[cIdx].draw(canvas)
+                                canvas.translate(cellLeft + 7f, cursorY + 7f)
+                                cellLayouts[idxCell].draw(canvas)
                                 canvas.restore()
                             }
                             cursorY += rowH
@@ -1198,12 +2199,16 @@ object WordDocEngine {
                         continue
                     }
 
-                    // 4. Rich Text Paragraph (handles empty lines cleanly too)
-                    cursorY += p.style.spaceBeforeDp * 0.75f
+                    // 4. Rich Text Paragraph (handles shaded banners, accented cards & normal copy)
+                    cursorY += (p.spaceBeforeDp ?: p.style.spaceBeforeDp) * 0.75f
+                    val hasBoxPad = p.bgColorArgb != null || p.borderColorArgb != null || p.borderLeftColorArgb != null
+                    val boxPadH = if (hasBoxPad) 10f else 0f
+                    val boxPadV = if (hasBoxPad) 7f else 0f
                     val indentPx = (p.indentLevel * 18f) +
                         (if (p.style == WordParagraphStyle.QUOTE) 14f else 0f) +
-                        (if (p.listType != WordListType.NONE) 18f else 0f)
-                    val availW = (baseContentW - indentPx).toInt().coerceAtLeast(80)
+                        (if (p.listType != WordListType.NONE) 18f else 0f) +
+                        boxPadH
+                    val availW = (baseContentW - indentPx - boxPadH).toInt().coerceAtLeast(80)
 
                     val listPrefix = when (p.listType) {
                         WordListType.NONE -> ""
@@ -1227,8 +2232,9 @@ object WordDocEngine {
                         else -> data.defaultFont
                     }
 
+                    val darkParaBg = p.bgColorArgb?.let { isWordDarkColorArgb(it) } == true
                     val basePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                        color = data.paperTheme.defaultTextColorArgb
+                        color = if (darkParaBg) 0xFFFFFFFF.toInt() else data.paperTheme.defaultTextColorArgb
                         textSize = p.style.defaultSizeSp
                         val baseTf = typefaceCache[fallbackParaFont] ?: Typeface.SANS_SERIF
                         val styleInt = (if (p.style.defaultBold) Typeface.BOLD else 0) or
@@ -1255,7 +2261,8 @@ object WordDocEngine {
                             ssb.setSpan(StrikethroughSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         }
                         sp.colorArgb?.let { argb ->
-                            ssb.setSpan(ForegroundColorSpan(argb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            val safeArgb = if (darkParaBg && isWordDarkColorArgb(argb)) 0xFFFFFFFF.toInt() else argb
+                            ssb.setSpan(ForegroundColorSpan(safeArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         }
                         sp.highlightArgb?.let { hi ->
                             ssb.setSpan(BackgroundColorSpan(hi), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1286,8 +2293,34 @@ object WordDocEngine {
                     val sl = slBuilder.build()
 
                     val drawStartX = marginH + indentPx
-                    if (cursorY + sl.height > maxY && cursorY > marginTop + 12f && sl.height < (maxY - marginTop)) {
+                    if (cursorY + sl.height + boxPadV * 2f > maxY && cursorY > marginTop + 12f && sl.height < (maxY - marginTop)) {
                         finishCurrentPage(isFinal = false)
+                    }
+
+                    if (hasBoxPad) {
+                        val blockH = sl.height + boxPadV * 2f
+                        p.bgColorArgb?.let { bg ->
+                            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg }
+                            canvas.drawRoundRect(
+                                marginH, cursorY, pageW - marginH, cursorY + blockH, 4f, 4f, bgPaint
+                            )
+                        }
+                        p.borderColorArgb?.let { bdr ->
+                            val bPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = bdr
+                                style = Paint.Style.STROKE
+                                strokeWidth = 1f
+                            }
+                            canvas.drawRoundRect(marginH, cursorY, pageW - marginH, cursorY + blockH, 4f, 4f, bPaint)
+                        }
+                        p.borderLeftColorArgb?.let { lb ->
+                            val lPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = lb
+                                strokeWidth = 3.5f
+                            }
+                            canvas.drawLine(marginH + 1.5f, cursorY + 2f, marginH + 1.5f, cursorY + blockH - 2f, lPaint)
+                        }
+                        cursorY += boxPadV
                     }
 
                     val startPageCursorY = cursorY
@@ -1298,10 +2331,10 @@ object WordDocEngine {
                         if (cursorY + lineH > maxY) {
                             finishCurrentPage(isFinal = false)
                         }
-                        if (p.style == WordParagraphStyle.CODE) {
+                        if (p.style == WordParagraphStyle.CODE && p.bgColorArgb == null) {
                             canvas.drawRect(marginH, cursorY, pageW - marginH, cursorY + lineH, codeBgPaint)
                         }
-                        if (p.style == WordParagraphStyle.QUOTE) {
+                        if (p.style == WordParagraphStyle.QUOTE && p.borderLeftColorArgb == null) {
                             canvas.drawLine(marginH + 4f, cursorY, marginH + 4f, cursorY + lineH, quoteBarPaint)
                         }
                         canvas.save()
@@ -1314,7 +2347,7 @@ object WordDocEngine {
                     if (cursorY == startPageCursorY) {
                         cursorY += p.style.defaultSizeSp
                     }
-                    cursorY += p.style.spaceAfterDp * 0.75f
+                    cursorY += boxPadV + (p.spaceAfterDp ?: p.style.spaceAfterDp) * 0.75f
                 }
 
                 finishCurrentPage(isFinal = true)

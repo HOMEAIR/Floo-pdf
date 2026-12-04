@@ -1,17 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Reserve full 288dp Android 12+ splash canvas so the circular mask never clips the emblem -->
-    <item>
-        <shape android:shape="rectangle">
-            <size
-                android:width="288dp"
-                android:height="288dp" />
-            <solid android:color="@android:color/transparent" />
-        </shape>
-    </item>
-    <item
-        android:width="152dp"
-        android:height="152dp"
-        android:drawable="@drawable/ic_folio_logo_main"
-        android:gravity="center" />
-</layer-list>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/ic_folio_splash_padded"
+    android:gravity="center" />

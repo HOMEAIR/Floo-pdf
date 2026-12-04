@@ -42,7 +42,11 @@ import com.example.core.database.AnnotationEntity
 import com.example.core.database.AnnotationToolType
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.NormalizedPoint
+import com.example.core.database.PencilGrade
+import com.example.core.database.StampFrameShape
 import com.example.core.database.StampPayload
+import com.example.core.database.StickyNotePayload
+import com.example.core.database.StickyNoteShape
 import com.example.core.database.TextEditAlignment
 import com.example.core.database.TextEditFontFamily
 import com.example.core.database.TextEditPayload
@@ -1115,7 +1119,8 @@ class PdfEngine(private val context: Context) {
         strokeWidth: Float,
         opacity: Float,
         points: List<NormalizedPoint>,
-        predictedTip: NormalizedPoint? = null
+        predictedTip: NormalizedPoint? = null,
+        pencilGrade: PencilGrade = PencilGrade.B2
     ) {
         if (points.isEmpty()) return
         val sc = scratch()
@@ -1123,18 +1128,23 @@ class PdfEngine(private val context: Context) {
         liveBuffer.clear()
         val n = points.size
         val applyLiveTaper = n >= 5 && (
-            tool == AnnotationToolType.PEN ||
-                tool == AnnotationToolType.FOUNTAIN_PEN ||
+            tool.isPenFamilyTool ||
                 tool == AnnotationToolType.PENCIL ||
                 tool == AnnotationToolType.MARKER
             )
-        val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN
+        val isFountain = tool == AnnotationToolType.FOUNTAIN_PEN || tool == AnnotationToolType.BRUSH_PEN
+        val isPinpoint = tool == AnnotationToolType.PINPOINT_PEN
         val isPencil = tool == AnnotationToolType.PENCIL
 
         for (i in 0 until n) {
             val pt = points[i]
             if (applyLiveTaper) {
                 val env = when {
+                    isPinpoint -> when {
+                        i == 0 -> 0.84f
+                        i == n - 1 && predictedTip == null -> 0.76f
+                        else -> 1.0f
+                    }
                     isPencil -> when {
                         i == 0 -> 0.72f
                         i == n - 1 && predictedTip == null -> 0.68f
@@ -1148,21 +1158,29 @@ class PdfEngine(private val context: Context) {
                     n >= 6 && i == n - 3 -> if (isFountain) 0.76f else 0.84f
                     else -> 1.0f
                 }
-                val minP = if (isFountain) 0.22f else 0.32f
+                val minP = when {
+                    isPinpoint -> 0.68f
+                    isFountain -> 0.20f
+                    else -> 0.32f
+                }
                 liveBuffer.add(pt.copy(pressure = (pt.pressure * env).coerceAtLeast(minP)))
             } else {
                 liveBuffer.add(pt)
             }
         }
         if (predictedTip != null && n >= 2) {
-            val minP = if (isFountain) 0.22f else 0.30f
+            val minP = when {
+                isPinpoint -> 0.68f
+                isFountain -> 0.20f
+                else -> 0.30f
+            }
             liveBuffer.add(
                 predictedTip.copy(pressure = (predictedTip.pressure * (if (isFountain) 0.32f else 0.45f)).coerceAtLeast(minP))
             )
         }
 
         val baseAlpha = (opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
-        val scaledStroke = (strokeWidth * (width / 600f)).coerceAtLeast(1.5f)
+        val scaledStroke = (strokeWidth * (width / 600f)).coerceAtLeast(1.2f)
         val paint = sc.strokePaint.apply {
             xfermode = null
             shader = null
@@ -1187,7 +1205,8 @@ class PdfEngine(private val context: Context) {
             points = liveBuffer,
             paint = paint,
             sc = sc,
-            hasOpaqueBackdrop = true
+            hasOpaqueBackdrop = true,
+            pencilGrade = pencilGrade
         )
     }
 
@@ -1199,35 +1218,58 @@ class PdfEngine(private val context: Context) {
         scaledStroke: Float,
         avgPressure: Float = 0.92f,
         avgTilt: Float = 0f,
-        sc: RenderScratch = scratch()
+        sc: RenderScratch = scratch(),
+        pencilGrade: PencilGrade = PencilGrade.B2
     ) {
         val r = Color.red(colorArgb)
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
-        val pressureMod = avgPressure.coerceIn(0.62f, 1.24f)
+        val pressureMod = avgPressure.coerceIn(0.60f, 1.28f)
         val tiltWidthBoost = if (avgTilt > 0.15f) 1.0f + sin(avgTilt.toDouble()).toFloat() * 0.32f else 1.0f
+        val effectiveStroke = (scaledStroke * pencilGrade.widthMult).coerceAtLeast(1.1f)
 
-        // Pass 1: Outer fibrous paper-tooth grain rim (deterministic world-space BitmapShader -> ZERO path jitter on lift!)
-        val edgeAlpha = (baseAlpha * 0.72f * pressureMod.coerceIn(0.75f, 1.12f)).toInt().coerceIn(2, 225)
+        // Pass 1: Outer fibrous paper-tooth grain rim (modulated by pencil hardness 2H..12B)
+        val edgeAlpha = (baseAlpha * 0.70f * pencilGrade.alphaMult * pressureMod.coerceIn(0.75f, 1.12f))
+            .toInt().coerceIn(4, 240)
         val edgeTint = Color.argb(edgeAlpha, r, g, b)
         val edgePaint = sc.edgePaint.apply {
-            strokeWidth = (scaledStroke * 1.18f * pressureMod * tiltWidthBoost).coerceAtLeast(1.8f)
+            strokeWidth = (effectiveStroke * 1.18f * pressureMod * tiltWidthBoost).coerceAtLeast(1.5f)
             shader = pencilEdgeGrainShader
             colorFilter = sc.getEdgeColorFilter(edgeTint)
             pathEffect = null
         }
         canvas.drawPath(fullPath, edgePaint)
 
-        // Pass 2: Dense micro-porous graphite lead core (deterministic world-space BitmapShader -> 100% live-to-saved parity!)
-        val coreAlpha = (baseAlpha * 0.94f * pressureMod.coerceIn(0.80f, 1.06f)).toInt().coerceIn(2, 252)
+        // Pass 2: Dense micro-porous graphite lead core
+        val coreAlpha = (baseAlpha * 0.92f * pencilGrade.coreWeight * pressureMod.coerceIn(0.80f, 1.08f))
+            .toInt().coerceIn(6, 255)
         val coreTint = Color.argb(coreAlpha, r, g, b)
         val corePaint = sc.corePaint.apply {
-            strokeWidth = (scaledStroke * 0.88f * pressureMod).coerceAtLeast(1.3f)
+            strokeWidth = (effectiveStroke * 0.86f * pressureMod).coerceAtLeast(1.1f)
             shader = pencilCoreGrainShader
             colorFilter = sc.getCoreColorFilter(coreTint)
             pathEffect = null
         }
         canvas.drawPath(fullPath, corePaint)
+
+        // Pass 3 (6B..12B Rich-Velvet Carbon Core): richer soft dark carbon deposit for B6+ art pencils
+        if (pencilGrade.coreWeight >= 1.05f) {
+            val velvetAlpha = (baseAlpha * (pencilGrade.coreWeight - 0.82f) * 1.15f).toInt().coerceIn(18, 220)
+            val darkFactor = 0.72f
+            val velvetTint = Color.argb(
+                velvetAlpha,
+                (r * darkFactor).toInt(),
+                (g * darkFactor).toInt(),
+                (b * darkFactor).toInt()
+            )
+            val velvetPaint = sc.corePaint.apply {
+                strokeWidth = (effectiveStroke * 0.62f * pressureMod).coerceAtLeast(0.95f)
+                shader = pencilCoreGrainShader
+                colorFilter = sc.getCoreColorFilter(velvetTint)
+                pathEffect = null
+            }
+            canvas.drawPath(fullPath, velvetPaint)
+        }
     }
 
     /**
@@ -1368,14 +1410,11 @@ class PdfEngine(private val context: Context) {
         points: List<NormalizedPoint>,
         paint: Paint,
         sc: RenderScratch = scratch(),
-        hasOpaqueBackdrop: Boolean = true
+        hasOpaqueBackdrop: Boolean = true,
+        pencilGrade: PencilGrade = PencilGrade.B2
     ) {
-        when (tool) {
-            AnnotationToolType.PENCIL,
-            AnnotationToolType.PEN,
-            AnnotationToolType.FOUNTAIN_PEN,
-            AnnotationToolType.HIGHLIGHTER,
-            AnnotationToolType.MARKER -> {
+        when {
+            tool.isFreehandInkTool -> {
                 if (points.size == 1) {
                     val p = points.first()
                     if (tool == AnnotationToolType.PENCIL) {
@@ -1384,14 +1423,30 @@ class PdfEngine(private val context: Context) {
                             moveTo(p.x * width, p.y * height)
                             lineTo(p.x * width + 0.5f, p.y * height + 0.5f)
                         }
-                        drawRealisticGraphitePencilStroke(canvas, dotPath, colorArgb, baseAlpha, scaledStroke, p.pressure, p.tilt, sc)
+                        drawRealisticGraphitePencilStroke(
+                            canvas = canvas,
+                            fullPath = dotPath,
+                            colorArgb = colorArgb,
+                            baseAlpha = baseAlpha,
+                            scaledStroke = scaledStroke,
+                            avgPressure = p.pressure,
+                            avgTilt = p.tilt,
+                            sc = sc,
+                            pencilGrade = pencilGrade
+                        )
                     } else {
                         paint.style = Paint.Style.FILL
                         paint.alpha = when (tool) {
                             AnnotationToolType.HIGHLIGHTER -> (opacity.coerceIn(0.01f, 1.0f) * 255f).toInt().coerceIn(2, 255)
                             else -> baseAlpha
                         }
-                        canvas.drawCircle(p.x * width, p.y * height, scaledStroke / 2f, paint)
+                        val dotRadius = when (tool) {
+                            AnnotationToolType.PINPOINT_PEN -> (scaledStroke * 0.36f).coerceAtLeast(0.8f)
+                            AnnotationToolType.BALLPOINT_PEN -> (scaledStroke * 0.42f).coerceAtLeast(1.0f)
+                            AnnotationToolType.BRUSH_PEN -> (scaledStroke * 0.65f).coerceAtLeast(1.8f)
+                            else -> scaledStroke / 2f
+                        }
+                        canvas.drawCircle(p.x * width, p.y * height, dotRadius, paint)
                         paint.style = Paint.Style.STROKE
                     }
                 } else {
@@ -1414,6 +1469,79 @@ class PdfEngine(private val context: Context) {
                                 scaledStroke = scaledStroke,
                                 avgPressure = avgP,
                                 avgTilt = avgT,
+                                sc = sc,
+                                pencilGrade = pencilGrade
+                            )
+                        }
+                        AnnotationToolType.PINPOINT_PEN -> {
+                            // Ultra-fine technical pinpoint needle nib (0.3mm precision uniform width, razor crisp ink)
+                            val fullPath = buildContinuousSmoothPath(points, width, height, sc)
+                            paint.style = Paint.Style.STROKE
+                            paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeJoin = Paint.Join.ROUND
+                            paint.strokeWidth = (scaledStroke * 0.68f).coerceAtLeast(1.0f)
+                            paint.alpha = baseAlpha
+                            canvas.drawPath(fullPath, paint)
+                        }
+                        AnnotationToolType.BALLPOINT_PEN -> {
+                            // Oil-based ballpoint: crisp center line with slight dry pressure variation
+                            paint.style = Paint.Style.STROKE
+                            paint.strokeCap = Paint.Cap.ROUND
+                            paint.strokeJoin = Paint.Join.ROUND
+                            paint.alpha = (baseAlpha * 0.90f).toInt().coerceIn(8, 245)
+                            drawBatchedPressureBezier(canvas, points, width, height, (scaledStroke * 0.78f).coerceAtLeast(1.1f), paint, sc)
+                        }
+                        AnnotationToolType.GEL_PEN -> {
+                            // Saturated smooth pigment gel pen with vivid opaque core
+                            drawVariableWidthInkRibbon(
+                                canvas = canvas,
+                                points = points,
+                                width = width,
+                                height = height,
+                                baseStrokePx = (scaledStroke * 0.98f).coerceAtLeast(1.6f),
+                                colorArgb = colorArgb,
+                                baseAlpha = baseAlpha,
+                                isFountainPen = false,
+                                sc = sc
+                            )
+                            val fullPath = buildContinuousSmoothPath(points, width, height, sc)
+                            val sheenPaint = sc.strokePaint.apply {
+                                style = Paint.Style.STROKE
+                                strokeCap = Paint.Cap.ROUND
+                                strokeJoin = Paint.Join.ROUND
+                                color = Color.WHITE
+                                alpha = (baseAlpha * 0.14f).toInt().coerceIn(4, 38)
+                                strokeWidth = (scaledStroke * 0.24f).coerceAtLeast(0.7f)
+                                shader = null
+                                colorFilter = null
+                                pathEffect = null
+                            }
+                            canvas.drawPath(fullPath, sheenPaint)
+                        }
+                        AnnotationToolType.ROLLERBALL_PEN -> {
+                            // Free-flowing wet liquid rollerball with micro ink-absorption feather rim
+                            val fullPath = buildContinuousSmoothPath(points, width, height, sc)
+                            val wetRimPaint = sc.strokePaint.apply {
+                                style = Paint.Style.STROKE
+                                strokeCap = Paint.Cap.ROUND
+                                strokeJoin = Paint.Join.ROUND
+                                color = colorArgb
+                                alpha = (baseAlpha * 0.22f).toInt().coerceIn(4, 64)
+                                strokeWidth = (scaledStroke * 1.18f).coerceAtLeast(1.8f)
+                                shader = null
+                                colorFilter = null
+                                pathEffect = null
+                            }
+                            canvas.drawPath(fullPath, wetRimPaint)
+                            drawVariableWidthInkRibbon(
+                                canvas = canvas,
+                                points = points,
+                                width = width,
+                                height = height,
+                                baseStrokePx = scaledStroke * 0.92f,
+                                colorArgb = colorArgb,
+                                baseAlpha = baseAlpha,
+                                isFountainPen = false,
                                 sc = sc
                             )
                         }
@@ -1439,6 +1567,20 @@ class PdfEngine(private val context: Context) {
                                 baseStrokePx = scaledStroke * 1.15f,
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
+                                isFountainPen = true,
+                                sc = sc
+                            )
+                        }
+                        AnnotationToolType.BRUSH_PEN -> {
+                            // Soft calligraphy brush pen: rich tapered hairline-to-broad expressive stroke
+                            drawVariableWidthInkRibbon(
+                                canvas = canvas,
+                                points = points,
+                                width = width,
+                                height = height,
+                                baseStrokePx = scaledStroke * 1.38f,
+                                colorArgb = colorArgb,
+                                baseAlpha = (baseAlpha * 0.96f).toInt().coerceIn(8, 250),
                                 isFountainPen = true,
                                 sc = sc
                             )
@@ -1472,12 +1614,12 @@ class PdfEngine(private val context: Context) {
                     }
                 }
             }
-            AnnotationToolType.LINE, AnnotationToolType.UNDERLINE -> {
+            tool == AnnotationToolType.LINE || tool == AnnotationToolType.UNDERLINE -> {
                 val start = points.first()
                 val end = points.last()
                 canvas.drawLine(start.x * width, start.y * height, end.x * width, end.y * height, paint)
             }
-            AnnotationToolType.ARROW -> {
+            tool == AnnotationToolType.ARROW -> {
                 val start = points.first()
                 val end = points.last()
                 val sx = start.x * width
@@ -1492,7 +1634,7 @@ class PdfEngine(private val context: Context) {
                 canvas.drawLine(ex, ey, (ex - headLen * cos(a1)).toFloat(), (ey - headLen * sin(a1)).toFloat(), paint)
                 canvas.drawLine(ex, ey, (ex - headLen * cos(a2)).toFloat(), (ey - headLen * sin(a2)).toFloat(), paint)
             }
-            AnnotationToolType.RECTANGLE -> {
+            tool == AnnotationToolType.RECTANGLE -> {
                 val start = points.first()
                 val end = points.last()
                 canvas.drawRect(
@@ -1503,7 +1645,7 @@ class PdfEngine(private val context: Context) {
                     paint
                 )
             }
-            AnnotationToolType.CIRCLE -> {
+            tool == AnnotationToolType.CIRCLE -> {
                 val start = points.first()
                 val end = points.last()
                 sc.reusableRectF.set(
@@ -1592,14 +1734,13 @@ class PdfEngine(private val context: Context) {
             val scaledStroke = (ann.strokeWidth * (width / 600f) * ann.scaleFactor).coerceAtLeast(1.5f)
             paint.strokeWidth = scaledStroke
 
-            when (tool) {
-                AnnotationToolType.PENCIL,
-                AnnotationToolType.PEN,
-                AnnotationToolType.FOUNTAIN_PEN,
-                AnnotationToolType.HIGHLIGHTER,
-                AnnotationToolType.MARKER,
-                AnnotationToolType.LINE,
-                AnnotationToolType.UNDERLINE -> {
+            when {
+                tool.isFreehandInkTool ||
+                    tool == AnnotationToolType.LINE ||
+                    tool == AnnotationToolType.UNDERLINE -> {
+                    val grade = if (tool == AnnotationToolType.PENCIL) {
+                        PencilGrade.decodeFromAnnotation(ann.textContent)
+                    } else PencilGrade.B2
                     drawFreehandOrShapeToolPoints(
                         canvas = canvas,
                         width = width,
@@ -1612,9 +1753,11 @@ class PdfEngine(private val context: Context) {
                         points = points,
                         paint = paint,
                         sc = sc,
-                        hasOpaqueBackdrop = hasOpaqueBackdrop
+                        hasOpaqueBackdrop = hasOpaqueBackdrop,
+                        pencilGrade = grade
                     )
                 }
+                else -> when (tool) {
                 AnnotationToolType.ARROW -> {
                     val start = points.first()
                     val end = points.last()
@@ -1888,104 +2031,342 @@ class PdfEngine(private val context: Context) {
                         continue
                     }
 
-                    // WPS Office-style crisp double-bordered vector rubber stamp
+                    // WPS Office-style crisp double-bordered vector rubber stamp (Rectangle / Pill / Round Seal)
                     val payload = StampPayload.decode(ann.textContent)
                     val stampW = width * 0.30f * ann.scaleFactor
-                    val stampH = stampW * (if (payload.subLabel.isNotBlank()) 0.38f else 0.30f)
+                    val stampH = when (payload.frameShape) {
+                        StampFrameShape.CIRCLE -> stampW * 0.86f
+                        StampFrameShape.PILL -> stampW * (if (payload.subLabel.isNotBlank()) 0.36f else 0.28f)
+                        StampFrameShape.RECTANGLE -> stampW * (if (payload.subLabel.isNotBlank()) 0.38f else 0.30f)
+                    }
 
                     canvas.save()
                     canvas.translate(cx, cy)
-                    canvas.rotate(-10f)
-
-                    val rectOuter = RectF(-stampW / 2f, -stampH / 2f, stampW / 2f, stampH / 2f)
-                    val rectInner = RectF(
-                        -stampW / 2f + stampW * 0.03f,
-                        -stampH / 2f + stampW * 0.03f,
-                        stampW / 2f - stampW * 0.03f,
-                        stampH / 2f - stampW * 0.03f
-                    )
+                    canvas.rotate(if (payload.frameShape == StampFrameShape.CIRCLE) -6f else -10f)
 
                     val fillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = ann.colorArgb
-                        alpha = 26
+                        alpha = (ann.opacity * 28f).toInt().coerceIn(10, 42)
                         style = Paint.Style.FILL
                     }
                     val outerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = ann.colorArgb
-                        alpha = (ann.opacity * 235).toInt().coerceIn(80, 255)
+                        alpha = (ann.opacity * 235).toInt().coerceIn(70, 255)
                         style = Paint.Style.STROKE
                         strokeWidth = (stampW * 0.022f).coerceAtLeast(2.5f)
                     }
                     val innerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = ann.colorArgb
-                        alpha = (ann.opacity * 210).toInt().coerceIn(70, 255)
+                        alpha = (ann.opacity * 210).toInt().coerceIn(60, 255)
                         style = Paint.Style.STROKE
                         strokeWidth = (stampW * 0.009f).coerceAtLeast(1.2f)
                     }
-                    canvas.drawRoundRect(rectOuter, 12f, 12f, fillBg)
-                    canvas.drawRoundRect(rectOuter, 12f, 12f, outerBorder)
-                    canvas.drawRoundRect(rectInner, 8f, 8f, innerBorder)
+
+                    when (payload.frameShape) {
+                        StampFrameShape.CIRCLE -> {
+                            val rOuter = stampW * 0.44f
+                            val rInner = rOuter * 0.86f
+                            canvas.drawCircle(0f, 0f, rOuter, fillBg)
+                            canvas.drawCircle(0f, 0f, rOuter, outerBorder)
+                            canvas.drawCircle(0f, 0f, rInner, innerBorder)
+                            // Center ribbon band
+                            val bandHalfH = rInner * 0.34f
+                            canvas.drawLine(-rInner * 0.92f, -bandHalfH, rInner * 0.92f, -bandHalfH, innerBorder)
+                            canvas.drawLine(-rInner * 0.92f, bandHalfH, rInner * 0.92f, bandHalfH, innerBorder)
+                        }
+                        StampFrameShape.PILL -> {
+                            val rectOuter = RectF(-stampW / 2f, -stampH / 2f, stampW / 2f, stampH / 2f)
+                            val inset = stampW * 0.03f
+                            val rectInner = RectF(-stampW / 2f + inset, -stampH / 2f + inset, stampW / 2f - inset, stampH / 2f - inset)
+                            val rad = stampH * 0.5f
+                            canvas.drawRoundRect(rectOuter, rad, rad, fillBg)
+                            canvas.drawRoundRect(rectOuter, rad, rad, outerBorder)
+                            canvas.drawRoundRect(rectInner, (rad - inset).coerceAtLeast(4f), (rad - inset).coerceAtLeast(4f), innerBorder)
+                        }
+                        StampFrameShape.RECTANGLE -> {
+                            val rectOuter = RectF(-stampW / 2f, -stampH / 2f, stampW / 2f, stampH / 2f)
+                            val inset = stampW * 0.03f
+                            val rectInner = RectF(-stampW / 2f + inset, -stampH / 2f + inset, stampW / 2f - inset, stampH / 2f - inset)
+                            canvas.drawRoundRect(rectOuter, 12f, 12f, fillBg)
+                            canvas.drawRoundRect(rectOuter, 12f, 12f, outerBorder)
+                            canvas.drawRoundRect(rectInner, 8f, 8f, innerBorder)
+                        }
+                    }
 
                     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = ann.colorArgb
-                        alpha = (ann.opacity * 240).toInt().coerceIn(90, 255)
+                        alpha = (ann.opacity * 240).toInt().coerceIn(80, 255)
                         textAlign = Paint.Align.CENTER
                         typeface = Typeface.create(plusJakartaSans, Typeface.BOLD)
-                        textSize = (stampH * (if (payload.subLabel.isNotBlank()) 0.40f else 0.50f)).coerceAtLeast(14f)
+                        val sizeScale = if (payload.frameShape == StampFrameShape.CIRCLE) 0.24f else if (payload.subLabel.isNotBlank()) 0.40f else 0.50f
+                        textSize = (stampH * sizeScale).coerceAtLeast(13f)
                         letterSpacing = 0.08f
                     }
-                    val yOffset = if (payload.subLabel.isNotBlank()) -stampH * 0.04f else stampH * 0.17f
+                    val yOffset = when {
+                        payload.frameShape == StampFrameShape.CIRCLE && payload.subLabel.isNotBlank() -> -stampH * 0.01f
+                        payload.frameShape == StampFrameShape.CIRCLE -> stampH * 0.09f
+                        payload.subLabel.isNotBlank() -> -stampH * 0.04f
+                        else -> stampH * 0.17f
+                    }
                     canvas.drawText(payload.label.uppercase(), 0f, yOffset, titlePaint)
 
                     if (payload.subLabel.isNotBlank()) {
                         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = ann.colorArgb
-                            alpha = (ann.opacity * 210).toInt().coerceIn(80, 255)
+                            alpha = (ann.opacity * 210).toInt().coerceIn(70, 255)
                             textAlign = Paint.Align.CENTER
                             typeface = jetBrainsMono
-                            textSize = (stampH * 0.22f).coerceAtLeast(9f)
+                            val subScale = if (payload.frameShape == StampFrameShape.CIRCLE) 0.14f else 0.22f
+                            textSize = (stampH * subScale).coerceAtLeast(8.5f)
                         }
-                        canvas.drawText(payload.subLabel, 0f, stampH * 0.28f, subPaint)
+                        val subY = if (payload.frameShape == StampFrameShape.CIRCLE) stampH * 0.27f else stampH * 0.28f
+                        canvas.drawText(payload.subLabel, 0f, subY, subPaint)
                     }
                     canvas.restore()
                 }
                 AnnotationToolType.STICKY_NOTE -> {
                     val anchor = points.first()
+                    val payload = StickyNotePayload.decode(ann.textContent, ann.colorArgb)
+                    val (boxWNorm, boxHNorm) = payload.computeBoxSizeNorm(ann.scaleFactor)
                     val cx = anchor.x * width
                     val cy = anchor.y * height
-                    val boxW = width * 0.26f * ann.scaleFactor
-                    val boxH = width * 0.15f * ann.scaleFactor
+                    val boxW = (boxWNorm * width).coerceAtLeast(44f)
+                    val boxH = (boxHNorm * height).coerceAtLeast(28f)
+                    val noteAlpha = (ann.opacity.coerceIn(0.15f, 1.0f) * 255f).toInt().coerceIn(38, 255)
+
+                    // 1. Draw Logic-Gate Orthogonal Wire Connector to Bound Word/Line FIRST so note body overlaps cleanly!
+                    if (payload.hasConnector) {
+                        val tx = payload.anchorXNorm * width
+                        val ty = payload.anchorYNorm * height
+                        val noteCenterX = cx + boxW * 0.5f
+                        val noteCenterY = cy + boxH * 0.5f
+                        val exitRight = tx >= noteCenterX
+                        val portX = if (exitRight) cx + boxW else cx
+                        val portY = noteCenterY
+                        val elbowX = if (abs(tx - portX) > 20f) {
+                            portX + (tx - portX) * 0.42f
+                        } else {
+                            portX + (if (exitRight) 14f else -14f)
+                        }
+
+                        val wirePath = Path().apply {
+                            moveTo(portX, portY)
+                            lineTo(elbowX, portY)
+                            lineTo(elbowX, ty)
+                            lineTo(tx, ty)
+                        }
+                        val wireGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeJoin = Paint.Join.ROUND
+                            strokeCap = Paint.Cap.ROUND
+                            strokeWidth = (width * 0.0085f).coerceIn(4f, 9f)
+                            color = payload.connectorColorArgb
+                            alpha = (noteAlpha * 0.24f).toInt().coerceIn(16, 70)
+                        }
+                        val wireCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeJoin = Paint.Join.ROUND
+                            strokeCap = Paint.Cap.ROUND
+                            strokeWidth = (width * 0.0036f).coerceIn(1.8f, 3.8f)
+                            color = payload.connectorColorArgb
+                            alpha = noteAlpha
+                        }
+                        canvas.drawPath(wirePath, wireGlow)
+                        canvas.drawPath(wirePath, wireCore)
+
+                        // Circuit Port Node on sticky edge + Logic Terminal Halo on bound line/word
+                        val nodeR = (width * 0.0062f).coerceIn(3.5f, 6.8f)
+                        val nodeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.FILL
+                            color = payload.connectorColorArgb
+                            alpha = noteAlpha
+                        }
+                        val nodeCenterWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.FILL
+                            color = Color.WHITE
+                            alpha = noteAlpha
+                        }
+                        canvas.drawCircle(portX, portY, nodeR, nodeFill)
+                        canvas.drawCircle(portX, portY, nodeR * 0.45f, nodeCenterWhite)
+
+                        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = (nodeR * 0.45f).coerceAtLeast(1.4f)
+                            color = payload.connectorColorArgb
+                            alpha = (noteAlpha * 0.85f).toInt()
+                        }
+                        canvas.drawCircle(tx, ty, nodeR * 1.45f, haloPaint)
+                        canvas.drawCircle(tx, ty, nodeR * 0.72f, nodeFill)
+                    }
+
+                    // 2. Compute fill & auto-darkened crisp border from sticky background color
+                    val bgArgb = payload.bgColorArgb
+                    val r = Color.red(bgArgb)
+                    val g = Color.green(bgArgb)
+                    val b = Color.blue(bgArgb)
+                    val borderArgb = Color.rgb(
+                        (r * 0.70f).toInt().coerceIn(0, 255),
+                        (g * 0.68f).toInt().coerceIn(0, 255),
+                        (b * 0.62f).toInt().coerceIn(0, 255)
+                    )
+                    val foldArgb = Color.rgb(
+                        (r * 0.82f).toInt().coerceIn(0, 255),
+                        (g * 0.80f).toInt().coerceIn(0, 255),
+                        (b * 0.74f).toInt().coerceIn(0, 255)
+                    )
+
+                    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.FILL
+                        color = Color.argb((noteAlpha * 0.16f).toInt().coerceIn(8, 45), 15, 23, 42)
+                    }
                     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.FILL
-                        color = Color.parseColor("#FEF08A")
+                        color = bgArgb
+                        alpha = noteAlpha
                     }
                     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.STROKE
-                        strokeWidth = 2f
-                        color = Color.parseColor("#CA8A04")
+                        strokeWidth = (width * 0.0028f).coerceIn(1.5f, 3.0f)
+                        color = borderArgb
+                        alpha = noteAlpha
                     }
                     val rect = RectF(cx, cy, cx + boxW, cy + boxH)
-                    canvas.drawRoundRect(rect, 10f, 10f, fillPaint)
-                    canvas.drawRoundRect(rect, 10f, 10f, borderPaint)
+                    val shadowRect = RectF(cx + 2f, cy + 3f, cx + boxW + 2f, cy + boxH + 3f)
 
-                    val noteTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.parseColor("#1C1917")
-                        textSize = (width * 0.021f * ann.scaleFactor).coerceAtLeast(11f)
-                        typeface = if (ann.textContent.any { it in '\u0980'..'\u09FF' }) notoSansBengali else plusJakartaSans
+                    when (payload.shape) {
+                        StickyNoteShape.RECTANGLE -> {
+                            canvas.drawRoundRect(shadowRect, 4f, 4f, shadowPaint)
+                            canvas.drawRoundRect(rect, 4f, 4f, fillPaint)
+                            canvas.drawRoundRect(rect, 4f, 4f, borderPaint)
+                        }
+                        StickyNoteShape.ROUNDED -> {
+                            val rad = (min(boxW, boxH) * 0.22f).coerceIn(8f, 20f)
+                            canvas.drawRoundRect(shadowRect, rad, rad, shadowPaint)
+                            canvas.drawRoundRect(rect, rad, rad, fillPaint)
+                            canvas.drawRoundRect(rect, rad, rad, borderPaint)
+                        }
+                        StickyNoteShape.PILL -> {
+                            val rad = boxH * 0.5f
+                            canvas.drawRoundRect(shadowRect, rad, rad, shadowPaint)
+                            canvas.drawRoundRect(rect, rad, rad, fillPaint)
+                            canvas.drawRoundRect(rect, rad, rad, borderPaint)
+                        }
+                        StickyNoteShape.CIRCLE -> {
+                            canvas.drawOval(shadowRect, shadowPaint)
+                            canvas.drawOval(rect, fillPaint)
+                            canvas.drawOval(rect, borderPaint)
+                        }
+                        StickyNoteShape.HEXAGON -> {
+                            val cut = (boxW * 0.14f).coerceIn(8f, boxH * 0.45f)
+                            val hexPath = Path().apply {
+                                moveTo(cx + cut, cy)
+                                lineTo(cx + boxW - cut, cy)
+                                lineTo(cx + boxW, cy + boxH * 0.5f)
+                                lineTo(cx + boxW - cut, cy + boxH)
+                                lineTo(cx + cut, cy + boxH)
+                                lineTo(cx, cy + boxH * 0.5f)
+                                close()
+                            }
+                            canvas.save()
+                            canvas.translate(2f, 3f)
+                            canvas.drawPath(hexPath, shadowPaint)
+                            canvas.restore()
+                            canvas.drawPath(hexPath, fillPaint)
+                            canvas.drawPath(hexPath, borderPaint)
+                        }
+                        StickyNoteShape.CALLOUT -> {
+                            val rad = (min(boxW, boxH) * 0.20f).coerceIn(8f, 16f)
+                            val tailH = (boxH * 0.22f).coerceIn(5f, 12f)
+                            val bodyBottom = cy + boxH - tailH
+                            val bodyRect = RectF(cx, cy, cx + boxW, bodyBottom)
+                            val tailPath = Path().apply {
+                                moveTo(cx + boxW * 0.22f, bodyBottom - 1f)
+                                lineTo(cx + boxW * 0.14f, cy + boxH)
+                                lineTo(cx + boxW * 0.38f, bodyBottom - 1f)
+                                close()
+                            }
+                            canvas.drawRoundRect(RectF(cx + 2f, cy + 3f, cx + boxW + 2f, bodyBottom + 3f), rad, rad, shadowPaint)
+                            canvas.drawRoundRect(bodyRect, rad, rad, fillPaint)
+                            canvas.drawPath(tailPath, fillPaint)
+                            canvas.drawRoundRect(bodyRect, rad, rad, borderPaint)
+                            canvas.drawPath(tailPath, borderPaint)
+                        }
+                        StickyNoteShape.FOLDED -> {
+                            val foldSize = (min(boxW, boxH) * 0.24f).coerceIn(7f, 16f)
+                            val bodyPath = Path().apply {
+                                moveTo(cx, cy)
+                                lineTo(cx + boxW - foldSize, cy)
+                                lineTo(cx + boxW, cy + foldSize)
+                                lineTo(cx + boxW, cy + boxH)
+                                lineTo(cx, cy + boxH)
+                                close()
+                            }
+                            val foldPath = Path().apply {
+                                moveTo(cx + boxW - foldSize, cy)
+                                lineTo(cx + boxW - foldSize, cy + foldSize)
+                                lineTo(cx + boxW, cy + foldSize)
+                                close()
+                            }
+                            canvas.save()
+                            canvas.translate(2f, 3f)
+                            canvas.drawPath(bodyPath, shadowPaint)
+                            canvas.restore()
+                            canvas.drawPath(bodyPath, fillPaint)
+                            val foldFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                style = Paint.Style.FILL
+                                color = foldArgb
+                                alpha = noteAlpha
+                            }
+                            canvas.drawPath(foldPath, foldFill)
+                            canvas.drawPath(bodyPath, borderPaint)
+                            canvas.drawPath(foldPath, borderPaint)
+                        }
+                    }
+
+                    // 3. Draw Note Text centered nicely inside compact box
+                    val displayNoteText = payload.text.ifBlank { "Note" }
+                    val containsBangla = displayNoteText.any { it in '\u0980'..'\u09FF' }
+                    val padH = when (payload.shape) {
+                        StickyNoteShape.CIRCLE, StickyNoteShape.HEXAGON -> boxW * 0.16f
+                        StickyNoteShape.PILL -> boxW * 0.14f
+                        else -> (boxW * 0.10f).coerceIn(6f, 14f)
+                    }
+                    val padTop = when (payload.shape) {
+                        StickyNoteShape.CIRCLE -> boxH * 0.16f
+                        else -> (boxH * 0.14f).coerceIn(4f, 10f)
+                    }
+                    val availW = (boxW - padH * 2f).toInt().coerceAtLeast(24)
+                    val noteTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                        color = payload.textColorArgb
+                        alpha = noteAlpha
+                        textSize = (width * 0.0175f * ann.scaleFactor.coerceIn(0.6f, 2.6f)).coerceIn(9.5f, 24f)
+                        typeface = if (containsBangla) notoSansBengali else plusJakartaSans
+                    }
+                    val align = if (payload.shape == StickyNoteShape.CIRCLE || payload.shape == StickyNoteShape.PILL || displayNoteText.length <= 14) {
+                        Layout.Alignment.ALIGN_CENTER
+                    } else {
+                        Layout.Alignment.ALIGN_NORMAL
                     }
                     val layout = StaticLayout.Builder.obtain(
-                        ann.textContent.take(80),
+                        displayNoteText,
                         0,
-                        ann.textContent.take(80).length,
+                        displayNoteText.length,
                         noteTextPaint,
-                        (boxW - 18f).toInt().coerceAtLeast(40)
-                    ).build()
+                        availW
+                    )
+                        .setAlignment(align)
+                        .setIncludePad(containsBangla)
+                        .build()
+                    val availH = if (payload.shape == StickyNoteShape.CALLOUT) boxH * 0.78f - padTop else boxH - padTop * 2f
+                    val drawTopY = cy + padTop + ((availH - layout.height) * 0.5f).coerceAtLeast(0f)
                     canvas.save()
-                    canvas.translate(cx + 9f, cy + 8f)
+                    canvas.clipRect(cx + 2f, cy + 2f, cx + boxW - 2f, cy + boxH - 2f)
+                    canvas.translate(cx + padH, drawTopY)
                     layout.draw(canvas)
                     canvas.restore()
                 }
                 else -> {}
+            }
             }
         }
     }

@@ -101,6 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
+import com.example.core.database.PencilGrade
 import com.example.editor.AutoCleanLanguageMode
 import com.example.ui.theme.rememberSilkyFlingBehavior
 import kotlin.math.abs
@@ -423,6 +424,8 @@ fun LandscapeAnnotationSideRail(
     hasActiveClipboard: Boolean = false,
     onPasteClipboard: () -> Unit = {},
     onHideToolsKeepSelection: () -> Unit = {},
+    activePencilGrade: PencilGrade = PencilGrade.B2,
+    onSelectPencilGrade: (PencilGrade) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
@@ -435,9 +438,14 @@ fun LandscapeAnnotationSideRail(
     val tools = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
         Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.OpenWith),
-        Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
-        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
+        Triple(AnnotationToolType.PINPOINT_PEN, "Pin", Icons.Default.Create),
+        Triple(AnnotationToolType.BALLPOINT_PEN, "Ball", Icons.Default.Create),
+        Triple(AnnotationToolType.GEL_PEN, "Gel", Icons.Default.Create),
+        Triple(AnnotationToolType.ROLLERBALL_PEN, "Roller", Icons.Default.Create),
         Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
+        Triple(AnnotationToolType.BRUSH_PEN, "Brush", Icons.Default.Brush),
+        Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
         Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
         Triple(AnnotationToolType.MARKER, "Mark", Icons.Default.Brush),
         Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices),
@@ -639,9 +647,45 @@ fun LandscapeAnnotationSideRail(
                                 }
                             }
                         }
+                        if (activeTool == AnnotationToolType.PENCIL) {
+                            Text(
+                                text = "Lead Density (${activePencilGrade.displayName})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            PencilGrade.entries.chunked(4).forEach { rowGrades ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    rowGrades.forEach { grade ->
+                                        val gSel = grade == activePencilGrade
+                                        Surface(
+                                            onClick = { onSelectPencilGrade(grade) },
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = if (gSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = if (gSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = grade.code,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
         }
 
         if (onRightSide) sliderPopover()
@@ -656,7 +700,7 @@ fun LandscapeAnnotationSideRail(
                 .testTag("landscape_annotation_side_rail")
         ) {
             Row(modifier = Modifier.fillMaxHeight()) {
-                // Column 1: Vertical Scrollable Pen / Pencil / Glow / Select / Clean / Pro / Shape Tools
+                // Column 1: Vertical Scrollable Tools -> Note -> Clean & Pro at the END!
                 LazyColumn(
                     modifier = Modifier
                         .weight(1.16f)
@@ -666,11 +710,14 @@ fun LandscapeAnnotationSideRail(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     flingBehavior = rememberSilkyFlingBehavior()
                 ) {
-                    val primaryTools = tools.take(2)
-                    val remainingTools = tools.drop(2)
-                    items(primaryTools) { (tool, label, icon) ->
+                    items(tools) { (tool, label, icon) ->
                         val selected = activeTool == tool
                         val scale by rememberSpringSelectionScale(selected, 1.05f)
+                        val displayLabel = if (tool == AnnotationToolType.PENCIL && selected) {
+                            activePencilGrade.code
+                        } else {
+                            label
+                        }
                         FolioGlassyPillButton(
                             onClick = { onSelectTool(tool) },
                             selected = selected,
@@ -692,7 +739,7 @@ fun LandscapeAnnotationSideRail(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = label,
+                                    text = displayLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
@@ -702,7 +749,7 @@ fun LandscapeAnnotationSideRail(
                         }
                     }
 
-                    // Auto-Clean BN+EN Toggle inside Pen Tray
+                    // Auto-Clean BN+EN Toggle AFTER Note at end of pen tray
                     item(key = "pen_tray_clean") {
                         Surface(
                             onClick = onToggleAutoClean,
@@ -735,7 +782,7 @@ fun LandscapeAnnotationSideRail(
                         }
                     }
 
-                    // Pro Pad Studio inside Pen Tray
+                    // Pro Pad Studio AFTER Clean at end of pen tray
                     item(key = "pen_tray_pro") {
                         Surface(
                             onClick = onOpenProPadSheet,
@@ -760,40 +807,6 @@ fun LandscapeAnnotationSideRail(
                                     text = "Pro",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    items(remainingTools) { (tool, label, icon) ->
-                        val selected = activeTool == tool
-                        val scale by rememberSpringSelectionScale(selected, 1.05f)
-                        FolioGlassyPillButton(
-                            onClick = { onSelectTool(tool) },
-                            selected = selected,
-                            shape = RoundedCornerShape(11.dp),
-                            unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer { scaleX = scale; scaleY = scale }
-                                .testTag("editor_tool_${tool.name.lowercase()}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -889,6 +902,35 @@ fun LandscapeAnnotationSideRail(
                                 softWrap = false,
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )
+                        }
+                    } else if (activeTool == AnnotationToolType.PENCIL) {
+                        val allGrades = PencilGrade.entries
+                        val nextGrade = allGrades[(allGrades.indexOf(activePencilGrade) + 1) % allGrades.size]
+                        Surface(
+                            onClick = { onSelectPencilGrade(nextGrade) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.fillMaxWidth().testTag("landscape_pencil_grade_cycle")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "Lead",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = activePencilGrade.code,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     } else if (activeTool == AnnotationToolType.SELECT || hasActiveClipboard) {
                         Surface(

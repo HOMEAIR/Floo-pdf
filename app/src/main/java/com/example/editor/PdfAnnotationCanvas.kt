@@ -42,7 +42,9 @@ import androidx.compose.ui.unit.IntSize
 import com.example.core.database.AnnotationEntity
 import com.example.core.database.AnnotationToolType
 import com.example.core.database.NormalizedPoint
+import com.example.core.database.PencilGrade
 import com.example.core.database.ReaderColorFilterMode
+import com.example.core.database.StickyNotePayload
 import com.example.core.display.LocalRefreshRateBooster
 import com.example.core.sound.PhysicalSoundEngine
 import com.example.core.sound.WritingSoundType
@@ -223,7 +225,10 @@ internal fun shouldRejectTouchForPalm(
     return false
 }
 
-internal fun computeRawContentBoundsNorm(targetAnnotations: List<AnnotationEntity>): RectF? {
+internal fun computeRawContentBoundsNorm(
+    targetAnnotations: List<AnnotationEntity>,
+    spreadDisplayXScale: Float = 1.0f
+): RectF? {
     if (targetAnnotations.isEmpty()) return null
     var minX = Float.MAX_VALUE
     var maxX = -Float.MAX_VALUE
@@ -241,18 +246,21 @@ internal fun computeRawContentBoundsNorm(targetAnnotations: List<AnnotationEntit
             pts.size >= 2
         val isCentered = !is2PtImage &&
             (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
-        val halfW = if (isCentered) 0.16f * ann.scaleFactor else 0f
+        val halfW = (if (isCentered) 0.16f * ann.scaleFactor else 0f) * spreadDisplayXScale
         val halfH = if (isCentered) 0.08f * ann.scaleFactor else 0f
+        val stickySize = if (ann.toolType == AnnotationToolType.STICKY_NOTE.name) {
+            StickyNotePayload.decode(ann.textContent, ann.colorArgb).computeBoxSizeNorm(ann.scaleFactor)
+        } else null
         val extraW = when {
             is2PtText -> 0f
-            ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.45f * ann.scaleFactor
-            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+            ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.45f * ann.scaleFactor * spreadDisplayXScale
+            stickySize != null -> stickySize.first * spreadDisplayXScale
             else -> 0f
         }
         val extraH = when {
             is2PtText -> 0f
             ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.045f * ann.scaleFactor
-            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.10f * ann.scaleFactor
+            stickySize != null -> stickySize.second
             else -> 0f
         }
         var pMinX = Float.MAX_VALUE
@@ -282,9 +290,12 @@ internal fun computeRawContentBoundsNorm(targetAnnotations: List<AnnotationEntit
     return RectF(cx - safeW * 0.5f, cy - safeH * 0.5f, cx + safeW * 0.5f, cy + safeH * 0.5f)
 }
 
-internal fun computeSelectionBoundsNorm(targetAnnotations: List<AnnotationEntity>): RectF? {
-    val raw = computeRawContentBoundsNorm(targetAnnotations) ?: return null
-    val padX = 0.012f
+internal fun computeSelectionBoundsNorm(
+    targetAnnotations: List<AnnotationEntity>,
+    spreadDisplayXScale: Float = 1.0f
+): RectF? {
+    val raw = computeRawContentBoundsNorm(targetAnnotations, spreadDisplayXScale) ?: return null
+    val padX = 0.012f * spreadDisplayXScale
     val padY = 0.010f
     return RectF(raw.left - padX, raw.top - padY, raw.right + padX, raw.bottom + padY)
 }
@@ -423,19 +434,36 @@ internal fun resizeAnnotationsByHandle(
             TransparentAssetProcessor.isImageEncoded(ann.textContent)
         val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
             basePts.size >= 2
-        val isAnchorObject = !is2PtImage && !is2PtText && ann.toolType in setOf(
-            AnnotationToolType.TEXT.name,
-            AnnotationToolType.TEXT_EDIT.name,
-            AnnotationToolType.STICKY_NOTE.name,
-            AnnotationToolType.STAMP.name,
-            AnnotationToolType.SIGNATURE.name
-        )
-        // Coordinate-based ink strokes, shapes, 2-pt text & 2-pt image overlays preserve scaleFactor cleanly
-        ann.copy(
-            strokeWidth = ann.strokeWidth,
-            scaleFactor = if (isAnchorObject) (ann.scaleFactor * meanScale).coerceIn(0.30f, 5.0f) else if (is2PtText) (ann.scaleFactor * kotlin.math.sqrt(scaleRatioY).coerceIn(0.85f, 1.35f)).coerceIn(0.65f, 2.5f) else 1.0f,
-            pointsEncoded = NormalizedPoint.encodeList(scaledPts)
-        )
+        if (ann.toolType == AnnotationToolType.STICKY_NOTE.name && selectedAnns.size == 1) {
+            val nextScale = (ann.scaleFactor * meanScale).coerceIn(0.55f, 3.0f)
+            val decoded = StickyNotePayload.decode(ann.textContent, ann.colorArgb)
+            val (curW, curH) = decoded.computeBoxSizeNorm(ann.scaleFactor)
+            val targetW = (curW * scaleRatioX).coerceIn(0.055f, 0.55f)
+            val targetH = (curH * scaleRatioY).coerceIn(0.036f, 0.45f)
+            val updatedPayload = decoded.copy(
+                boxWidthNorm = (targetW / nextScale).coerceIn(0.045f, 0.50f),
+                boxHeightNorm = (targetH / nextScale).coerceIn(0.032f, 0.40f)
+            )
+            ann.copy(
+                scaleFactor = nextScale,
+                textContent = updatedPayload.encode(),
+                pointsEncoded = NormalizedPoint.encodeList(scaledPts)
+            )
+        } else {
+            val isAnchorObject = !is2PtImage && !is2PtText && ann.toolType in setOf(
+                AnnotationToolType.TEXT.name,
+                AnnotationToolType.TEXT_EDIT.name,
+                AnnotationToolType.STICKY_NOTE.name,
+                AnnotationToolType.STAMP.name,
+                AnnotationToolType.SIGNATURE.name
+            )
+            // Coordinate-based ink strokes, shapes, 2-pt text & 2-pt image overlays preserve scaleFactor cleanly
+            ann.copy(
+                strokeWidth = ann.strokeWidth,
+                scaleFactor = if (isAnchorObject) (ann.scaleFactor * meanScale).coerceIn(0.30f, 5.0f) else if (is2PtText) (ann.scaleFactor * kotlin.math.sqrt(scaleRatioY).coerceIn(0.85f, 1.35f)).coerceIn(0.65f, 2.5f) else 1.0f,
+                pointsEncoded = NormalizedPoint.encodeList(scaledPts)
+            )
+        }
     }
 }
 
@@ -511,12 +539,7 @@ internal fun rubStrokeWithPhysicalEraser(
     val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }.getOrNull()
         ?: return false to listOf(ann)
 
-    val isSplittableStroke = tool in setOf(
-        AnnotationToolType.PEN,
-        AnnotationToolType.FOUNTAIN_PEN,
-        AnnotationToolType.PENCIL,
-        AnnotationToolType.HIGHLIGHTER,
-        AnnotationToolType.MARKER,
+    val isSplittableStroke = tool.isFreehandInkTool || tool in setOf(
         AnnotationToolType.UNDERLINE,
         AnnotationToolType.LINE,
         AnnotationToolType.ARROW,
@@ -682,13 +705,7 @@ private fun splitStrokeByMarqueeBox(
 ): Triple<Boolean, List<AnnotationEntity>, List<AnnotationEntity>> {
     val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }.getOrNull()
         ?: return Triple(false, emptyList(), emptyList())
-    val isFreehand = tool in setOf(
-        AnnotationToolType.PEN,
-        AnnotationToolType.FOUNTAIN_PEN,
-        AnnotationToolType.PENCIL,
-        AnnotationToolType.HIGHLIGHTER,
-        AnnotationToolType.MARKER
-    )
+    val isFreehand = tool.isFreehandInkTool
     if (!isFreehand) return Triple(false, emptyList(), emptyList())
 
     val pts = ann.getPoints()
@@ -807,6 +824,7 @@ fun PdfAnnotationCanvas(
     annotations: List<AnnotationEntity>,
     positionedTextLines: List<PositionedTextLine> = emptyList(),
     activeTool: AnnotationToolType,
+    activePencilGrade: PencilGrade = PencilGrade.B2,
     activeColorArgb: Int,
     activeStrokeWidth: Float,
     activeOpacity: Float,
@@ -876,7 +894,21 @@ fun PdfAnnotationCanvas(
         val mappedPts = ann.getPoints().map { pt ->
             pt.copy(x = if (isRight) 0.5f + pt.x * 0.5f else pt.x * 0.5f)
         }
-        return ann.copy(pointsEncoded = NormalizedPoint.encodeList(mappedPts))
+        val mappedText = if (ann.toolType == AnnotationToolType.STICKY_NOTE.name) {
+            val payload = StickyNotePayload.decode(ann.textContent, ann.colorArgb)
+            if (payload.hasConnector) {
+                val mappedAnchorX = if (isRight) 0.5f + payload.anchorXNorm * 0.5f else payload.anchorXNorm * 0.5f
+                payload.copy(anchorXNorm = mappedAnchorX.coerceIn(0f, 1f)).encode()
+            } else {
+                ann.textContent
+            }
+        } else {
+            ann.textContent
+        }
+        return ann.copy(
+            pointsEncoded = NormalizedPoint.encodeList(mappedPts),
+            textContent = mappedText
+        )
     }
 
     fun fromSpreadToPageAnnotation(ann: AnnotationEntity, spreadActive: Boolean, leftIdx: Int, rightIdx: Int): AnnotationEntity {
@@ -890,9 +922,25 @@ fun PdfAnnotationCanvas(
             val localX = if (goesToRight) (pt.x - 0.5f) * 2.0f else pt.x * 2.0f
             pt.copy(x = localX)
         }
+        val localText = if (ann.toolType == AnnotationToolType.STICKY_NOTE.name) {
+            val payload = StickyNotePayload.decode(ann.textContent, ann.colorArgb)
+            if (payload.hasConnector) {
+                val localAnchorX = if (goesToRight) {
+                    (payload.anchorXNorm - 0.5f) * 2.0f
+                } else {
+                    payload.anchorXNorm * 2.0f
+                }
+                payload.copy(anchorXNorm = localAnchorX.coerceIn(0f, 1f)).encode()
+            } else {
+                ann.textContent
+            }
+        } else {
+            ann.textContent
+        }
         return ann.copy(
             pageIndex = targetPage,
-            pointsEncoded = NormalizedPoint.encodeList(localPts)
+            pointsEncoded = NormalizedPoint.encodeList(localPts),
+            textContent = localText
         )
     }
 
@@ -907,6 +955,7 @@ fun PdfAnnotationCanvas(
     // Latest callback / state references so pointerInput NEVER restarts mid-pinch!
     val latestAnnotations by rememberUpdatedState(combinedAnnotations)
     val latestPositionedLines by rememberUpdatedState(positionedTextLines)
+    val latestActivePencilGrade by rememberUpdatedState(activePencilGrade)
     val latestSelectedAnnotationId by rememberUpdatedState(selectedAnnotationId)
     val latestOnZoomPanChange by rememberUpdatedState(onZoomPanChange)
     val latestOnSelectAnnotation by rememberUpdatedState(onSelectAnnotation)
@@ -1399,6 +1448,7 @@ fun PdfAnnotationCanvas(
     }
 
     fun findHitAnnotation(normPt: NormalizedPoint, hitRadiusNorm: Float = 0.045f): AnnotationEntity? {
+        val xSpreadScale = if (latestActiveSpread) 0.5f else 1.0f
         return latestAnnotations.asReversed().firstOrNull { ann ->
             val pts = ann.getPoints()
             if (pts.isEmpty()) return@firstOrNull false
@@ -1409,22 +1459,25 @@ fun PdfAnnotationCanvas(
                 pts.size >= 2
             val isCenteredStampOrSig = !is2PtImage &&
                 (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
+            val stickySize = if (ann.toolType == AnnotationToolType.STICKY_NOTE.name) {
+                StickyNotePayload.decode(ann.textContent, ann.colorArgb).computeBoxSizeNorm(ann.scaleFactor)
+            } else null
             val extraW = when {
                 is2PtImage || is2PtText -> 0f
-                isCenteredStampOrSig -> 0.16f * ann.scaleFactor
-                ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.62f * ann.scaleFactor
-                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+                isCenteredStampOrSig -> 0.16f * ann.scaleFactor * xSpreadScale
+                ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.62f * ann.scaleFactor * xSpreadScale
+                stickySize != null -> stickySize.first * xSpreadScale
                 else -> 0f
             }
             val extraH = when {
                 is2PtImage || is2PtText -> 0f
                 isCenteredStampOrSig -> 0.08f * ann.scaleFactor
                 ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.06f * ann.scaleFactor
-                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.12f * ann.scaleFactor
+                stickySize != null -> stickySize.second
                 else -> 0f
             }
-            val minX = pts.minOf { it.x } - hitRadiusNorm - (if (isCenteredStampOrSig) extraW else 0f)
-            val maxX = pts.maxOf { it.x } + hitRadiusNorm + extraW
+            val minX = pts.minOf { it.x } - hitRadiusNorm * xSpreadScale - (if (isCenteredStampOrSig) extraW else 0f)
+            val maxX = pts.maxOf { it.x } + hitRadiusNorm * xSpreadScale + extraW
             val minY = pts.minOf { it.y } - hitRadiusNorm - (if (isCenteredStampOrSig) extraH else 0f)
             val maxY = pts.maxOf { it.y } + hitRadiusNorm + extraH
             normPt.x in minX..maxX && normPt.y in minY..maxY
@@ -1587,8 +1640,9 @@ fun PdfAnnotationCanvas(
                     val selectedAnns = latestAnnotations
                         .filter { it.id in currentSelIds }
                         .map { pendingCommittedUpdates[it.id]?.first ?: it }
-                    val selBox = computeSelectionBoundsNorm(selectedAnns)
-                    val rawBox = computeRawContentBoundsNorm(selectedAnns)
+                    val xSpreadScale = if (latestActiveSpread) 0.5f else 1.0f
+                    val selBox = computeSelectionBoundsNorm(selectedAnns, xSpreadScale)
+                    val rawBox = computeRawContentBoundsNorm(selectedAnns, xSpreadScale)
                     val handleTolX = (32f / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
                     val handleTolY = (32f / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
                     val hitHandleIndex = if (selBox != null) {
@@ -2196,7 +2250,8 @@ fun PdfAnnotationCanvas(
                         .filter { it.id in activeSelIds }
                         .map { pendingCommittedUpdates[it.id]?.first ?: it }
                     val existingRegionBox = liveRegionRectOverride ?: latestSelectedRegionRect
-                    val existingBox = computeSelectionBoundsNorm(activeSelectedAnns) ?: existingRegionBox
+                    val xSpreadScale = if (latestActiveSpread) 0.5f else 1.0f
+                    val existingBox = computeSelectionBoundsNorm(activeSelectedAnns, xSpreadScale) ?: existingRegionBox
 
                     val handleTolX = (32f / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
                     val handleTolY = (32f / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))).coerceIn(0.022f, 0.095f)
@@ -2219,8 +2274,71 @@ fun PdfAnnotationCanvas(
                         }
                     } else -1
 
+                    // 1A-0. Direct Logic-Gate Wire Endpoint Drag when single selected Sticky Note has connector
+                    val singleSticky = activeSelectedAnns.singleOrNull()?.takeIf {
+                        it.toolType == AnnotationToolType.STICKY_NOTE.name
+                    }
+                    val singleStickyPayload = singleSticky?.let {
+                        StickyNotePayload.decode(it.textContent, it.colorArgb)
+                    }?.takeIf { it.hasConnector }
+                    if (singleSticky != null && singleStickyPayload != null &&
+                        abs(startNorm.x - singleStickyPayload.anchorXNorm) <= handleTolX * 1.15f &&
+                        abs(startNorm.y - singleStickyPayload.anchorYNorm) <= handleTolY * 1.15f
+                    ) {
+                        soundEngine.triggerHaptic(10L, 65)
+                        var currentAnn = singleSticky
+                        var didMoveWire = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.filter { it.pressed }
+                            if (active.isEmpty()) {
+                                event.changes.forEach { it.consume() }
+                                break
+                            }
+                            if (active.size >= 2) break
+                            val ch = active.first()
+                            ch.consume()
+                            latestBoostRefreshRate()
+                            val curr = screenToNormalizedPage(ch.position)
+                            didMoveWire = true
+                            val snapLine = latestPositionedLines.firstOrNull { line ->
+                                curr.x in (line.leftNorm - 0.015f)..(line.rightNorm + 0.015f) &&
+                                    curr.y in (line.topNorm - 0.015f)..(line.bottomNorm + 0.015f)
+                            }
+                            val nextAx = if (snapLine != null) {
+                                ((snapLine.leftNorm + snapLine.rightNorm) * 0.5f).coerceIn(0.01f, 0.99f)
+                            } else {
+                                curr.x.coerceIn(0.01f, 0.99f)
+                            }
+                            val nextAy = if (snapLine != null) {
+                                ((snapLine.topNorm + snapLine.bottomNorm) * 0.5f).coerceIn(0.01f, 0.99f)
+                            } else {
+                                curr.y.coerceIn(0.01f, 0.99f)
+                            }
+                            val updatedPayload = singleStickyPayload.copy(
+                                anchorXNorm = nextAx,
+                                anchorYNorm = nextAy,
+                                boundLinePreview = snapLine?.text?.take(40) ?: "Custom anchor"
+                            )
+                            currentAnn = singleSticky.copy(textContent = updatedPayload.encode())
+                            liveTransformOverrides = mapOf(currentAnn.id to currentAnn)
+                            liveStrokeDrawVersion++
+                        }
+                        if (didMoveWire) {
+                            val pageAnn = fromSpreadToPageAnnotation(currentAnn, latestActiveSpread, pageIndex, latestRightPageIndex)
+                            pendingCommittedUpdates[currentAnn.id] = currentAnn to pageAnn
+                            liveTransformOverrides = emptyMap()
+                            liveStrokeDrawVersion++
+                            latestOnUpdateAnnotation(pageAnn)
+                        } else {
+                            liveTransformOverrides = emptyMap()
+                            liveStrokeDrawVersion++
+                        }
+                        return@awaitEachGesture
+                    }
+
                     // 1A. LIVE 120Hz 8-HANDLE RESIZE (Annotations OR Selected PDF Region Box!)
-                    val rawBox = computeRawContentBoundsNorm(activeSelectedAnns)
+                    val rawBox = computeRawContentBoundsNorm(activeSelectedAnns, xSpreadScale)
                     if (hitHandleIndex in 0..7 && ((rawBox != null && activeSelectedAnns.isNotEmpty()) || existingRegionBox != null)) {
                         soundEngine.triggerHaptic(10L, 65)
                         val origPointsMap = activeSelectedAnns.associate { it.id to it.getPoints() }
@@ -2469,13 +2587,7 @@ fun PdfAnnotationCanvas(
                                 fullyInsideIds.add(ann.id)
                             } else if (countInside > 0) {
                                 val tool = runCatching { AnnotationToolType.valueOf(ann.toolType) }.getOrNull()
-                                val isSplittable = tool in setOf(
-                                    AnnotationToolType.PEN,
-                                    AnnotationToolType.FOUNTAIN_PEN,
-                                    AnnotationToolType.PENCIL,
-                                    AnnotationToolType.HIGHLIGHTER,
-                                    AnnotationToolType.MARKER
-                                )
+                                val isSplittable = tool?.isFreehandInkTool == true
                                 if (isSplittable && pts.size >= 3) {
                                     partialCutAnns.add(ann)
                                 } else {
@@ -2616,18 +2728,22 @@ fun PdfAnnotationCanvas(
                                             TransparentAssetProcessor.isImageEncoded(ann.textContent)
                                         val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
                                             pts.size >= 2
+                                        val stickySize = if (ann.toolType == AnnotationToolType.STICKY_NOTE.name) {
+                                            StickyNotePayload.decode(ann.textContent, ann.colorArgb).computeBoxSizeNorm(ann.scaleFactor)
+                                        } else null
+                                        val xSpreadScale = if (latestActiveSpread) 0.5f else 1.0f
                                         val extraW = when {
                                             is2PtImage || is2PtText -> 0f
-                                            ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name -> 0.14f * ann.scaleFactor
-                                            ann.toolType == AnnotationToolType.TEXT.name -> 0.45f * ann.scaleFactor
-                                            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.18f * ann.scaleFactor
+                                            ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name -> 0.14f * ann.scaleFactor * xSpreadScale
+                                            ann.toolType == AnnotationToolType.TEXT.name -> 0.45f * ann.scaleFactor * xSpreadScale
+                                            stickySize != null -> stickySize.first * xSpreadScale
                                             else -> 0f
                                         }
                                         val extraH = when {
                                             is2PtImage || is2PtText -> 0f
                                             ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name -> 0.07f * ann.scaleFactor
                                             ann.toolType == AnnotationToolType.TEXT.name -> 0.045f * ann.scaleFactor
-                                            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.09f * ann.scaleFactor
+                                            stickySize != null -> stickySize.second
                                             else -> 0f
                                         }
                                         val minX = pts.minOf { it.x } - rubberRadiusNormY
@@ -2758,14 +2874,7 @@ fun PdfAnnotationCanvas(
 
                 // Check if stroke starts magnetically near the top edge of the visible Ruler
                 val snapToRulerEdge = latestRulerVisible &&
-                    effectiveTool in listOf(
-                        AnnotationToolType.PEN,
-                        AnnotationToolType.FOUNTAIN_PEN,
-                        AnnotationToolType.PENCIL,
-                        AnnotationToolType.HIGHLIGHTER,
-                        AnnotationToolType.MARKER,
-                        AnnotationToolType.UNDERLINE
-                    ) && run {
+                    (effectiveTool.isFreehandInkTool || effectiveTool == AnnotationToolType.UNDERLINE) && run {
                     val (_, perpPx) = rulerLocalCoordsPx(startNorm)
                     val rulerHalfThicknessPx = (pageRectWidth * 0.044f).coerceIn(22f, 44f)
                     perpPx in -(rulerHalfThicknessPx + 42f)..-(rulerHalfThicknessPx * 0.75f)
@@ -2816,13 +2925,7 @@ fun PdfAnnotationCanvas(
                     AnnotationToolType.UNDERLINE
                 )
                 val canHoldToSnapShape = !isShapeTool && !snapToRulerEdge && !latestAutoCleanEnabled &&
-                    effectiveTool in listOf(
-                        AnnotationToolType.PEN,
-                        AnnotationToolType.FOUNTAIN_PEN,
-                        AnnotationToolType.PENCIL,
-                        AnnotationToolType.MARKER,
-                        AnnotationToolType.HIGHLIGHTER
-                    )
+                    effectiveTool.isFreehandInkTool
 
                 fun scheduleDrawAndHoldShapeCheck(latestPoint: NormalizedPoint) {
                     if (!canHoldToSnapShape || shapeSnappedDuringHold) return
@@ -3165,9 +3268,7 @@ fun PdfAnnotationCanvas(
 
                     // 2. Optional immediate Auto-Shape Snap toggle (only if user turned on autoShapeSnap in Pro settings)
                     if (!shapeSnappedDuringHold && latestAutoShapeSnap && !latestAutoCleanEnabled &&
-                        (effectiveTool == AnnotationToolType.PEN ||
-                            effectiveTool == AnnotationToolType.FOUNTAIN_PEN ||
-                            effectiveTool == AnnotationToolType.PENCIL)
+                        (effectiveTool.isPenFamilyTool || effectiveTool == AnnotationToolType.PENCIL)
                     ) {
                         val shape = SmartShapeRecognizer.recognize(finalPoints, preserveBrushTool = effectiveTool)
                         if (shape != null) {
@@ -3184,7 +3285,8 @@ fun PdfAnnotationCanvas(
                         colorArgb = activeColorArgb,
                         strokeWidth = finalStrokeWidth,
                         opacity = activeOpacity.coerceIn(0.01f, 1.0f),
-                        pointsEncoded = NormalizedPoint.encodeList(finalPoints)
+                        pointsEncoded = NormalizedPoint.encodeList(finalPoints),
+                        textContent = if (finalTool == AnnotationToolType.PENCIL) latestActivePencilGrade.encodeTag() else ""
                     )
                     val newAnnotation = fromSpreadToPageAnnotation(
                         rawAnnotation,
@@ -3202,9 +3304,7 @@ fun PdfAnnotationCanvas(
                     val autoCleanHandler = latestOnCommitAutoCleanStroke
                     if (!shapeSnappedDuringHold && latestAutoCleanEnabled &&
                         autoCleanHandler != null &&
-                        (finalTool == AnnotationToolType.PEN ||
-                            finalTool == AnnotationToolType.FOUNTAIN_PEN ||
-                            finalTool == AnnotationToolType.PENCIL) &&
+                        (finalTool.isPenFamilyTool || finalTool == AnnotationToolType.PENCIL) &&
                         timedInkPoints.size >= 2
                     ) {
                         autoCleanHandler(newAnnotation, timedInkPoints.toList())
@@ -3621,7 +3721,8 @@ fun PdfAnnotationCanvas(
                             strokeWidth = activeStrokeWidth * spreadStrokeScale,
                             opacity = activeOpacity.coerceIn(0.01f, 1.0f),
                             points = livePoints,
-                            predictedTip = predictedLiveTipNorm
+                            predictedTip = predictedLiveTipNorm,
+                            pencilGrade = activePencilGrade
                         )
                     }
 
@@ -3871,15 +3972,18 @@ fun PdfAnnotationCanvas(
                         setOfNotNull(selectedAnnotationId)
                     }
                     val activeRegionNormBox = liveRegionRectOverride ?: selectedRegionRectNorm
-                    val normBox = if (activeSelIds.isNotEmpty()) {
-                        val selectedAnns = combinedAnnotations
+                    val activeSpreadXScale = if (activeSpread) 0.5f else 1.0f
+                    val selectedAnnsForBox = if (activeSelIds.isNotEmpty()) {
+                        combinedAnnotations
                             .filter { it.id in activeSelIds }
                             .map {
                                 liveTransformOverrides[it.id]
                                     ?: pendingCommittedUpdates[it.id]?.first
                                     ?: (draggingAnnotation?.takeIf { d -> d.id == it.id } ?: it)
                             }
-                        computeSelectionBoundsNorm(selectedAnns) ?: activeRegionNormBox
+                    } else emptyList()
+                    val normBox = if (selectedAnnsForBox.isNotEmpty()) {
+                        computeSelectionBoundsNorm(selectedAnnsForBox, activeSpreadXScale) ?: activeRegionNormBox
                     } else {
                         activeRegionNormBox
                     }
@@ -3923,6 +4027,20 @@ fun PdfAnnotationCanvas(
                             paintCache.reusableRectF.set(hx - halfHandle, hy - halfHandle, hx + halfHandle, hy + halfHandle)
                             canvas.drawRect(paintCache.reusableRectF, handleFillPaint)
                             canvas.drawRect(paintCache.reusableRectF, handleBorderPaint)
+                        }
+
+                        // Highlight draggable cyan wire endpoint handle when a connected sticky note is selected
+                        val singleStickySel = selectedAnnsForBox.singleOrNull()?.takeIf {
+                            it.toolType == AnnotationToolType.STICKY_NOTE.name
+                        }
+                        if (singleStickySel != null) {
+                            val sp = StickyNotePayload.decode(singleStickySel.textContent, singleStickySel.colorArgb)
+                            if (sp.hasConnector) {
+                                val ax = sp.anchorXNorm * drawW
+                                val ay = sp.anchorYNorm * drawH
+                                canvas.drawCircle(ax, ay, halfHandle * 1.45f, handleFillPaint)
+                                canvas.drawCircle(ax, ay, halfHandle * 1.45f, handleBorderPaint)
+                            }
                         }
                     }
 

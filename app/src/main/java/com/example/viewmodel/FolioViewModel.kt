@@ -38,11 +38,13 @@ import com.example.core.database.NormalizedPoint
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.PageFitMode
 import com.example.core.database.PdfRenderQuality
+import com.example.core.database.PencilGrade
 import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.ReadingLayoutMode
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampStyle
+import com.example.core.database.StickyNotePayload
 import com.example.core.database.TextEditPayload
 import com.example.core.database.UserSettingsState
 import com.example.core.sound.PhysicalSoundEngine
@@ -98,7 +100,7 @@ enum class AppScreen {
 enum class DashboardSection(val title: String) {
     RECENT("Recent"),
     ALL_PDFS("All PDFs"),
-    WORD_DOCS("Word"),
+    NOTES("Note"),
     STARRED("Starred"),
     FOLDERS("Folders"),
     COMPRESSOR("Compress"),
@@ -242,6 +244,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val _positionedTextLines = MutableStateFlow<List<PositionedTextLine>>(emptyList())
     val positionedTextLines: StateFlow<List<PositionedTextLine>> = _positionedTextLines.asStateFlow()
 
+    private val _rightPositionedTextLines = MutableStateFlow<List<PositionedTextLine>>(emptyList())
+    val rightPositionedTextLines: StateFlow<List<PositionedTextLine>> = _rightPositionedTextLines.asStateFlow()
+
     private val _activeMetadata = MutableStateFlow<PdfMetadataInfo?>(null)
     val activeMetadata: StateFlow<PdfMetadataInfo?> = _activeMetadata.asStateFlow()
 
@@ -250,20 +255,32 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     // Editor, Independent Per-Tool Color/Nib Memory, Pro Notepad Features, Stamps & Signatures
     private val toolColors: MutableMap<AnnotationToolType, Int> = mutableMapOf(
-        AnnotationToolType.PEN to 0xFF1E3A8A.toInt(),         // Midnight Navy Ink
-        AnnotationToolType.PENCIL to 0xFF555B64.toInt(),      // Authentic Physical Graphite Ash
-        AnnotationToolType.HIGHLIGHTER to 0xFFFDE047.toInt(), // Luminous Neon Yellow
-        AnnotationToolType.MARKER to 0xFFEA580C.toInt(),      // Burnt Orange Marker
-        AnnotationToolType.UNDERLINE to 0xFFE11D48.toInt(),   // Crimson Red
-        AnnotationToolType.LINE to 0xFF2563EB.toInt(),        // Royal Blue
+        AnnotationToolType.PEN to 0xFF1E3A8A.toInt(),           // Midnight Navy Ink
+        AnnotationToolType.PINPOINT_PEN to 0xFF0F172A.toInt(),  // Technical Micro Carbon
+        AnnotationToolType.BALLPOINT_PEN to 0xFF1D4ED8.toInt(), // Classic Royal Ballpoint
+        AnnotationToolType.GEL_PEN to 0xFF0284C7.toInt(),       // Rich Smooth Gel Ink
+        AnnotationToolType.ROLLERBALL_PEN to 0xFF1E293B.toInt(),// Deep Liquid Roller
+        AnnotationToolType.FOUNTAIN_PEN to 0xFF312E81.toInt(),  // Imperial Indigo Quill
+        AnnotationToolType.BRUSH_PEN to 0xFF7C3AED.toInt(),     // Expressive Brush Ink
+        AnnotationToolType.PENCIL to 0xFF555B64.toInt(),        // Authentic Physical Graphite Ash
+        AnnotationToolType.HIGHLIGHTER to 0xFFFDE047.toInt(),   // Luminous Neon Yellow
+        AnnotationToolType.MARKER to 0xFFEA580C.toInt(),        // Burnt Orange Marker
+        AnnotationToolType.UNDERLINE to 0xFFE11D48.toInt(),     // Crimson Red
+        AnnotationToolType.LINE to 0xFF2563EB.toInt(),          // Royal Blue
         AnnotationToolType.ARROW to 0xFF2563EB.toInt(),
         AnnotationToolType.RECTANGLE to 0xFF2563EB.toInt(),
         AnnotationToolType.CIRCLE to 0xFF2563EB.toInt(),
         AnnotationToolType.TEXT to 0xFF1C1E22.toInt(),
-        AnnotationToolType.STICKY_NOTE to 0xFFF59E0B.toInt()
+        AnnotationToolType.STICKY_NOTE to 0xFFFEF08A.toInt()
     )
     private val toolWidths: MutableMap<AnnotationToolType, Float> = mutableMapOf(
         AnnotationToolType.PEN to 4.4f,
+        AnnotationToolType.PINPOINT_PEN to 1.8f,
+        AnnotationToolType.BALLPOINT_PEN to 2.9f,
+        AnnotationToolType.GEL_PEN to 4.2f,
+        AnnotationToolType.ROLLERBALL_PEN to 3.8f,
+        AnnotationToolType.FOUNTAIN_PEN to 5.4f,
+        AnnotationToolType.BRUSH_PEN to 8.5f,
         AnnotationToolType.PENCIL to 3.4f,
         AnnotationToolType.HIGHLIGHTER to 20.0f,
         AnnotationToolType.MARKER to 12.0f,
@@ -271,6 +288,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val toolOpacities: MutableMap<AnnotationToolType, Float> = mutableMapOf(
         AnnotationToolType.PEN to 1.0f,
+        AnnotationToolType.PINPOINT_PEN to 0.96f,
+        AnnotationToolType.BALLPOINT_PEN to 0.90f,
+        AnnotationToolType.GEL_PEN to 1.0f,
+        AnnotationToolType.ROLLERBALL_PEN to 0.98f,
+        AnnotationToolType.FOUNTAIN_PEN to 1.0f,
+        AnnotationToolType.BRUSH_PEN to 0.95f,
         AnnotationToolType.PENCIL to 0.86f,
         AnnotationToolType.HIGHLIGHTER to 0.26f, // Crystal-transparent so text stays 100% readable!
         AnnotationToolType.MARKER to 0.84f,
@@ -279,6 +302,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeTool = MutableStateFlow(AnnotationToolType.NONE)
     val activeTool: StateFlow<AnnotationToolType> = _activeTool.asStateFlow()
+
+    private val _activePencilGrade = MutableStateFlow(PencilGrade.B2)
+    val activePencilGrade: StateFlow<PencilGrade> = _activePencilGrade.asStateFlow()
 
     private val _activeColorArgb = MutableStateFlow(0xFF1E3A8A.toInt())
     val activeColorArgb: StateFlow<Int> = _activeColorArgb.asStateFlow()
@@ -789,12 +815,19 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _tocItems.value = emptyList()
                 _currentPageSelectableText.value = ""
                 _positionedTextLines.value = emptyList()
+                _rightPositionedTextLines.value = emptyList()
                 return@launch
             }
             _tocItems.value = pdfEngine.extractTableOfContents(filePath)
             _activeMetadata.value = pdfEngine.getDocumentMetadata(filePath)
             _currentPageSelectableText.value = pdfEngine.extractPageText(filePath, pageIndex)
             _positionedTextLines.value = pdfEngine.extractPositionedTextLines(filePath, pageIndex)
+            val totalP = activeDocument.value?.pageCount ?: 0
+            _rightPositionedTextLines.value = if (pageIndex + 1 < totalP) {
+                pdfEngine.extractPositionedTextLines(filePath, pageIndex + 1)
+            } else {
+                emptyList()
+            }
         }
     }
 
@@ -826,7 +859,15 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 delay(240L)
                 _currentPageSelectableText.value = pdfEngine.extractPageText(path, clamped)
                 _positionedTextLines.value = pdfEngine.extractPositionedTextLines(path, clamped)
+                _rightPositionedTextLines.value = if (clamped + 1 < doc.pageCount) {
+                    pdfEngine.extractPositionedTextLines(path, clamped + 1)
+                } else {
+                    emptyList()
+                }
             }
+        } else {
+            _positionedTextLines.value = emptyList()
+            _rightPositionedTextLines.value = emptyList()
         }
     }
 
@@ -1168,6 +1209,30 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 3.4f
                 _activeOpacity.value = (toolOpacities[tool] ?: 0.86f).coerceIn(0.01f, 1.0f)
             }
+            AnnotationToolType.PINPOINT_PEN -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 1.8f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.96f).coerceIn(0.01f, 1.0f)
+            }
+            AnnotationToolType.BALLPOINT_PEN -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 2.9f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.90f).coerceIn(0.01f, 1.0f)
+            }
+            AnnotationToolType.GEL_PEN -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 4.2f
+                _activeOpacity.value = (toolOpacities[tool] ?: 1.0f).coerceIn(0.01f, 1.0f)
+            }
+            AnnotationToolType.ROLLERBALL_PEN -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 3.8f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.98f).coerceIn(0.01f, 1.0f)
+            }
+            AnnotationToolType.FOUNTAIN_PEN -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 5.4f
+                _activeOpacity.value = (toolOpacities[tool] ?: 1.0f).coerceIn(0.01f, 1.0f)
+            }
+            AnnotationToolType.BRUSH_PEN -> {
+                _activeStrokeWidth.value = toolWidths[tool] ?: 8.5f
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.95f).coerceIn(0.01f, 1.0f)
+            }
             AnnotationToolType.PEN -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 4.4f
                 _activeOpacity.value = (toolOpacities[tool] ?: 1.0f).coerceIn(0.01f, 1.0f)
@@ -1185,6 +1250,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _activeOpacity.value = (toolOpacities[tool] ?: 1.0f).coerceIn(0.01f, 1.0f)
             }
         }
+    }
+
+    fun setActivePencilGrade(grade: PencilGrade) {
+        soundEngine.triggerHaptic(8L, 45)
+        _activePencilGrade.value = grade
+        showBanner("Pencil ${grade.code} (${grade.displayName})")
     }
 
     fun setActiveColor(colorArgb: Int) {
@@ -1235,7 +1306,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val next = !_autoCleanHandwritingEnabled.value
         _autoCleanHandwritingEnabled.value = next
         if (next) {
-            if (_activeTool.value != AnnotationToolType.PEN && _activeTool.value != AnnotationToolType.PENCIL) {
+            if (!_activeTool.value.isPenFamilyTool && _activeTool.value != AnnotationToolType.PENCIL) {
                 setActiveTool(AnnotationToolType.PEN)
             }
             showBanner("Auto-Clean ON (${_autoCleanLanguage.value.shortLabel}) — Write anywhere to auto-type!")
@@ -1683,7 +1754,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name ->
                         TextEditPayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotBlank() }
                     AnnotationToolType.STICKY_NOTE.name ->
-                        ann.textContent.trim().takeIf { it.isNotBlank() }
+                        StickyNotePayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotBlank() }
                     else -> null
                 }
             }
@@ -1951,7 +2022,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name ->
                     TextEditPayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotBlank() }
                 AnnotationToolType.STICKY_NOTE.name ->
-                    ann.textContent.trim().takeIf { it.isNotBlank() }
+                    StickyNotePayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotBlank() }
                 else -> null
             }
         }.joinToString("\n")
@@ -4211,7 +4282,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name ->
                             TextEditPayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotEmpty() }
                         AnnotationToolType.STICKY_NOTE.name ->
-                            ann.textContent.trim().takeIf { it.isNotEmpty() }
+                            StickyNotePayload.extractPlainText(ann.textContent).trim().takeIf { it.isNotEmpty() }
                         else -> null
                     }
                 }.ifEmpty {
