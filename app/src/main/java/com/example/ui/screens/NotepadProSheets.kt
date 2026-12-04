@@ -110,7 +110,10 @@ import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
 import com.example.core.database.PencilGrade
 import com.example.editor.AutoCleanLanguageMode
+import com.example.editor.GeometryToolShape
 import com.example.editor.MathNotesEvaluator
+import com.example.editor.RulerMeasureUnit
+import kotlin.math.roundToInt
 import com.example.ui.theme.AnnotationAmberGold
 import com.example.ui.theme.AnnotationCharcoal
 import com.example.ui.theme.AnnotationCobalt
@@ -157,6 +160,7 @@ val PRO_ANNOTATION_PALETTE: List<Color> = listOf(
  * Lets the user draw with Pen, Graphite Ash Pencil, Transparent Highlighter, Marker, Eraser,
  * Auto-Clean, Ruler, Colors, and Undo/Redo DIRECTLY while inside 4-Second Full-Screen Lock mode!
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FullScreenFloatingEditDock(
     activeTool: AnnotationToolType,
@@ -175,6 +179,7 @@ fun FullScreenFloatingEditDock(
     onToggleAutoClean: () -> Unit,
     onToggleAutoStraight: () -> Unit,
     onToggleRuler: () -> Unit,
+    onOpenGeometryEditor: () -> Unit = {},
     onOpenProPadSheet: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -523,18 +528,24 @@ fun FullScreenFloatingEditDock(
                             }
                             item {
                                 Surface(
-                                    onClick = onToggleRuler,
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (rulerOverlayVisible) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                     contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .combinedClickable(
+                                            onClick = onToggleRuler,
+                                            onLongClick = onOpenGeometryEditor
+                                        )
+                                        .testTag("fullscreen_landscape_ruler_button")
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler", modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler & Geometry Box", modifier = Modifier.size(15.dp))
                                         Text("Ruler", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                     }
                                 }
@@ -819,17 +830,23 @@ fun FullScreenFloatingEditDock(
 
                             item {
                                 Surface(
-                                    onClick = onToggleRuler,
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (rulerOverlayVisible) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .combinedClickable(
+                                            onClick = onToggleRuler,
+                                            onLongClick = onOpenGeometryEditor
+                                        )
+                                        .testTag("fullscreen_portrait_ruler_button")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler", modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler & Geometry Box", modifier = Modifier.size(14.dp))
                                         Text("Ruler", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                     }
                                 }
@@ -1108,6 +1125,8 @@ fun NotepadProToolsSheet(
     autoShapeSnap: Boolean,
     rulerOverlayVisible: Boolean,
     rulerAngleDeg: Float,
+    geometryShape: GeometryToolShape = GeometryToolShape.RULER,
+    rulerUnit: RulerMeasureUnit = RulerMeasureUnit.CM,
     laserPointerEnabled: Boolean,
     isNotebook: Boolean,
     onToggleAutoClean: () -> Unit,
@@ -1116,6 +1135,7 @@ fun NotepadProToolsSheet(
     onToggleAutoShapeSnap: () -> Unit,
     onToggleRuler: () -> Unit,
     onSelectRulerAngle: (Float) -> Unit,
+    onOpenGeometryEditor: () -> Unit = {},
     onToggleLaserPointer: () -> Unit,
     onAlignHandwritingSamsung: () -> Unit,
     onInsertMathNotesResult: (String) -> Unit,
@@ -1296,24 +1316,53 @@ fun NotepadProToolsSheet(
             }
 
             if (rulerOverlayVisible) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Ruler Angle:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    listOf(0f, 30f, 45f, 90f, 135f).forEach { deg ->
-                        FilterChip(
-                            selected = kotlin.math.abs(rulerAngleDeg - deg) < 1f,
-                            onClick = { onSelectRulerAngle(deg) },
-                            label = { Text("${deg.toInt()}°", maxLines = 1, softWrap = false) }
-                        )
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${geometryShape.displayName} · ${rulerUnit.shortUnit.uppercase()} · ${rulerAngleDeg.roundToInt()}°",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenGeometryEditor()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("pro_sheet_open_geometry_editor_button")
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("3D Geometry Box", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(listOf(0f, 30f, 45f, 90f, 135f, 180f, 270f)) { deg ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(rulerAngleDeg - deg) < 1f,
+                                    onClick = { onSelectRulerAngle(deg) },
+                                    label = { Text("${deg.toInt()}°", maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1478,6 +1527,406 @@ fun NotepadProToolsSheet(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+/**
+ * Interactive 3D Geometry Box & Ruler Editor Modal Plate:
+ * Opens directly when touching & holding any on-page Geometry Box instrument (Ruler, Chhada/Protractor,
+ * 45° / 30-60° Set Square, or Compass) so the user can pick mm/cm/m/inch units, adjust transparency,
+ * switch instruments, scale size, or rotate cleanly to any angle (0°–360°).
+ */
+@Composable
+fun GeometryBoxEditorDialog(
+    activeShape: GeometryToolShape,
+    activeUnit: RulerMeasureUnit,
+    transparency: Float,
+    scale: Float,
+    angleDeg: Float,
+    onSelectShape: (GeometryToolShape) -> Unit,
+    onSelectUnit: (RulerMeasureUnit) -> Unit,
+    onTransparencyChange: (Float) -> Unit,
+    onScaleChange: (Float) -> Unit,
+    onAngleChange: (Float) -> Unit,
+    onResetTransform: () -> Unit,
+    onHideTool: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val transparencyPct = (transparency.coerceIn(0f, 0.88f) * 100f).roundToInt()
+
+    FolioBottomModalPlate(
+        onDismissRequest = onDismiss,
+        title = "3D Geometry Box & Ruler",
+        subtitle = "Drag body to move · Drag handles or 2 fingers to resize & rotate 0°–360°",
+        icon = Icons.Default.Straighten,
+        iconTint = MaterialTheme.colorScheme.primary,
+        scrollable = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onHideTool()
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("geometry_hide_tool_button")
+                ) {
+                    Text("Hide Tool", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .testTag("geometry_editor_done_button")
+                ) {
+                    Text("Use Instrument", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
+        // 1. Geometry Box Instruments (Ruler, Protractor/Chhada, 45° Triangle, 30-60° Triangle, Compass)
+        FolioPlateSectionCard {
+            Text(
+                text = "Geometry Box Instruments",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                flingBehavior = rememberSilkyFlingBehavior(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(GeometryToolShape.entries) { shape ->
+                    val selected = activeShape == shape
+                    Surface(
+                        onClick = { onSelectShape(shape) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .width(126.dp)
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .testTag("geometry_shape_${shape.name.lowercase()}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GeometryShapePreviewGraphic(
+                                shape = shape,
+                                selected = selected,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                strokeColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = shape.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = shape.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Calibrated Unit Selector (mm, cm, m, inch)
+        FolioPlateSectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Measurement Unit",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = activeUnit.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RulerMeasureUnit.entries.forEach { unit ->
+                    val selected = activeUnit == unit
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectUnit(unit) },
+                        label = {
+                            Text(
+                                text = unit.shortUnit.uppercase(),
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("geometry_unit_${unit.name.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        // 3. Acrylic Transparency Control
+        FolioPlateSectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Acrylic Transparency",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "$transparencyPct%",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = transparency.coerceIn(0f, 0.88f),
+                onValueChange = { onTransparencyChange(it) },
+                valueRange = 0.0f..0.85f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("geometry_transparency_slider")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(10, 28, 45, 65, 80).forEach { pct ->
+                    val target = pct / 100f
+                    FilterChip(
+                        selected = kotlin.math.abs(transparencyPct - pct) <= 2,
+                        onClick = { onTransparencyChange(target) },
+                        label = { Text("$pct%", maxLines = 1, softWrap = false) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("geometry_transparency_preset_$pct")
+                    )
+                }
+            }
+        }
+
+        // 4. Size / Length Scale & Free 0°–360° Rotation Angle
+        FolioPlateSectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Size & Angle (0°–360°)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OutlinedButton(
+                    onClick = onResetTransform,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("geometry_reset_transform_button")
+                ) {
+                    Text("Reset 0° · 1.0x", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Tool Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${String.format(java.util.Locale.US, "%.2f", scale)}x",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = scale.coerceIn(0.45f, 2.50f),
+                onValueChange = { onScaleChange(it) },
+                valueRange = 0.45f..2.50f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("geometry_scale_slider")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Rotation Angle", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${String.format(java.util.Locale.US, "%.1f", angleDeg)}°",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = angleDeg.coerceIn(0f, 360f),
+                onValueChange = { onAngleChange(it) },
+                valueRange = 0f..360f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("geometry_angle_slider")
+            )
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(listOf(0f, 30f, 45f, 60f, 90f, 135f, 180f, 270f)) { deg ->
+                    FilterChip(
+                        selected = kotlin.math.abs(angleDeg - deg) < 1f,
+                        onClick = { onAngleChange(deg) },
+                        label = { Text("${deg.toInt()}°", maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeometryShapePreviewGraphic(
+    shape: GeometryToolShape,
+    selected: Boolean,
+    accentColor: Color,
+    strokeColor: Color
+) {
+    val fillTint = accentColor.copy(alpha = if (selected) 0.24f else 0.12f)
+    val lineTint = strokeColor.copy(alpha = 0.9f)
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .width(64.dp)
+            .height(34.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+        when (shape) {
+            GeometryToolShape.RULER -> {
+                drawRoundRect(
+                    color = fillTint,
+                    topLeft = androidx.compose.ui.geometry.Offset(2f, h * 0.22f),
+                    size = androidx.compose.ui.geometry.Size(w - 4f, h * 0.56f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                )
+                drawRoundRect(
+                    color = lineTint,
+                    topLeft = androidx.compose.ui.geometry.Offset(2f, h * 0.22f),
+                    size = androidx.compose.ui.geometry.Size(w - 4f, h * 0.56f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f)
+                )
+                for (i in 1..7) {
+                    val tx = 6f + i * ((w - 12f) / 8f)
+                    val tickH = if (i % 2 == 0) h * 0.24f else h * 0.14f
+                    drawLine(
+                        color = lineTint,
+                        start = androidx.compose.ui.geometry.Offset(tx, h * 0.22f),
+                        end = androidx.compose.ui.geometry.Offset(tx, h * 0.22f + tickH),
+                        strokeWidth = 1.6f
+                    )
+                }
+            }
+
+            GeometryToolShape.PROTRACTOR -> {
+                val r = kotlin.math.min(w * 0.44f, h * 0.78f)
+                val cx = w * 0.5f
+                val baseY = h * 0.86f
+                drawArc(
+                    color = fillTint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                    topLeft = androidx.compose.ui.geometry.Offset(cx - r, baseY - r),
+                    size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f)
+                )
+                drawArc(
+                    color = lineTint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                    topLeft = androidx.compose.ui.geometry.Offset(cx - r, baseY - r),
+                    size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f)
+                )
+                drawCircle(
+                    color = lineTint,
+                    radius = 2.4f,
+                    center = androidx.compose.ui.geometry.Offset(cx, baseY)
+                )
+            }
+
+            GeometryToolShape.SET_SQUARE_45 -> {
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.18f, h * 0.88f)
+                    lineTo(w * 0.82f, h * 0.88f)
+                    lineTo(w * 0.18f, h * 0.12f)
+                    close()
+                }
+                drawPath(path, color = fillTint)
+                drawPath(path, color = lineTint, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f))
+            }
+
+            GeometryToolShape.SET_SQUARE_30_60 -> {
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.26f, h * 0.90f)
+                    lineTo(w * 0.62f, h * 0.90f)
+                    lineTo(w * 0.26f, h * 0.08f)
+                    close()
+                }
+                drawPath(path, color = fillTint)
+                drawPath(path, color = lineTint, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f))
+            }
+
+            GeometryToolShape.COMPASS -> {
+                val topX = w * 0.50f
+                val topY = h * 0.18f
+                drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY - 4f), androidx.compose.ui.geometry.Offset(topX, topY + 2f), strokeWidth = 2.8f)
+                drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY), androidx.compose.ui.geometry.Offset(w * 0.26f, h * 0.88f), strokeWidth = 2.5f)
+                drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY), androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.88f), strokeWidth = 2.5f)
+                drawCircle(accentColor, radius = 3.2f, center = androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.88f))
+            }
         }
     }
 }

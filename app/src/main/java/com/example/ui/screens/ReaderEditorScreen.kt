@@ -295,6 +295,10 @@ fun ReaderEditorScreen(
     val autoShapeSnapEnabled by viewModel.autoShapeSnapEnabled.collectAsStateWithLifecycle()
     val rulerOverlayVisible by viewModel.rulerOverlayVisible.collectAsStateWithLifecycle()
     val rulerAngleDeg by viewModel.rulerAngleDeg.collectAsStateWithLifecycle()
+    val geometryShape by viewModel.geometryShape.collectAsStateWithLifecycle()
+    val rulerUnit by viewModel.rulerUnit.collectAsStateWithLifecycle()
+    val rulerTransparency by viewModel.rulerTransparency.collectAsStateWithLifecycle()
+    val rulerScale by viewModel.rulerScale.collectAsStateWithLifecycle()
     val laserPointerEnabled by viewModel.laserPointerEnabled.collectAsStateWithLifecycle()
     val activePencilGrade by viewModel.activePencilGrade.collectAsStateWithLifecycle()
 
@@ -368,6 +372,7 @@ fun ReaderEditorScreen(
     var isEditorDockExpanded by remember { mutableStateOf(document?.category == DocumentCategory.NOTEBOOK.name) }
     var showStrokeSliders by remember { mutableStateOf(false) }
     var showNotepadProSheet by remember { mutableStateOf(false) }
+    var showGeometryEditorDialog by remember { mutableStateOf(false) }
     // Landscape-only side preference: default = Nav Rail on Left, Pen/Pencil/Color Editor Rail on Right (1-tap swappable!)
     var landscapeEditorOnRight by remember { mutableStateOf(true) }
 
@@ -887,7 +892,7 @@ fun ReaderEditorScreen(
         showFlattenDialog || showPageLinesPickerSheet || showStampConfigDialog ||
         showSignatureDialog || showToolEditorSheet || pendingTextOrStickyInsert != null || pendingTextLineEdit != null ||
         editingStickyNoteAnn != null || editingStampAnn != null || editingSignatureAnn != null ||
-        showExitSaveCopyDialog || showNotepadProSheet || showSplitPdfPicker || showClipboardHistorySheet
+        showExitSaveCopyDialog || showNotepadProSheet || showGeometryEditorDialog || showSplitPdfPicker || showClipboardHistorySheet
     val latestAnyModalOpen by rememberUpdatedState(anyModalOpen)
     val latestIsLocked by rememberUpdatedState(isFullScreenLocked)
     val holdMoveSlopPx = remember(density) { with(density) { 22.dp.toPx() } }
@@ -898,7 +903,7 @@ fun ReaderEditorScreen(
             .background(readerBgColor)
             .pointerInput(holdMoveSlopPx) {
                 val holdTotalMs = 4000L
-                val indicatorDelayMs = 400L
+                val indicatorDelayMs = 680L
                 awaitPointerEventScope {
                     var holdJob: Job? = null
                     while (true) {
@@ -1088,6 +1093,13 @@ fun ReaderEditorScreen(
                         autoCleanHandwritingEnabled = autoCleanHandwritingEnabled,
                         rulerOverlayVisible = rulerOverlayVisible,
                         rulerAngleDeg = rulerAngleDeg,
+                        geometryShape = geometryShape,
+                        rulerUnit = rulerUnit,
+                        rulerTransparency = rulerTransparency,
+                        rulerScale = rulerScale,
+                        onRulerAngleChange = { viewModel.setRulerAngle(it) },
+                        onRulerScaleChange = { viewModel.setRulerScale(it) },
+                        onLongPressGeometryTool = { showGeometryEditorDialog = true },
                         laserPointerEnabled = laserPointerEnabled,
                         selectedPdfRegionRect = selectedPdfRegionRect,
                         isTapToPasteArmed = isTapToPasteArmed,
@@ -1234,6 +1246,13 @@ fun ReaderEditorScreen(
                                     autoCleanEnabled = autoCleanHandwritingEnabled,
                                     rulerOverlayVisible = rulerOverlayVisible,
                                     rulerAngleDeg = rulerAngleDeg,
+                                    geometryShape = geometryShape,
+                                    rulerUnit = rulerUnit,
+                                    rulerTransparency = rulerTransparency,
+                                    rulerScale = rulerScale,
+                                    onRulerAngleChange = { viewModel.setRulerAngle(it) },
+                                    onRulerScaleChange = { viewModel.setRulerScale(it) },
+                                    onLongPressGeometryTool = { showGeometryEditorDialog = true },
                                     laserPointerEnabled = laserPointerEnabled,
                                     onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                     isInfiniteCanvas = isNotebookDoc,
@@ -1321,6 +1340,13 @@ fun ReaderEditorScreen(
                                     autoCleanEnabled = autoCleanHandwritingEnabled,
                                     rulerOverlayVisible = rulerOverlayVisible,
                                     rulerAngleDeg = rulerAngleDeg,
+                                    geometryShape = geometryShape,
+                                    rulerUnit = rulerUnit,
+                                    rulerTransparency = rulerTransparency,
+                                    rulerScale = rulerScale,
+                                    onRulerAngleChange = { viewModel.setRulerAngle(it) },
+                                    onRulerScaleChange = { viewModel.setRulerScale(it) },
+                                    onLongPressGeometryTool = { showGeometryEditorDialog = true },
                                     laserPointerEnabled = laserPointerEnabled,
                                     onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                     isInfiniteCanvas = isNotebookDoc,
@@ -1444,6 +1470,13 @@ fun ReaderEditorScreen(
                                 autoCleanEnabled = autoCleanHandwritingEnabled,
                                 rulerOverlayVisible = rulerOverlayVisible,
                                 rulerAngleDeg = rulerAngleDeg,
+                                geometryShape = geometryShape,
+                                rulerUnit = rulerUnit,
+                                rulerTransparency = rulerTransparency,
+                                rulerScale = rulerScale,
+                                onRulerAngleChange = { viewModel.setRulerAngle(it) },
+                                onRulerScaleChange = { viewModel.setRulerScale(it) },
+                                onLongPressGeometryTool = { showGeometryEditorDialog = true },
                                 laserPointerEnabled = laserPointerEnabled,
                                 onCommitAutoCleanStroke = { ann, pts -> viewModel.submitAutoCleanStroke(ann, pts) },
                                 isDoublePageSpread = effectiveDoubleSpread,
@@ -1680,6 +1713,7 @@ fun ReaderEditorScreen(
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraight = { viewModel.toggleAutoStraightHighlight() },
                 onToggleRuler = { viewModel.toggleRulerOverlay() },
+                onOpenGeometryEditor = { showGeometryEditorDialog = true },
                 onOpenProPadSheet = { showNotepadProSheet = true },
                 onUndo = { viewModel.undoAnnotation() },
                 onRedo = { viewModel.redoAnnotation() },
@@ -3552,6 +3586,8 @@ fun ReaderEditorScreen(
             autoShapeSnap = autoShapeSnapEnabled,
             rulerOverlayVisible = rulerOverlayVisible,
             rulerAngleDeg = rulerAngleDeg,
+            geometryShape = geometryShape,
+            rulerUnit = rulerUnit,
             laserPointerEnabled = laserPointerEnabled,
             isNotebook = document.category == DocumentCategory.NOTEBOOK.name,
             onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
@@ -3560,6 +3596,7 @@ fun ReaderEditorScreen(
             onToggleAutoShapeSnap = { viewModel.toggleAutoShapeSnap() },
             onToggleRuler = { viewModel.toggleRulerOverlay() },
             onSelectRulerAngle = { viewModel.setRulerAngle(it) },
+            onOpenGeometryEditor = { showGeometryEditorDialog = true },
             onToggleLaserPointer = { viewModel.toggleLaserPointer() },
             onAlignHandwritingSamsung = { viewModel.alignCurrentPageHandwriting() },
             onInsertMathNotesResult = { solved -> viewModel.insertCleanTypedNoteBlock(solved, isChecklist = false) },
@@ -3567,6 +3604,27 @@ fun ReaderEditorScreen(
             onLaunchVoiceDictation = { launchVoiceDictation() },
             onAddNotebookPage = { viewModel.addPageToActiveNotebook() },
             onDismiss = { showNotepadProSheet = false }
+        )
+    }
+
+    // 16. Interactive 3D Geometry Box & Calibrated Ruler Editor (opened via touch & hold on Ruler/Protractor/Triangles/Compass)
+    if (showGeometryEditorDialog) {
+        GeometryBoxEditorDialog(
+            activeShape = geometryShape,
+            activeUnit = rulerUnit,
+            transparency = rulerTransparency,
+            scale = rulerScale,
+            angleDeg = rulerAngleDeg,
+            onSelectShape = { viewModel.setGeometryShape(it) },
+            onSelectUnit = { viewModel.setRulerUnit(it) },
+            onTransparencyChange = { viewModel.setRulerTransparency(it) },
+            onScaleChange = { viewModel.setRulerScale(it) },
+            onAngleChange = { viewModel.setRulerAngle(it) },
+            onResetTransform = { viewModel.resetGeometryTransform() },
+            onHideTool = {
+                if (rulerOverlayVisible) viewModel.toggleRulerOverlay()
+            },
+            onDismiss = { showGeometryEditorDialog = false }
         )
     }
 }

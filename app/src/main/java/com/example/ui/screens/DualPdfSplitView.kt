@@ -75,7 +75,9 @@ import com.example.core.database.NormalizedPoint
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.PencilGrade
 import com.example.core.database.UserSettingsState
+import com.example.editor.GeometryToolShape
 import com.example.editor.PdfAnnotationCanvas
+import com.example.editor.RulerMeasureUnit
 import com.example.pdf.engine.PositionedTextLine
 import com.example.viewmodel.FolioViewModel
 import com.example.viewmodel.SplitPdfPane
@@ -112,6 +114,13 @@ fun DualPdfSplitStage(
     autoCleanHandwritingEnabled: Boolean,
     rulerOverlayVisible: Boolean,
     rulerAngleDeg: Float,
+    geometryShape: GeometryToolShape = GeometryToolShape.RULER,
+    rulerUnit: RulerMeasureUnit = RulerMeasureUnit.CM,
+    rulerTransparency: Float = 0.28f,
+    rulerScale: Float = 1.0f,
+    onRulerAngleChange: (Float) -> Unit = {},
+    onRulerScaleChange: (Float) -> Unit = {},
+    onLongPressGeometryTool: () -> Unit = {},
     laserPointerEnabled: Boolean,
     selectedPdfRegionRect: RectF?,
     isTapToPasteArmed: Boolean,
@@ -155,6 +164,13 @@ fun DualPdfSplitStage(
             autoCleanHandwritingEnabled = autoCleanHandwritingEnabled,
             rulerOverlayVisible = rulerOverlayVisible,
             rulerAngleDeg = rulerAngleDeg,
+            geometryShape = geometryShape,
+            rulerUnit = rulerUnit,
+            rulerTransparency = rulerTransparency,
+            rulerScale = rulerScale,
+            onRulerAngleChange = onRulerAngleChange,
+            onRulerScaleChange = onRulerScaleChange,
+            onLongPressGeometryTool = onLongPressGeometryTool,
             laserPointerEnabled = laserPointerEnabled,
             selectedPdfRegionRect = if (activeSplitPane == SplitPdfPane.PRIMARY) selectedPdfRegionRect else null,
             isTapToPasteArmed = isTapToPasteArmed,
@@ -339,6 +355,13 @@ fun DualPdfSplitStage(
                         autoCleanHandwritingEnabled = autoCleanHandwritingEnabled,
                         rulerOverlayVisible = rulerOverlayVisible,
                         rulerAngleDeg = rulerAngleDeg,
+                        geometryShape = geometryShape,
+                        rulerUnit = rulerUnit,
+                        rulerTransparency = rulerTransparency,
+                        rulerScale = rulerScale,
+                        onRulerAngleChange = onRulerAngleChange,
+                        onRulerScaleChange = onRulerScaleChange,
+                        onLongPressGeometryTool = onLongPressGeometryTool,
                         laserPointerEnabled = laserPointerEnabled,
                         selectedPdfRegionRect = if (activeSplitPane == SplitPdfPane.SECONDARY) selectedPdfRegionRect else null,
                         isTapToPasteArmed = isTapToPasteArmed,
@@ -396,6 +419,13 @@ private fun SplitSinglePdfPane(
     autoCleanHandwritingEnabled: Boolean,
     rulerOverlayVisible: Boolean,
     rulerAngleDeg: Float,
+    geometryShape: GeometryToolShape = GeometryToolShape.RULER,
+    rulerUnit: RulerMeasureUnit = RulerMeasureUnit.CM,
+    rulerTransparency: Float = 0.28f,
+    rulerScale: Float = 1.0f,
+    onRulerAngleChange: (Float) -> Unit = {},
+    onRulerScaleChange: (Float) -> Unit = {},
+    onLongPressGeometryTool: () -> Unit = {},
     laserPointerEnabled: Boolean,
     selectedPdfRegionRect: RectF?,
     isTapToPasteArmed: Boolean,
@@ -524,6 +554,13 @@ private fun SplitSinglePdfPane(
             autoCleanEnabled = autoCleanHandwritingEnabled,
             rulerOverlayVisible = if (isFocused) rulerOverlayVisible else false,
             rulerAngleDeg = rulerAngleDeg,
+            geometryShape = geometryShape,
+            rulerUnit = rulerUnit,
+            rulerTransparency = rulerTransparency,
+            rulerScale = rulerScale,
+            onRulerAngleChange = onRulerAngleChange,
+            onRulerScaleChange = onRulerScaleChange,
+            onLongPressGeometryTool = onLongPressGeometryTool,
             laserPointerEnabled = if (isFocused) laserPointerEnabled else false,
             onCommitAutoCleanStroke = { ann, pts ->
                 onFocusPane()

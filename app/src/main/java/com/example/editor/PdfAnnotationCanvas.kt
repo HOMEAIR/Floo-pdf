@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -854,6 +857,13 @@ fun PdfAnnotationCanvas(
     autoCleanEnabled: Boolean = false,
     rulerOverlayVisible: Boolean = false,
     rulerAngleDeg: Float = 0f,
+    geometryShape: GeometryToolShape = GeometryToolShape.RULER,
+    rulerUnit: RulerMeasureUnit = RulerMeasureUnit.CM,
+    rulerTransparency: Float = 0.28f,
+    rulerScale: Float = 1.0f,
+    onRulerAngleChange: (Float) -> Unit = {},
+    onRulerScaleChange: (Float) -> Unit = {},
+    onLongPressGeometryTool: () -> Unit = {},
     laserPointerEnabled: Boolean = false,
     onCommitAutoCleanStroke: ((AnnotationEntity, List<TimedInkPoint>) -> Unit)? = null,
     isDoublePageSpread: Boolean = false,
@@ -977,6 +987,13 @@ fun PdfAnnotationCanvas(
     val latestAutoCleanEnabled by rememberUpdatedState(autoCleanEnabled)
     val latestRulerVisible by rememberUpdatedState(rulerOverlayVisible)
     val latestRulerAngleDeg by rememberUpdatedState(rulerAngleDeg)
+    val latestGeometryShape by rememberUpdatedState(geometryShape)
+    val latestRulerUnit by rememberUpdatedState(rulerUnit)
+    val latestRulerTransparency by rememberUpdatedState(rulerTransparency)
+    val latestRulerScale by rememberUpdatedState(rulerScale)
+    val latestOnRulerAngleChange by rememberUpdatedState(onRulerAngleChange)
+    val latestOnRulerScaleChange by rememberUpdatedState(onRulerScaleChange)
+    val latestOnLongPressGeometryTool by rememberUpdatedState(onLongPressGeometryTool)
     val latestLaserPointerEnabled by rememberUpdatedState(laserPointerEnabled)
     val latestIsInfiniteCanvas by rememberUpdatedState(isInfiniteCanvas)
     val latestOnTurnNextPage by rememberUpdatedState(onTurnNextPage)
@@ -999,6 +1016,9 @@ fun PdfAnnotationCanvas(
     var liveStrokeDrawVersion by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val catmullScratch = remember { ArrayList<NormalizedPoint>(16) }
     val paintCache = remember { CanvasPaintCache() }
+    val geometryPaintCache = remember { GeometryBoxPaintCache() }
+    var activeSnapEdgeTag by remember { mutableIntStateOf(-1) }
+    var liveGeometryMeasureBadge by remember { mutableStateOf<String?>(null) }
     var predictedLiveTipNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     var isDrawingLive by remember { mutableStateOf(false) }
     var liveToolOverride by remember { mutableStateOf<AnnotationToolType?>(null) }
@@ -1564,37 +1584,164 @@ fun PdfAnnotationCanvas(
         }
     }
 
-    // Ruler coordinate math helpers (in page-space pixels so 0°/30°/45°/90° angles are geometrically exact)
-    fun rulerLocalCoordsPx(normPt: NormalizedPoint): Pair<Float, Float> {
-        val px = normPt.x * pageRectWidth
-        val py = normPt.y * pageRectHeight
-        val rcx = rulerCenterXNorm * pageRectWidth
-        val rcy = rulerCenterYNorm * pageRectHeight
-        val rad = Math.toRadians(latestRulerAngleDeg.toDouble())
-        val cosA = cos(rad).toFloat()
-        val sinA = sin(rad).toFloat()
-        val dx = px - rcx
-        val dy = py - rcy
-        val along = dx * cosA + dy * sinA
-        val perp = -dx * sinA + dy * cosA
-        return along to perp
+    fun currentGeometryMetrics(): GeometryMetrics {
+        return GeometryBoxPhysics.computeMetrics(
+            shape = latestGeometryShape,
+            centerXNorm = rulerCenterXNorm,
+            centerYNorm = rulerCenterYNorm,
+            angleDeg = latestRulerAngleDeg,
+            scale = latestRulerScale,
+            pageW = pageRectWidth.coerceAtLeast(1f),
+            pageH = pageRectHeight.coerceAtLeast(1f),
+            zoomScale = scaleAnim.value
+        )
     }
 
-    fun projectOntoRulerTopEdge(normPt: NormalizedPoint): NormalizedPoint {
-        val (along, _) = rulerLocalCoordsPx(normPt)
-        val rulerHalfThicknessPx = (pageRectWidth * 0.044f).coerceIn(22f, 44f)
-        val rcx = rulerCenterXNorm * pageRectWidth
-        val rcy = rulerCenterYNorm * pageRectHeight
-        val rad = Math.toRadians(latestRulerAngleDeg.toDouble())
-        val cosA = cos(rad).toFloat()
-        val sinA = sin(rad).toFloat()
-        // Top edge sits at perp = -rulerHalfThicknessPx
-        val snapPx = rcx + along * cosA - (-rulerHalfThicknessPx) * sinA
-        val snapPy = rcy + along * sinA + (-rulerHalfThicknessPx) * cosA
-        return normPt.copy(
-            x = (snapPx / pageRectWidth.coerceAtLeast(1f)).coerceIn(0.005f, 0.995f),
-            y = (snapPy / pageRectHeight.coerceAtLeast(1f)).coerceIn(0.005f, 0.995f)
+    suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.handleGeometryToolManipulateIfHit(
+        down: androidx.compose.ui.input.pointer.PointerInputChange,
+        isInkDrawingTool: Boolean
+    ): Boolean {
+        if (!latestRulerVisible) return false
+        val startNorm = screenToNormalizedPage(down.position)
+        val px = startNorm.x * pageRectWidth
+        val py = startNorm.y * pageRectHeight
+        val startMetrics = currentGeometryMetrics()
+        val hit = GeometryBoxPhysics.hitTest(
+            shape = latestGeometryShape,
+            px = px,
+            py = py,
+            m = startMetrics,
+            isInkDrawingTool = isInkDrawingTool
         )
+        if (hit == GeometryHitTarget.NONE || hit == GeometryHitTarget.COMPASS_DRAW_NIB) {
+            return false
+        }
+
+        down.consume()
+        var openedEditorOnHold = false
+        var prevNorm = startNorm
+        val startDistFromCenter = hypot(px - startMetrics.cx, py - startMetrics.cy).coerceAtLeast(16f)
+        val startAngleFromCenterDeg = Math.toDegrees(atan2((py - startMetrics.cy).toDouble(), (px - startMetrics.cx).toDouble())).toFloat()
+        val startToolAngleDeg = latestRulerAngleDeg
+        val startToolScale = latestRulerScale
+        var activeHit = hit
+        var twoFingerScale = latestRulerScale
+        var twoFingerAngle = latestRulerAngleDeg
+        var lastCardinalTickDeg = -999f
+
+        val longPressJob = scope.launch {
+            delay(390L)
+            openedEditorOnHold = true
+            soundEngine.triggerHaptic(18L, 110)
+            latestOnLongPressGeometryTool()
+        }
+
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.filter { it.pressed }
+            if (pressed.isEmpty()) {
+                longPressJob.cancel()
+                event.changes.forEach { it.consume() }
+                break
+            }
+            if (openedEditorOnHold) {
+                event.changes.forEach { it.consume() }
+                continue
+            }
+            if (pressed.size >= 2) {
+                longPressJob.cancel()
+                latestBoostRefreshRate()
+                val zDelta = event.calculateZoom()
+                val rDelta = event.calculateRotation()
+                val pDelta = event.calculatePan()
+                twoFingerScale = (twoFingerScale * zDelta).coerceIn(0.45f, 2.60f)
+                twoFingerAngle = GeometryBoxPhysics.normalizeAngleDeg360(twoFingerAngle + rDelta)
+                latestOnRulerScaleChange(twoFingerScale)
+                latestOnRulerAngleChange(twoFingerAngle)
+
+                val minNormX = if (latestIsInfiniteCanvas) -50f else 0.02f
+                val maxNormX = if (latestIsInfiniteCanvas) 50f else 0.98f
+                val dnx = pDelta.x / (pageRectWidth.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))
+                val dny = pDelta.y / (pageRectHeight.coerceAtLeast(1f) * scaleAnim.value.coerceAtLeast(0.2f))
+                rulerCenterXNorm = (rulerCenterXNorm + dnx).coerceIn(minNormX, maxNormX)
+                rulerCenterYNorm = (rulerCenterYNorm + dny).coerceIn(minNormX, maxNormX)
+
+                // Subtle cardinal haptic tick at 0/45/90/180/270 without locking arbitrary angles
+                for (cardinal in floatArrayOf(0f, 45f, 90f, 135f, 180f, 225f, 270f, 315f)) {
+                    if (abs(twoFingerAngle - cardinal) <= 1.2f && abs(lastCardinalTickDeg - cardinal) > 5f) {
+                        lastCardinalTickDeg = cardinal
+                        soundEngine.triggerHaptic(6L, 45)
+                        break
+                    }
+                }
+                liveStrokeDrawVersion++
+                event.changes.forEach { it.consume() }
+                continue
+            }
+
+            val ch = pressed.first()
+            ch.consume()
+            val screenMove = hypot(ch.position.x - down.position.x, ch.position.y - down.position.y)
+            if (screenMove > 14f) {
+                longPressJob.cancel()
+            }
+            latestBoostRefreshRate()
+            val currNorm = screenToNormalizedPage(ch.position)
+            val currPx = currNorm.x * pageRectWidth
+            val currPy = currNorm.y * pageRectHeight
+
+            when (activeHit) {
+                GeometryHitTarget.BODY_TRANSLATE,
+                GeometryHitTarget.COMPASS_PIVOT -> {
+                    val minNorm = if (latestIsInfiniteCanvas) -50f else 0.02f
+                    val maxNorm = if (latestIsInfiniteCanvas) 50f else 0.98f
+                    rulerCenterXNorm = (rulerCenterXNorm + (currNorm.x - prevNorm.x)).coerceIn(minNorm, maxNorm)
+                    rulerCenterYNorm = (rulerCenterYNorm + (currNorm.y - prevNorm.y)).coerceIn(minNorm, maxNorm)
+                }
+
+                GeometryHitTarget.HANDLE_ROTATE_KNOB -> {
+                    val angleNow = Math.toDegrees(atan2((currPy - startMetrics.cy).toDouble(), (currPx - startMetrics.cx).toDouble())).toFloat()
+                    val nextAngle = GeometryBoxPhysics.normalizeAngleDeg360(startToolAngleDeg + (angleNow - startAngleFromCenterDeg))
+                    twoFingerAngle = nextAngle
+                    latestOnRulerAngleChange(nextAngle)
+                    for (cardinal in floatArrayOf(0f, 45f, 90f, 135f, 180f, 225f, 270f, 315f)) {
+                        if (abs(nextAngle - cardinal) <= 1.1f && abs(lastCardinalTickDeg - cardinal) > 5f) {
+                            lastCardinalTickDeg = cardinal
+                            soundEngine.triggerHaptic(6L, 45)
+                            break
+                        }
+                    }
+                }
+
+                GeometryHitTarget.HANDLE_RESIZE_ROTATE_RIGHT,
+                GeometryHitTarget.HANDLE_RESIZE_ROTATE_LEFT -> {
+                    val dx = currPx - startMetrics.cx
+                    val dy = currPy - startMetrics.cy
+                    val distNow = hypot(dx, dy).coerceAtLeast(14f)
+                    val angleNow = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                    val nextAngle = GeometryBoxPhysics.normalizeAngleDeg360(startToolAngleDeg + (angleNow - startAngleFromCenterDeg))
+                    val nextScale = (startToolScale * (distNow / startDistFromCenter)).coerceIn(0.45f, 2.60f)
+                    twoFingerAngle = nextAngle
+                    twoFingerScale = nextScale
+                    latestOnRulerAngleChange(nextAngle)
+                    latestOnRulerScaleChange(nextScale)
+                }
+
+                GeometryHitTarget.COMPASS_RADIUS_WHEEL -> {
+                    val distNow = hypot(currPx - startMetrics.cx, currPy - startMetrics.cy).coerceAtLeast(14f)
+                    val nextScale = (startToolScale * (distNow / startDistFromCenter)).coerceIn(0.45f, 2.60f)
+                    twoFingerScale = nextScale
+                    latestOnRulerScaleChange(nextScale)
+                }
+
+                else -> Unit
+            }
+
+            prevNorm = currNorm
+            liveStrokeDrawVersion++
+        }
+        longPressJob.cancel()
+        return true
     }
 
     val gestureModifier = if (laserPointerEnabled) {
@@ -1628,6 +1775,11 @@ fun PdfAnnotationCanvas(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 settleAnimJob?.cancel()
+
+                // Interactive 3D Geometry Box (Ruler / Protractor / Set Squares / Compass) works even in Read Mode!
+                if (handleGeometryToolManipulateIfHit(down = down, isInkDrawingTool = false)) {
+                    return@awaitEachGesture
+                }
 
                 val startPos = down.position
                 val velocityTracker = VelocityTracker()
@@ -2847,42 +2999,137 @@ fun PdfAnnotationCanvas(
                     return@awaitEachGesture
                 }
 
-                // Handle Interactive Ruler Dragging when user touches inside the ruler body
-                if (latestRulerVisible) {
-                    val (_, perpPx) = rulerLocalCoordsPx(startNorm)
-                    val rulerHalfThicknessPx = (pageRectWidth * 0.044f).coerceIn(22f, 44f)
-                    if (abs(perpPx) <= rulerHalfThicknessPx * 0.85f) {
-                        down.consume()
-                        var prevNorm = startNorm
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val ch = event.changes.firstOrNull() ?: break
-                            if (!ch.pressed) {
-                                ch.consume()
-                                break
-                            }
-                            ch.consume()
-                            latestBoostRefreshRate()
-                            val currNorm = screenToNormalizedPage(ch.position)
-                            rulerCenterXNorm = (rulerCenterXNorm + (currNorm.x - prevNorm.x)).coerceIn(0.10f, 0.90f)
-                            rulerCenterYNorm = (rulerCenterYNorm + (currNorm.y - prevNorm.y)).coerceIn(0.08f, 0.92f)
-                            prevNorm = currNorm
-                        }
-                        return@awaitEachGesture
-                    }
+                // Handle Interactive 3D Geometry Box manipulation (drag, 360° rotate, resize, or 390ms hold for Editor)
+                if (handleGeometryToolManipulateIfHit(
+                        down = down,
+                        isInkDrawingTool = effectiveTool.isFreehandInkTool || effectiveTool == AnnotationToolType.UNDERLINE
+                    )
+                ) {
+                    return@awaitEachGesture
                 }
 
-                // Check if stroke starts magnetically near the top edge of the visible Ruler
-                val snapToRulerEdge = latestRulerVisible &&
-                    (effectiveTool.isFreehandInkTool || effectiveTool == AnnotationToolType.UNDERLINE) && run {
-                    val (_, perpPx) = rulerLocalCoordsPx(startNorm)
-                    val rulerHalfThicknessPx = (pageRectWidth * 0.044f).coerceIn(22f, 44f)
-                    perpPx in -(rulerHalfThicknessPx + 42f)..-(rulerHalfThicknessPx * 0.75f)
+                // Handle Compass 1-Finger Arc / Circle Drawing when Pen/Pencil/Highlighter grabs the Compass Pencil Nib!
+                val compassCheckMetrics = if (latestRulerVisible && latestGeometryShape == GeometryToolShape.COMPASS && effectiveTool.isFreehandInkTool) {
+                    currentGeometryMetrics()
+                } else null
+                if (compassCheckMetrics != null &&
+                    GeometryBoxPhysics.hitTest(
+                        shape = GeometryToolShape.COMPASS,
+                        px = startNorm.x * pageRectWidth,
+                        py = startNorm.y * pageRectHeight,
+                        m = compassCheckMetrics,
+                        isInkDrawingTool = true
+                    ) == GeometryHitTarget.COMPASS_DRAW_NIB
+                ) {
+                    down.consume()
+                    val pivotX = compassCheckMetrics.cx
+                    val pivotY = compassCheckMetrics.cy
+                    val radiusPx = compassCheckMetrics.compassRadius
+                    var prevTheta = Math.toRadians(latestRulerAngleDeg.toDouble()).toFloat()
+                    var totalSweepRad = 0f
+                    val startPt = NormalizedPoint(
+                        x = ((pivotX + radiusPx * cos(prevTheta)) / pageRectWidth.coerceAtLeast(1f)),
+                        y = ((pivotY + radiusPx * sin(prevTheta)) / pageRectHeight.coerceAtLeast(1f)),
+                        pressure = 0.68f
+                    )
+                    livePoints.clear()
+                    livePoints.add(startPt)
+                    isDrawingLive = true
+                    liveGeometryMeasureBadge = "r=${GeometryBoxPhysics.formatMeasurement(radiusPx, latestRulerUnit, pageRectWidth, latestActiveSpread)} · 0°"
+                    liveStrokeDrawVersion++
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val active = event.changes.filter { it.pressed }
+                        if (active.isEmpty()) {
+                            event.changes.forEach { it.consume() }
+                            break
+                        }
+                        val ch = active.first()
+                        ch.consume()
+                        latestBoostRefreshRate()
+                        val curNorm = screenToNormalizedPage(ch.position)
+                        val curPx = curNorm.x * pageRectWidth
+                        val curPy = curNorm.y * pageRectHeight
+                        val nextTheta = atan2(curPy - pivotY, curPx - pivotX)
+                        var delta = nextTheta - prevTheta
+                        while (delta > PI.toFloat()) delta -= (2.0 * PI).toFloat()
+                        while (delta < -PI.toFloat()) delta += (2.0 * PI).toFloat()
+
+                        if (abs(delta) > 0.002f) {
+                            val steps = (abs(delta) / 0.032f).toInt().coerceIn(1, 24)
+                            for (s in 1..steps) {
+                                val t = prevTheta + delta * (s.toFloat() / steps)
+                                val sx = pivotX + radiusPx * cos(t)
+                                val sy = pivotY + radiusPx * sin(t)
+                                livePoints.add(
+                                    NormalizedPoint(
+                                        x = (sx / pageRectWidth.coerceAtLeast(1f)),
+                                        y = (sy / pageRectHeight.coerceAtLeast(1f)),
+                                        pressure = 0.68f
+                                    )
+                                )
+                            }
+                            totalSweepRad += delta
+                            prevTheta = nextTheta
+                            latestOnRulerAngleChange(GeometryBoxPhysics.normalizeAngleDeg360(Math.toDegrees(nextTheta.toDouble()).toFloat()))
+                            val sweepDeg = abs(Math.toDegrees(totalSweepRad.toDouble())).roundToInt()
+                            liveGeometryMeasureBadge = "r=${GeometryBoxPhysics.formatMeasurement(radiusPx, latestRulerUnit, pageRectWidth, latestActiveSpread)} · ${sweepDeg}°"
+                            liveStrokeDrawVersion++
+                        }
+                    }
+
+                    liveGeometryMeasureBadge = null
+                    if (livePoints.size >= 3) {
+                        val arcAnnotation = AnnotationEntity(
+                            documentId = documentId,
+                            pageIndex = pageIndex,
+                            toolType = effectiveTool.name,
+                            colorArgb = activeColorArgb,
+                            strokeWidth = activeStrokeWidth,
+                            opacity = activeOpacity.coerceIn(0.01f, 1.0f),
+                            pointsEncoded = NormalizedPoint.encodeList(livePoints.toList()),
+                            textContent = if (effectiveTool == AnnotationToolType.PENCIL) latestActivePencilGrade.encodeTag() else ""
+                        )
+                        val mappedArc = fromSpreadToPageAnnotation(arcAnnotation, latestActiveSpread, pageIndex, latestRightPageIndex)
+                        pendingCommittedAnnotations.add(mappedArc.copy(id = -System.nanoTime()))
+                        isDrawingLive = false
+                        latestOnCommitAnnotation(mappedArc)
+                    } else {
+                        isDrawingLive = false
+                    }
+                    livePoints.clear()
+                    liveStrokeDrawVersion++
+                    return@awaitEachGesture
                 }
+
+                // Check if stroke starts magnetically near any active Geometry Box edge (Ruler top/bottom, Protractor base/arc, or Triangle 3 sides)
+                val geomSnapMetrics = if (latestRulerVisible &&
+                    (effectiveTool.isFreehandInkTool || effectiveTool == AnnotationToolType.UNDERLINE)
+                ) currentGeometryMetrics() else null
+                val snapBandPx = (30f / scaleAnim.value.coerceAtLeast(0.25f)).coerceIn(12f, 56f)
+                val initialSnap = if (geomSnapMetrics != null) {
+                    GeometryBoxPhysics.findSnapProjection(
+                        shape = latestGeometryShape,
+                        px = startNorm.x * pageRectWidth,
+                        py = startNorm.y * pageRectHeight,
+                        m = geomSnapMetrics,
+                        edgeBandPx = snapBandPx
+                    )
+                } else null
+                val snapToRulerEdge = initialSnap != null
+                val lockedSnapEdgeTag = initialSnap?.edgeTag ?: -1
+                val snapStartAlongPx = initialSnap?.distanceAlongEdgePx ?: 0f
+                activeSnapEdgeTag = lockedSnapEdgeTag
 
                 // Handle Ultra-Smooth 240Hz Hardware-Batched Freehand & Geometric Drawing + Redmi 360ms Hold-to-Shape Snap!
                 down.consume()
-                val initialPt = if (snapToRulerEdge) projectOntoRulerTopEdge(startNorm) else startNorm
+                val initialPt = if (initialSnap != null) {
+                    startNorm.copy(
+                        x = (initialSnap.snappedX / pageRectWidth.coerceAtLeast(1f)).coerceIn(0.002f, 0.998f),
+                        y = (initialSnap.snappedY / pageRectHeight.coerceAtLeast(1f)).coerceIn(0.002f, 0.998f)
+                    )
+                } else startNorm
                 val timedInkPoints = mutableListOf(TimedInkPoint(initialPt.x, initialPt.y, down.uptimeMillis))
                 livePoints.clear()
                 livePoints.add(initialPt)
@@ -2961,7 +3208,22 @@ fun PdfAnnotationCanvas(
                         val upChange = event.changes.firstOrNull()
                         if (upChange != null && !cancelledForPinch && !holdSwipeTurnTriggered && !shapeSnappedDuringHold && livePoints.isNotEmpty()) {
                             val rawUpScreenNorm = screenToNormalizedPage(upChange.position)
-                            val rawUpNorm = if (snapToRulerEdge) projectOntoRulerTopEdge(rawUpScreenNorm) else rawUpScreenNorm
+                            val rawUpNorm = if (snapToRulerEdge && geomSnapMetrics != null) {
+                                val snapUp = GeometryBoxPhysics.findSnapProjection(
+                                    shape = latestGeometryShape,
+                                    px = rawUpScreenNorm.x * pageRectWidth,
+                                    py = rawUpScreenNorm.y * pageRectHeight,
+                                    m = geomSnapMetrics,
+                                    edgeBandPx = snapBandPx,
+                                    lockedEdgeTag = lockedSnapEdgeTag
+                                )
+                                if (snapUp != null) {
+                                    rawUpScreenNorm.copy(
+                                        x = (snapUp.snappedX / pageRectWidth.coerceAtLeast(1f)).coerceIn(0.002f, 0.998f),
+                                        y = (snapUp.snappedY / pageRectHeight.coerceAtLeast(1f)).coerceIn(0.002f, 0.998f)
+                                    )
+                                } else rawUpScreenNorm
+                            } else rawUpScreenNorm
                             val lastIdx = livePoints.lastIndex
                             val prev = livePoints[lastIdx]
                             val upDist = hypot(rawUpNorm.x - prev.x, rawUpNorm.y - prev.y)
@@ -3134,7 +3396,30 @@ fun PdfAnnotationCanvas(
                     // Mutates plain ArrayList with ZERO Compose state notifications per historical point!
                     fun ingestDigitizerSample(samplePos: Offset, sampleTimeMs: Long, isFinalFrameSample: Boolean) {
                         val rawScreenNorm = screenToNormalizedPage(samplePos)
-                        val rawNorm = if (snapToRulerEdge) projectOntoRulerTopEdge(rawScreenNorm) else rawScreenNorm
+                        val rawNorm = if (snapToRulerEdge && geomSnapMetrics != null) {
+                            val snapPt = GeometryBoxPhysics.findSnapProjection(
+                                shape = latestGeometryShape,
+                                px = rawScreenNorm.x * pageRectWidth,
+                                py = rawScreenNorm.y * pageRectHeight,
+                                m = geomSnapMetrics,
+                                edgeBandPx = snapBandPx,
+                                lockedEdgeTag = lockedSnapEdgeTag
+                            )
+                            if (snapPt != null) {
+                                if (isFinalFrameSample) {
+                                    val deltaAlong = abs(snapPt.distanceAlongEdgePx - snapStartAlongPx)
+                                    liveGeometryMeasureBadge = if (latestGeometryShape == GeometryToolShape.PROTRACTOR && lockedSnapEdgeTag == 1) {
+                                        "${deltaAlong.roundToInt()}° arc"
+                                    } else {
+                                        GeometryBoxPhysics.formatMeasurement(deltaAlong, latestRulerUnit, pageRectWidth, latestActiveSpread)
+                                    }
+                                }
+                                rawScreenNorm.copy(
+                                    x = (snapPt.snappedX / pageRectWidth.coerceAtLeast(1f)).coerceIn(0.002f, 0.998f),
+                                    y = (snapPt.snappedY / pageRectHeight.coerceAtLeast(1f)).coerceIn(0.002f, 0.998f)
+                                )
+                            } else rawScreenNorm
+                        } else rawScreenNorm
                         val dtMs = (sampleTimeMs - lastTimeMs).coerceAtLeast(1L)
                         val dist = hypot(rawNorm.x - lastPt.x, rawNorm.y - lastPt.y)
                         val velocityNormPerMs = dist / dtMs.toFloat()
@@ -3233,6 +3518,8 @@ fun PdfAnnotationCanvas(
                 holdSnapJob?.cancel()
                 predictedLiveTipNorm = null
                 liveCursorNorm = null
+                activeSnapEdgeTag = -1
+                liveGeometryMeasureBadge = null
 
                 if (holdSwipeTurnTriggered || usedHoldSwipeInGesture) {
                     isDrawingLive = false
@@ -3890,43 +4177,31 @@ fun PdfAnnotationCanvas(
                         }
                     }
 
-                    // 5. Interactive Apple iPad / Samsung Notes Calibrated Ruler Overlay
+                    // 5. Interactive 3D Physical Geometry Box (Ruler, Protractor/Chhada, 45° & 30-60° Set Squares, Compass)
                     if (rulerOverlayVisible) {
-                        val rcx = rulerCenterXNorm * drawW
-                        val rcy = rulerCenterYNorm * drawH
-                        val rulerHalfLen = max(drawW, drawH) * 0.72f
-                        val rulerHalfH = (drawW * 0.044f).coerceIn(22f, 44f)
-                        canvas.save()
-                        canvas.translate(rcx, rcy)
-                        canvas.rotate(rulerAngleDeg)
-
-                        paintCache.reusableRectF.set(-rulerHalfLen, -rulerHalfH, rulerHalfLen, rulerHalfH)
-                        val rulerBorder = paintCache.rulerBorderPaint.apply {
-                            strokeWidth = 2.2f / currentLiveScale
-                        }
-                        val tickPaint = paintCache.rulerTickPaint.apply {
-                            strokeWidth = 1.6f / currentLiveScale
-                        }
-                        val angleTextPaint = paintCache.rulerTextPaint.apply {
-                            textSize = (rulerHalfH * 0.72f).coerceIn(14f, 24f)
-                        }
-
-                        canvas.drawRoundRect(paintCache.reusableRectF, 6f, 6f, paintCache.rulerFillPaint)
-                        canvas.drawRoundRect(paintCache.reusableRectF, 6f, 6f, rulerBorder)
-
-                        val stepPx = (drawW * 0.018f).coerceAtLeast(10f)
-                        var tickIdx = -40
-                        while (tickIdx <= 40) {
-                            val tx = tickIdx * stepPx
-                            if (tx in (-rulerHalfLen + 10f)..(rulerHalfLen - 10f)) {
-                                val isMajor = tickIdx % 5 == 0
-                                val tickLen = if (isMajor) rulerHalfH * 0.56f else rulerHalfH * 0.30f
-                                canvas.drawLine(tx, -rulerHalfH, tx, -rulerHalfH + tickLen, tickPaint)
-                            }
-                            tickIdx++
-                        }
-                        canvas.drawText("${rulerAngleDeg.toInt()}°", 0f, rulerHalfH * 0.42f, angleTextPaint)
-                        canvas.restore()
+                        val metrics = GeometryBoxPhysics.computeMetrics(
+                            shape = geometryShape,
+                            centerXNorm = rulerCenterXNorm,
+                            centerYNorm = rulerCenterYNorm,
+                            angleDeg = rulerAngleDeg,
+                            scale = rulerScale,
+                            pageW = drawW,
+                            pageH = drawH,
+                            zoomScale = currentLiveScale
+                        )
+                        GeometryBoxCanvasRenderer.drawGeometryTool(
+                            canvas = canvas,
+                            cache = geometryPaintCache,
+                            shape = geometryShape,
+                            unit = rulerUnit,
+                            transparency = rulerTransparency,
+                            m = metrics,
+                            pageWidthPx = drawW,
+                            zoomScale = currentLiveScale,
+                            isDoubleSpread = activeSpread,
+                            activeSnapEdgeTag = activeSnapEdgeTag,
+                            liveMeasureBadgeText = liveGeometryMeasureBadge
+                        )
                     }
 
                     // 6. Presentation Laser Pointer Glowing Fading Comet Trail

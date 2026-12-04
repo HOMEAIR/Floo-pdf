@@ -53,6 +53,9 @@ import com.example.editor.AutoCleanHandwritingEngine
 import com.example.editor.AutoCleanLanguageMode
 import com.example.editor.FolioClipboardItem
 import com.example.editor.FolioClipboardTransform
+import com.example.editor.GeometryBoxPhysics
+import com.example.editor.GeometryToolShape
+import com.example.editor.RulerMeasureUnit
 import com.example.editor.SamsungHandwritingAligner
 import com.example.editor.TimedInkPoint
 import com.example.editor.TimedInkStroke
@@ -339,6 +342,18 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _rulerAngleDeg = MutableStateFlow(0f)
     val rulerAngleDeg: StateFlow<Float> = _rulerAngleDeg.asStateFlow()
+
+    private val _geometryShape = MutableStateFlow(GeometryToolShape.RULER)
+    val geometryShape: StateFlow<GeometryToolShape> = _geometryShape.asStateFlow()
+
+    private val _rulerUnit = MutableStateFlow(RulerMeasureUnit.CM)
+    val rulerUnit: StateFlow<RulerMeasureUnit> = _rulerUnit.asStateFlow()
+
+    private val _rulerTransparency = MutableStateFlow(0.28f)
+    val rulerTransparency: StateFlow<Float> = _rulerTransparency.asStateFlow()
+
+    private val _rulerScale = MutableStateFlow(1.0f)
+    val rulerScale: StateFlow<Float> = _rulerScale.asStateFlow()
 
     private val _laserPointerEnabled = MutableStateFlow(false)
     val laserPointerEnabled: StateFlow<Boolean> = _laserPointerEnabled.asStateFlow()
@@ -1351,11 +1366,40 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         soundEngine.triggerHaptic(8L, 45)
         val next = !_rulerOverlayVisible.value
         _rulerOverlayVisible.value = next
-        showBanner(if (next) "Interactive Ruler ON (Drag ruler or draw along edge)" else "Ruler Hidden")
+        showBanner(if (next) "${_geometryShape.value.displayName} ON · Hold tool for Geometry Box & units" else "Geometry Tool Hidden")
     }
 
     fun setRulerAngle(deg: Float) {
-        _rulerAngleDeg.value = ((deg % 180f) + 180f) % 180f
+        _rulerAngleDeg.value = GeometryBoxPhysics.normalizeAngleDeg360(deg)
+    }
+
+    fun setGeometryShape(shape: GeometryToolShape) {
+        soundEngine.triggerHaptic(10L, 55)
+        _geometryShape.value = shape
+        if (!_rulerOverlayVisible.value) {
+            _rulerOverlayVisible.value = true
+        }
+        showBanner("${shape.displayName} selected")
+    }
+
+    fun setRulerUnit(unit: RulerMeasureUnit) {
+        soundEngine.triggerHaptic(8L, 45)
+        _rulerUnit.value = unit
+        showBanner("Unit: ${unit.label}")
+    }
+
+    fun setRulerTransparency(transparency: Float) {
+        _rulerTransparency.value = transparency.coerceIn(0.0f, 0.88f)
+    }
+
+    fun setRulerScale(scale: Float) {
+        _rulerScale.value = scale.coerceIn(0.45f, 2.60f)
+    }
+
+    fun resetGeometryTransform() {
+        soundEngine.triggerHaptic(10L, 55)
+        _rulerAngleDeg.value = 0f
+        _rulerScale.value = 1.0f
     }
 
     fun toggleLaserPointer() {
