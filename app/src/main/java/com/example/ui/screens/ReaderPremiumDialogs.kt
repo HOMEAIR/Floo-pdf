@@ -2964,7 +2964,7 @@ fun ToolEditorBottomPlate(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(0, 40, 75, 90, 95).forEach { pct ->
+                    listOf(0, 10, 40, 75, 90).forEach { pct ->
                         val sel = kotlin.math.abs(transparencyPct - pct) <= 2
                         Surface(
                             onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },

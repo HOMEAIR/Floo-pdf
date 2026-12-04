@@ -297,7 +297,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         AnnotationToolType.FOUNTAIN_PEN to 1.0f,
         AnnotationToolType.BRUSH_PEN to 0.95f,
         AnnotationToolType.PENCIL to 0.86f,
-        AnnotationToolType.HIGHLIGHTER to 0.10f, // 10% crystal-light ink density so text stays 100% readable!
+        AnnotationToolType.HIGHLIGHTER to 0.90f, // 10% transparency (90% opacity under MULTIPLY so text stays sharp!)
         AnnotationToolType.MARKER to 0.84f,
         AnnotationToolType.UNDERLINE to 0.92f
     )
@@ -1207,7 +1207,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         when (tool) {
             AnnotationToolType.HIGHLIGHTER -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 20.0f
-                _activeOpacity.value = (toolOpacities[tool] ?: 0.10f).coerceIn(0.01f, 1.0f)
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.90f).coerceIn(0.01f, 1.0f)
             }
             AnnotationToolType.MARKER -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 12.0f
@@ -2075,6 +2075,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val midY = (t + b) * 0.5f
         val strokeWidth = ((b - t) * 720f).coerceIn(14f, 44f)
         val hlColor = toolColors[AnnotationToolType.HIGHLIGHTER] ?: 0xFFFDE047.toInt()
+        val hlOpacity = (toolOpacities[AnnotationToolType.HIGHLIGHTER] ?: 0.90f).coerceIn(0.01f, 1.0f)
 
         if (!spreadActive) {
             commitAnnotation(
@@ -2084,7 +2085,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     toolType = AnnotationToolType.HIGHLIGHTER.name,
                     colorArgb = hlColor,
                     strokeWidth = strokeWidth,
-                    opacity = 0.10f,
+                    opacity = hlOpacity,
                     pointsEncoded = NormalizedPoint.encodeList(
                         listOf(NormalizedPoint(sl, midY, 1.0f), NormalizedPoint(sr, midY, 1.0f))
                     ),
@@ -2102,7 +2103,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         toolType = AnnotationToolType.HIGHLIGHTER.name,
                         colorArgb = hlColor,
                         strokeWidth = strokeWidth,
-                        opacity = 0.10f,
+                        opacity = hlOpacity,
                         pointsEncoded = NormalizedPoint.encodeList(
                             listOf(NormalizedPoint(ll, midY, 1.0f), NormalizedPoint(lr, midY, 1.0f))
                         ),
@@ -2120,7 +2121,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         toolType = AnnotationToolType.HIGHLIGHTER.name,
                         colorArgb = hlColor,
                         strokeWidth = strokeWidth,
-                        opacity = 0.10f,
+                        opacity = hlOpacity,
                         pointsEncoded = NormalizedPoint.encodeList(
                             listOf(NormalizedPoint(rl, midY, 1.0f), NormalizedPoint(rr, midY, 1.0f))
                         ),

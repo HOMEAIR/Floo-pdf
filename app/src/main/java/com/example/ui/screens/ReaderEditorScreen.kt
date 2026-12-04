@@ -4494,7 +4494,7 @@ private fun AnnotationEditorDock(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(0, 25, 50, 75, 95, 99).forEach { pct ->
+                                listOf(0, 10, 25, 50, 75, 95).forEach { pct ->
                                     val isSel = kotlin.math.abs(transparencyPct - pct) <= 2
                                     Surface(
                                         onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },
