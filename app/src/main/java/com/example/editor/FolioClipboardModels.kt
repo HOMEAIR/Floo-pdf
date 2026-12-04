@@ -224,7 +224,7 @@ object FolioClipboardTransform {
             pageIndex = targetPageIndex,
             toolType = AnnotationToolType.TEXT.name,
             colorArgb = colorArgb,
-            strokeWidth = 3.2f,
+            strokeWidth = 11.5f,
             opacity = 1.0f,
             pointsEncoded = NormalizedPoint.encodeList(
                 listOf(

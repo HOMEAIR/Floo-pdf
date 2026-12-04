@@ -2455,16 +2455,23 @@ fun PdfAnnotationCanvas(
                                 if (isObject) {
                                     val pts = ann.getPoints()
                                     if (pts.isNotEmpty()) {
-                                        val extraW = when (ann.toolType) {
-                                            AnnotationToolType.STAMP.name, AnnotationToolType.SIGNATURE.name -> 0.14f * ann.scaleFactor
-                                            AnnotationToolType.TEXT.name -> 0.45f * ann.scaleFactor
-                                            AnnotationToolType.STICKY_NOTE.name -> 0.18f * ann.scaleFactor
+                                        val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
+                                            pts.size >= 2 &&
+                                            TransparentAssetProcessor.isImageEncoded(ann.textContent)
+                                        val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
+                                            pts.size >= 2
+                                        val extraW = when {
+                                            is2PtImage || is2PtText -> 0f
+                                            ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name -> 0.14f * ann.scaleFactor
+                                            ann.toolType == AnnotationToolType.TEXT.name -> 0.45f * ann.scaleFactor
+                                            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.18f * ann.scaleFactor
                                             else -> 0f
                                         }
-                                        val extraH = when (ann.toolType) {
-                                            AnnotationToolType.STAMP.name, AnnotationToolType.SIGNATURE.name -> 0.07f * ann.scaleFactor
-                                            AnnotationToolType.TEXT.name -> 0.045f * ann.scaleFactor
-                                            AnnotationToolType.STICKY_NOTE.name -> 0.09f * ann.scaleFactor
+                                        val extraH = when {
+                                            is2PtImage || is2PtText -> 0f
+                                            ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name -> 0.07f * ann.scaleFactor
+                                            ann.toolType == AnnotationToolType.TEXT.name -> 0.045f * ann.scaleFactor
+                                            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.09f * ann.scaleFactor
                                             else -> 0f
                                         }
                                         val minX = pts.minOf { it.x } - rubberRadiusNormY

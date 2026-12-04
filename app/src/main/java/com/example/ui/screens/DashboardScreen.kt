@@ -2,10 +2,15 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -38,6 +44,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -84,9 +91,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
@@ -103,22 +107,36 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.R
 import com.example.converter.CompressMediaType
 import com.example.core.database.DocumentCategory
@@ -1723,38 +1741,207 @@ private fun DashboardBottomBar(
     currentSection: DashboardSection,
     onSelectSection: (DashboardSection) -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        // Luminous neon hairline separating bottom wave glow from the frosted glass nav bar
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.2.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFF00F0FF).copy(alpha = 0.70f),
-                            Color(0xFF3B82F6).copy(alpha = 0.65f),
-                            Color(0xFFA855F7).copy(alpha = 0.70f),
-                            Color(0xFFEC4899).copy(alpha = 0.65f)
+    val sections = DashboardSection.entries
+    val count = sections.size
+    val targetIdx = sections.indexOf(currentSection).coerceAtLeast(0)
+    val wheelAnim = remember { Animatable(targetIdx.toFloat()) }
+    val dialScope = rememberCoroutineScope()
+
+    LaunchedEffect(targetIdx) {
+        val currentMod = ((wheelAnim.value % count) + count) % count
+        var delta = targetIdx.toFloat() - currentMod
+        if (delta > count / 2f) delta -= count
+        if (delta < -count / 2f) delta += count
+        wheelAnim.animateTo(
+            targetValue = wheelAnim.value + delta,
+            animationSpec = spring(
+                dampingRatio = 0.74f,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
+    }
+
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.45f
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant
+    val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    val density = LocalDensity.current
+    val archRisePx = with(density) { 26.dp.toPx() }
+    val rimStrokePx = with(density) { 1.6.dp.toPx() }
+    val curveDropPerUnitSqPx = with(density) { 2.35.dp.toPx() }
+    val hubLiftPx = with(density) { 5.dp.toPx() }
+    val stageHeightDp = 92.dp
+    val itemSlotWidthDp = 54.dp
+
+    val curvyDialerShape = remember(archRisePx) {
+        GenericShape { size, _ ->
+            moveTo(0f, archRisePx)
+            cubicTo(
+                size.width * 0.24f, archRisePx * 0.72f,
+                size.width * 0.34f, 0f,
+                size.width * 0.50f, 0f
+            )
+            cubicTo(
+                size.width * 0.66f, 0f,
+                size.width * 0.76f, archRisePx * 0.72f,
+                size.width, archRisePx
+            )
+            lineTo(size.width, size.height)
+            lineTo(0f, size.height)
+            close()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 16.dp,
+                shape = curvyDialerShape,
+                ambientColor = Color.Black.copy(alpha = 0.25f),
+                spotColor = primaryColor.copy(alpha = 0.28f)
+            )
+            .clip(curvyDialerShape)
+            .background(
+                if (isDark) {
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF1F2633).copy(alpha = 0.94f),
+                            Color(0xFF12161F).copy(alpha = 0.96f)
                         )
                     )
+                } else {
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.94f),
+                            surfaceColor.copy(alpha = 0.92f),
+                            surfaceVariantColor.copy(alpha = 0.90f)
+                        )
+                    )
+                }
+            )
+    ) {
+        // Curvy Dialer Rim Glow + Subtle Rotary Tick Marks & Center Hub Ring
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
+            val rimPath = Path().apply {
+                moveTo(0f, archRisePx)
+                cubicTo(w * 0.24f, archRisePx * 0.72f, w * 0.34f, 0f, w * 0.50f, 0f)
+                cubicTo(w * 0.66f, 0f, w * 0.76f, archRisePx * 0.72f, w, archRisePx)
+            }
+            drawPath(
+                path = rimPath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFF00F0FF).copy(alpha = 0.58f),
+                        primaryColor.copy(alpha = 0.85f),
+                        Color(0xFFA855F7).copy(alpha = 0.82f),
+                        Color(0xFFEC4899).copy(alpha = 0.58f)
+                    )
+                ),
+                style = Stroke(width = rimStrokePx, cap = StrokeCap.Round)
+            )
+
+            // Rotary Dialer Radial Tick Arcs around outer dial curve
+            val tickCount = 24
+            for (t in 0..tickCount) {
+                val frac = (t.toFloat() / tickCount) * 2f - 1f // -1..1
+                val tx = w * 0.5f + frac * (w * 0.45f)
+                val curveY = (frac * frac) * archRisePx * 0.88f
+                val isMajor = t % 4 == 0
+                val tickLen = if (isMajor) 6.dp.toPx() else 3.5.dp.toPx()
+                drawLine(
+                    color = (if (isMajor) primaryColor else outlineColor).copy(alpha = if (isMajor) 0.26f else 0.14f),
+                    start = Offset(tx, curveY + 4.dp.toPx()),
+                    end = Offset(tx, curveY + 4.dp.toPx() + tickLen),
+                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                    cap = StrokeCap.Round
                 )
-        )
-        Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
+            }
+
+            // Soft Halo Ring behind the Middle Selected Dial Hub
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = if (isDark) 0.28f else 0.18f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.5f, 34.dp.toPx()),
+                    radius = 44.dp.toPx()
+                ),
+                radius = 44.dp.toPx(),
+                center = Offset(w * 0.5f, 34.dp.toPx())
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .height(stageHeightDp)
+                    .pointerInput(count) {
+                        var accumulatedPx = 0f
+                        val stepPx = (size.width.toFloat() / 7.2f).coerceAtLeast(36f)
+                        detectHorizontalDragGestures(
+                            onDragStart = { accumulatedPx = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                accumulatedPx += dragAmount
+                                val stepDelta = -dragAmount / stepPx
+                                dialScope.launch {
+                                    wheelAnim.snapTo(wheelAnim.value + stepDelta)
+                                }
+                            },
+                            onDragEnd = {
+                                val snappedIdx = (((wheelAnim.value.roundToInt() % count) + count) % count)
+                                val targetSection = sections[snappedIdx]
+                                if (targetSection != currentSection) {
+                                    onSelectSection(targetSection)
+                                } else {
+                                    dialScope.launch {
+                                        val nearest = wheelAnim.value.roundToInt().toFloat()
+                                        wheelAnim.animateTo(
+                                            targetValue = nearest,
+                                            animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMediumLow)
+                                        )
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                dialScope.launch {
+                                    wheelAnim.animateTo(
+                                        targetValue = targetIdx.toFloat(),
+                                        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMediumLow)
+                                    )
+                                }
+                            }
+                        )
+                    }
             ) {
-                DashboardSection.entries.forEach { section ->
+                val totalW = with(density) { maxWidth.toPx() }
+                val slotItemWPx = with(density) { itemSlotWidthDp.toPx() }
+                val maxHalfSpreadPx = (totalW * 0.5f - slotItemWPx * 0.52f).coerceAtLeast(90f)
+                val slotStepPx = maxHalfSpreadPx / 3.05f
+                val currentWheelPos = wheelAnim.value
+
+                sections.forEachIndexed { idx, section ->
+                    var slotOffset = ((idx - currentWheelPos) % count + count) % count
+                    if (slotOffset > count / 2f) slotOffset -= count
+                    val absOffset = abs(slotOffset)
+                    val isCenterFocus = absOffset < 0.42f
                     val selected = currentSection == section
+
                     val icon = when (section) {
                         DashboardSection.RECENT -> if (selected) Icons.Default.AutoStories else Icons.Outlined.PictureAsPdf
                         DashboardSection.ALL_PDFS -> if (selected) Icons.Default.PictureAsPdf else Icons.Outlined.PictureAsPdf
@@ -1769,38 +1956,107 @@ private fun DashboardBottomBar(
                         DashboardSection.COMPRESSOR -> "Shrink"
                         else -> section.title
                     }
+
+                    val centerXPx = totalW * 0.5f + slotOffset * slotStepPx
+                    val arcDropPx = (slotOffset * slotOffset) * curveDropPerUnitSqPx - if (isCenterFocus) hubLiftPx else 0f
+                    val topBasePx = with(density) { 10.dp.toPx() }
+                    val itemScale = if (isCenterFocus) 1.10f else (1.0f - 0.055f * absOffset).coerceIn(0.80f, 1.0f)
+                    val tiltDeg = slotOffset * 4.5f
+                    val alphaVal = (1.0f - 0.12f * absOffset).coerceIn(0.55f, 1.0f)
+
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .zIndex(10f - absOffset)
+                            .offset {
+                                IntOffset(
+                                    x = (centerXPx - slotItemWPx * 0.5f).roundToInt(),
+                                    y = (topBasePx + arcDropPx).roundToInt()
+                                )
+                            }
+                            .width(itemSlotWidthDp)
+                            .minimumInteractiveComponentSize()
+                            .graphicsLayer {
+                                scaleX = itemScale
+                                scaleY = itemScale
+                                rotationZ = tiltDeg
+                                alpha = alphaVal
+                            }
+                            .clip(RoundedCornerShape(18.dp))
                             .clickable { onSelectSection(section) }
-                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .padding(vertical = 2.dp)
                             .testTag("nav_tab_${section.name.lowercase()}")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f)
-                                    else Color.Transparent
+                        if (isCenterFocus || selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .shadow(
+                                        elevation = 8.dp,
+                                        shape = CircleShape,
+                                        ambientColor = primaryColor.copy(alpha = 0.4f),
+                                        spotColor = primaryColor.copy(alpha = 0.45f)
+                                    )
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(primaryColor, secondaryColor.copy(alpha = 0.92f))
+                                        )
+                                    )
+                                    .border(
+                                        width = 1.4.dp,
+                                        brush = Brush.linearGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.85f),
+                                                tertiaryColor.copy(alpha = 0.45f)
+                                            )
+                                        ),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = section.title,
+                                    tint = onPrimaryColor,
+                                    modifier = Modifier.size(21.dp)
                                 )
-                                .padding(horizontal = 10.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = section.title,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDark) {
+                                            Color(0xFF283142).copy(alpha = 0.62f)
+                                        } else {
+                                            primaryContainerColor.copy(alpha = 0.36f)
+                                        }
+                                    )
+                                    .border(
+                                        width = 0.7.dp,
+                                        color = outlineColor.copy(alpha = 0.22f),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = section.title,
+                                    tint = onSurfaceVariantColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         Text(
                             text = shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (isCenterFocus || selected) 10.5.sp else 9.sp
+                            ),
+                            fontWeight = if (isCenterFocus || selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isCenterFocus || selected) primaryColor else onSurfaceVariantColor,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
