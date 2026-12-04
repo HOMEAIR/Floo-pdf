@@ -196,31 +196,49 @@ fun PhysicalBookCurlView(
         if (forward && !latestCanTurnNext) return
         if (!forward && !latestCanTurnPrev) return
         pendingSingleTapJob?.cancel()
-        curlAnimJob?.cancel()
+        // If an earlier hold-swipe turn is mid-flight, finish landing it immediately so rapid
+        // consecutive swipes advance page -> page -> page seamlessly without dropping a turn!
+        val wasMidTurn = curlAnimJob?.isActive == true && isCurling
+        if (wasMidTurn) {
+            curlAnimJob?.cancel()
+            if (isTurningForward) {
+                finishTurnNextSeamless(isFast = true)
+            } else {
+                finishTurnPrevSeamless(isFast = true)
+            }
+        } else {
+            curlAnimJob?.cancel()
+        }
         boostRefreshRate()
 
-        val curBmp = pendingLandingBitmap ?: latestCurrentBitmap
-        val curRightBmp = pendingLandingRightBitmap ?: latestRightSpreadBitmap
         val resolvedAnchorY = if (swipeYNorm > 0.5f) 1f else 0f
-        isTurningForward = forward
-        anchorCornerY = resolvedAnchorY
-
-        if (forward) {
-            curlTopBitmap = curBmp
-            curlRightBitmap = curRightBmp
-            curlUnderBitmap = latestNextBitmap
-            curlUnderRightBitmap = latestNextRightSpreadBitmap
-        } else {
-            curlTopBitmap = latestPrevBitmap
-            curlRightBitmap = latestPrevRightSpreadBitmap
-            curlUnderBitmap = curBmp
-            curlUnderRightBitmap = curRightBmp
-        }
-
-        val swipeSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 165f)
-        val swipeSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 145f)
+        val swipeSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 185f)
+        val swipeSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 165f)
 
         curlAnimJob = scope.launch {
+            if (wasMidTurn) {
+                // Allow 1 frame for ViewModel page state & next/prev bitmaps to advance
+                delay(18L)
+                if (forward && !latestCanTurnNext) return@launch
+                if (!forward && !latestCanTurnPrev) return@launch
+            }
+            val curBmp = pendingLandingBitmap ?: latestCurrentBitmap
+            val curRightBmp = pendingLandingRightBitmap ?: latestRightSpreadBitmap
+            isTurningForward = forward
+            anchorCornerY = resolvedAnchorY
+
+            if (forward) {
+                curlTopBitmap = curBmp
+                curlRightBitmap = curRightBmp
+                curlUnderBitmap = latestNextBitmap
+                curlUnderRightBitmap = latestNextRightSpreadBitmap
+            } else {
+                curlTopBitmap = latestPrevBitmap
+                curlRightBitmap = latestPrevRightSpreadBitmap
+                curlUnderBitmap = curBmp
+                curlUnderRightBitmap = curRightBmp
+            }
+
             rubberScaleAnim.snapTo(1f)
             rubberPanXAnim.snapTo(0f)
             rubberPanYAnim.snapTo(0f)
@@ -235,9 +253,9 @@ fun PhysicalBookCurlView(
                     )
                 }
                 curlXAnim.animateTo(
-                    targetValue = -1.03f,
+                    targetValue = -1.005f,
                     animationSpec = swipeSpringX,
-                    initialVelocity = -1.85f
+                    initialVelocity = -1.95f
                 )
                 jY.cancel()
                 finishTurnNextSeamless(isFast = false)
@@ -254,7 +272,7 @@ fun PhysicalBookCurlView(
                 curlXAnim.animateTo(
                     targetValue = 1.005f,
                     animationSpec = swipeSpringX,
-                    initialVelocity = 1.85f
+                    initialVelocity = 1.95f
                 )
                 jY.cancel()
                 finishTurnPrevSeamless(isFast = false)
@@ -280,12 +298,15 @@ fun PhysicalBookCurlView(
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                     val firstFingerId = down.id
-                    val firstDownMs = System.currentTimeMillis()
+                    var firstDownMs = System.currentTimeMillis()
+                    var anchorOriginX = startX
+                    var anchorOriginY = startY
                     var maxAnchorDriftPx = 0f
                     var secondFingerId: androidx.compose.ui.input.pointer.PointerId? = null
                     var secondStartPos = Offset.Zero
                     var secondDownDelayMs = 0L
                     var holdSwipePageTurnTriggered = false
+                    var usedHoldSwipeInGesture = false
 
                     var totalDragDx = 0f
                     var totalDragDy = 0f
@@ -308,11 +329,11 @@ fun PhysicalBookCurlView(
                         }
 
                         pressedChanges.firstOrNull { it.id == firstFingerId }?.let { anchorChange ->
-                            val drift = hypot(anchorChange.position.x - startX, anchorChange.position.y - startY)
+                            val drift = hypot(anchorChange.position.x - anchorOriginX, anchorChange.position.y - anchorOriginY)
                             if (drift > maxAnchorDriftPx) maxAnchorDriftPx = drift
                         }
 
-                        // Butter Rubber-Band 2-finger pinch-in & pinch-out + 1-Finger Hold & 2nd-Finger Swipe within 4s
+                        // Butter Rubber-Band 2-finger pinch-in & pinch-out + Continuous 1-Finger Hold & 2nd-Finger Multi-Swipe
                         if (pressedChanges.size >= 2) {
                             val secondChange = pressedChanges.firstOrNull { it.id != firstFingerId }
                             if (secondChange != null) {
@@ -321,10 +342,10 @@ fun PhysicalBookCurlView(
                                     secondStartPos = secondChange.position
                                     secondDownDelayMs = (System.currentTimeMillis() - firstDownMs).coerceAtLeast(0L)
                                 }
-                                if (secondChange.id == secondFingerId && !holdSwipePageTurnTriggered) {
+                                if (secondChange.id == secondFingerId && !holdSwipePageTurnTriggered && !pinchDetected) {
                                     val swipeDx = secondChange.position.x - secondStartPos.x
                                     val swipeDy = secondChange.position.y - secondStartPos.y
-                                    val isAnchorHeld = secondDownDelayMs in 0L..4000L && maxAnchorDriftPx <= 48f && !handedOffZoom
+                                    val isAnchorHeld = secondDownDelayMs in 0L..8000L && maxAnchorDriftPx <= 52f && !handedOffZoom
                                     if (isAnchorHeld) {
                                         val swipeDir = com.example.editor.detectHoldOneFingerAndSecondFingerSwipeDirection(
                                             secondFingerDelayMs = secondDownDelayMs,
@@ -334,7 +355,7 @@ fun PhysicalBookCurlView(
                                         )
                                         if (swipeDir != 0) {
                                             holdSwipePageTurnTriggered = true
-                                            pinchDetected = true
+                                            usedHoldSwipeInGesture = true
                                             val swipeNormY = ((secondChange.position.y - bookTopPx) / bh).coerceIn(0.12f, 0.88f)
                                             triggerAnimatedHoldSwipeTurn(
                                                 forward = swipeDir > 0,
@@ -343,7 +364,7 @@ fun PhysicalBookCurlView(
                                             event.changes.forEach { it.consume() }
                                             continue
                                         }
-                                        // Suppress premature rubber-band pinch distortion while Finger 1 is deliberately held still
+                                        // Suppress premature rubber-band pinch distortion while Finger 1 is held still
                                         // and Finger 2 is initiating a horizontal page-turn swipe
                                         val isLikelyHoldSwipe =
                                             (abs(swipeDx) > 10f && abs(swipeDx) > abs(swipeDy) * 1.15f) ||
@@ -401,9 +422,26 @@ fun PhysicalBookCurlView(
                             }
                             event.changes.forEach { it.consume() }
                             continue
+                        } else {
+                            // Finger 2 lifted while Finger 1 remains held: reset swipe tracker so user can
+                            // swipe Finger 2 again continuously without ever releasing Finger 1!
+                            if (secondFingerId != null) {
+                                secondFingerId = null
+                                secondStartPos = Offset.Zero
+                                holdSwipePageTurnTriggered = false
+                                pressedChanges.firstOrNull { it.id == firstFingerId }?.let { anchor ->
+                                    anchorOriginX = anchor.position.x
+                                    anchorOriginY = anchor.position.y
+                                    maxAnchorDriftPx = 0f
+                                    firstDownMs = System.currentTimeMillis()
+                                }
+                            }
                         }
 
-                        if (pinchDetected) continue
+                        if (pinchDetected || usedHoldSwipeInGesture) {
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
 
                         val change = pressedChanges.first()
                         val dx = change.position.x - startX
@@ -491,6 +529,9 @@ fun PhysicalBookCurlView(
                             launch { rubberPanXAnim.animateTo(0f, bounceSpring) }
                             launch { rubberPanYAnim.animateTo(0f, bounceSpring) }
                         }
+                        return@awaitEachGesture
+                    }
+                    if (usedHoldSwipeInGesture) {
                         return@awaitEachGesture
                     }
 
@@ -942,23 +983,23 @@ internal fun render3DPageCurlGeometry(
     // 1. Underlying revealed page/spread (visible to the right of the fold crease in curledOriginPath):
     //    - When turning FORWARD: reveals the NEXT preloaded page/spread immediately as the corner lifts!
     //    - When turning BACKWARD: holds the CURRENT page/spread while the previous page unrolls from the left!
+    val spineX = if (isDoubleSpread) w * 0.5f else 0f
     val paperBgPaint = Paint().apply {
         color = android.graphics.Color.parseColor("#FDFBF7")
         style = Paint.Style.FILL
     }
     canvas.drawRect(0f, 0f, w, h, paperBgPaint)
+
     if (isDoubleSpread) {
-        val halfW = w * 0.5f
-        val revealedLeftBmp = underBmp?.takeIf { !it.isRecycled }
-        // In 2-page spread forward turn, if the next spread only has 1 remaining page (underRightSpreadBmp == null),
-        // also display underBmp on the right half while the right page is being peeled back so the next page is always visible!
+        // Stationary left half [0..spineX] ALWAYS shows topBmp (L1) cleanly anchored at the spine
+        // while the right turning page peels across! Right half bed shows revealedRightBmp (R2).
+        topBmp?.takeIf { !it.isRecycled }?.let { bmp ->
+            canvas.drawBitmap(bmp, null, RectF(0f, 0f, spineX, h), bitmapPaint)
+        }
         val revealedRightBmp = (underRightSpreadBmp ?: if (isTurningForward) underBmp else null)
             ?.takeIf { !it.isRecycled }
-        if (revealedLeftBmp != null) {
-            canvas.drawBitmap(revealedLeftBmp, null, RectF(0f, 0f, halfW, h), bitmapPaint)
-        }
         if (revealedRightBmp != null) {
-            canvas.drawBitmap(revealedRightBmp, null, RectF(halfW, 0f, w, h), bitmapPaint)
+            canvas.drawBitmap(revealedRightBmp, null, RectF(spineX, 0f, w, h), bitmapPaint)
         }
     } else {
         underBmp?.let { bmp ->
@@ -967,45 +1008,52 @@ internal fun render3DPageCurlGeometry(
             }
         }
     }
-    drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
 
-    // Clean full exit when page has curled completely past the left spine (zero pop!)
+    // Clean full exit when turning page has completely settled onto the left half (normCurlX <= -1.005f)
     if (normCurlX <= -1.005f) {
+        if (isDoubleSpread) {
+            underBmp?.takeIf { !it.isRecycled }?.let { bmp ->
+                canvas.drawBitmap(bmp, null, RectF(0f, 0f, spineX, h), bitmapPaint)
+            }
+        }
+        drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
         return
     }
-    // Clean flat laydown when page has unrolled completely to the right edge (zero pop!)
+    // Clean flat laydown when page rests flat on the right side (normCurlX >= 0.998f)
     if (normCurlX >= 0.998f) {
         drawPageContentOrSpread(canvas, topBmp, rightSpreadBmp, w, h, isDoubleSpread, bitmapPaint)
         drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
         return
     }
 
-    // 2. Resting corner C = (w, cornerY) and Spine-Constrained Touch Point T
+    // 2. Resting corner C = (w, cornerY) and Spine-Pinned Touch Point T
     val cornerY = if (anchorNormY > 0.5f) h else 0f
     val cornerX = w
-    val spineX = if (isDoubleSpread) w * 0.5f else 0f
     val pageSpanW = w - spineX
 
-    // Map [-1, +1] linearly across [0, w] in 2-page spread so the page flips smoothly across the full spread width with zero stall!
-    val mappedCurlX = if (isDoubleSpread) ((normCurlX + 1f) * 0.5f) * w else normCurlX * w
-    var tx = mappedCurlX.coerceIn(spineX - pageSpanW * 0.995f, w * 0.996f)
+    // Map [-1, +1] smoothly across [0..w] in 2P spread, or [-pageSpanW..w] in 1P mode
+    val mappedCurlX = if (isDoubleSpread) spineX + normCurlX * pageSpanW else normCurlX * w
+    var tx = mappedCurlX.coerceIn(spineX - pageSpanW * 0.996f, w * 0.996f)
     var ty = (normCurlY * h).coerceIn(h * 0.015f, h * 0.985f)
 
-    // Spine binding radius constraint so the page never tears away from the spine
-    val distFromSpine = hypot(tx - spineX, ty - cornerY)
-    if (distFromSpine > pageSpanW) {
-        val s = pageSpanW / distFromSpine
-        tx = spineX + (tx - spineX) * s
-        ty = cornerY + (ty - cornerY) * s
-    }
-
+    // Alternating convex projection onto BOTH spine-joint circles (spineX, cornerY) and (spineX, oppSpineY)
+    // guarantees mathematically that top and bottom spine joints NEVER detach or lift upward!
     val oppSpineY = h - cornerY
-    val maxDiag = hypot(pageSpanW, h)
-    val distFromOpp = hypot(tx - spineX, ty - oppSpineY)
-    if (distFromOpp > maxDiag) {
-        val s = maxDiag / distFromOpp
-        tx = spineX + (tx - spineX) * s
-        ty = oppSpineY + (ty - oppSpineY) * s
+    val rCorner = pageSpanW * 0.996f
+    val rOpp = hypot(pageSpanW, h) * 0.996f
+    repeat(4) {
+        val d1 = hypot(tx - spineX, ty - cornerY)
+        if (d1 > rCorner && d1 > 0.001f) {
+            val s = rCorner / d1
+            tx = spineX + (tx - spineX) * s
+            ty = cornerY + (ty - cornerY) * s
+        }
+        val d2 = hypot(tx - spineX, ty - oppSpineY)
+        if (d2 > rOpp && d2 > 0.001f) {
+            val s = rOpp / d2
+            tx = spineX + (tx - spineX) * s
+            ty = oppSpineY + (ty - oppSpineY) * s
+        }
     }
 
     val dx = cornerX - tx
@@ -1022,17 +1070,17 @@ internal fun render3DPageCurlGeometry(
     val nx = dx / distTC
     val ny = dy / distTC
 
-    // Smooth edge fade-out factor as the curled leaf finishes exiting past the spine or laying flat
     val exitFade = ((normCurlX + 1.005f) / 0.14f).coerceIn(0f, 1f)
     val flatFade = ((0.998f - normCurlX) / 0.08f).coerceIn(0f, 1f)
     val shadowEnvelope = min(exitFade, flatFade)
 
-    val flatPath = buildHalfPlanePolygon(w, h, mx, my, nx, ny, keepNegativeSide = true)
-    val curledOriginPath = buildHalfPlanePolygon(w, h, mx, my, nx, ny, keepNegativeSide = false)
+    // Clip ONLY the turning leaf domain [spineX..w, 0..h] so the stationary left spine half is NEVER sheared!
+    val flatPath = buildHalfPlanePolygon(spineX, 0f, w, h, mx, my, nx, ny, keepNegativeSide = true)
+    val curledOriginPath = buildHalfPlanePolygon(spineX, 0f, w, h, mx, my, nx, ny, keepNegativeSide = false)
 
-    // 3. Soft Multi-Stop Cast Shadow from the Lifted Leaf onto the Underlying Page
-    val liftProgress = (distTC / (w * 1.4f)).coerceIn(0f, 1f)
-    val shadowWidth = (distTC * 0.34f).coerceIn(20f, w * 0.34f)
+    // 3. Soft Multi-Stop Cast Shadow from Lifted Turning Leaf onto Underlying Right Page
+    val liftProgress = (distTC / (pageSpanW * 1.45f)).coerceIn(0f, 1f)
+    val shadowWidth = (distTC * 0.34f).coerceIn(20f, pageSpanW * 0.45f)
     val shadowAlpha = (145 * (0.45f + 0.55f * (1f - liftProgress * 0.35f)) * shadowEnvelope).toInt().coerceIn(0, 255)
     val castShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
@@ -1050,14 +1098,16 @@ internal fun render3DPageCurlGeometry(
     }
     canvas.save()
     canvas.clipPath(curledOriginPath)
-    canvas.drawRect(0f, 0f, w, h, castShadowPaint)
+    canvas.drawRect(spineX, 0f, w, h, castShadowPaint)
     canvas.restore()
 
-    // 4. Flat Uncurled Portion of Top Page + Inner Fold Crease Shadow
+    // 4. Flat Uncurled Portion of Turning Right Sheet + Inner Fold Crease Shadow
     canvas.save()
     canvas.clipPath(flatPath)
-    drawPageContentOrSpread(canvas, topBmp, rightSpreadBmp, w, h, isDoubleSpread, bitmapPaint)
-    drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
+    val frontTurnBmp = if (isDoubleSpread) rightSpreadBmp else topBmp
+    frontTurnBmp?.takeIf { !it.isRecycled }?.let { bmp ->
+        canvas.drawBitmap(bmp, null, RectF(spineX, 0f, w, h), bitmapPaint)
+    }
 
     val creaseWidth = (distTC * 0.18f).coerceIn(12f, 74f)
     val creaseAlphaHigh = (62 * shadowEnvelope).toInt().coerceIn(0, 255)
@@ -1075,13 +1125,25 @@ internal fun render3DPageCurlGeometry(
             Shader.TileMode.CLAMP
         )
     }
-    canvas.drawRect(0f, 0f, w, h, innerCreasePaint)
+    canvas.drawRect(spineX, 0f, w, h, innerCreasePaint)
     canvas.restore()
 
-    // 5. Reflected Curled Backside Leaf with 3D Cylindrical Ridge Specular Sheen
+    // 5. Reflected Curled Backside Leaf with True Left-Side Page Reveal (in 2P) & 3D Cylindrical Ridge
     val reflectMatrix = createLineReflectionMatrix(mx, my, -ny, nx)
     val reflectedCurlPath = Path(curledOriginPath).apply {
         transform(reflectMatrix)
+    }
+
+    // Soft ambient shadow cast by the flipped sheet onto L1 on the left side when crossing the spine
+    if (isDoubleSpread && normCurlX < 0.25f) {
+        val leftShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb((42 * shadowEnvelope).toInt().coerceIn(0, 255), 16, 12, 8)
+            setShadowLayer(18f, -6f, 4f, android.graphics.Color.argb((54 * shadowEnvelope).toInt(), 16, 12, 8))
+        }
+        canvas.save()
+        canvas.clipRect(0f, 0f, spineX, h)
+        canvas.drawPath(reflectedCurlPath, leftShadowPaint)
+        canvas.restore()
     }
 
     canvas.save()
@@ -1089,24 +1151,35 @@ internal fun render3DPageCurlGeometry(
 
     // Warm ivory/cream physical paper backside
     val backsidePaperPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.parseColor("#F8F3E9")
+        color = if (isDoubleSpread) android.graphics.Color.parseColor("#FDFBF7") else android.graphics.Color.parseColor("#F8F3E9")
         style = Paint.Style.FILL
     }
     canvas.drawPath(reflectedCurlPath, backsidePaperPaint)
 
-    // Subtle reverse-page ink bleed-through
-    val turningBmp = if (isDoubleSpread) rightSpreadBmp ?: topBmp else topBmp
-    turningBmp?.let { bmp ->
-        if (!bmp.isRecycled) {
+    if (isDoubleSpread) {
+        // Draw the true next-left page L2 (underBmp) mirrored into [spineX..w] before reflectMatrix so
+        // reflectMatrix brings it across the spine right-side-up and crisp onto [0..spineX]!
+        underBmp?.takeIf { !it.isRecycled }?.let { l2Bmp ->
             canvas.save()
             canvas.concat(reflectMatrix)
-            val bleedPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = 34
-                colorFilter = bitmapPaint.colorFilter
-            }
-            val dst = if (isDoubleSpread) RectF(w * 0.5f, 0f, w, h) else RectF(0f, 0f, w, h)
-            canvas.drawBitmap(bmp, null, dst, bleedPaint)
+            canvas.translate(w + spineX, 0f)
+            canvas.scale(-1f, 1f)
+            canvas.drawBitmap(l2Bmp, null, RectF(spineX, 0f, w, h), bitmapPaint)
             canvas.restore()
+        }
+    } else {
+        // Subtle reverse-page ink bleed-through on single-page sheet back
+        topBmp?.let { bmp ->
+            if (!bmp.isRecycled) {
+                canvas.save()
+                canvas.concat(reflectMatrix)
+                val bleedPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    alpha = 34
+                    colorFilter = bitmapPaint.colorFilter
+                }
+                canvas.drawBitmap(bmp, null, RectF(0f, 0f, w, h), bleedPaint)
+                canvas.restore()
+            }
         }
     }
 
@@ -1117,9 +1190,9 @@ internal fun render3DPageCurlGeometry(
         intArrayOf(
             android.graphics.Color.argb((84 * shadowEnvelope).toInt(), 32, 24, 16),     // Fold shadow
             android.graphics.Color.argb((92 * shadowEnvelope).toInt(), 255, 255, 255),  // Specular curved ridge sheen
-            android.graphics.Color.argb((20 * shadowEnvelope).toInt(), 250, 245, 235),  // Soft illuminated belly
-            android.graphics.Color.argb((44 * shadowEnvelope).toInt(), 120, 105, 88),   // Outer curvature shading
-            android.graphics.Color.argb((96 * shadowEnvelope).toInt(), 38, 28, 20)      // Lifted tip shadow
+            android.graphics.Color.argb((18 * shadowEnvelope).toInt(), 250, 245, 235),  // Soft illuminated belly
+            android.graphics.Color.argb((42 * shadowEnvelope).toInt(), 120, 105, 88),   // Outer curvature shading
+            android.graphics.Color.argb((92 * shadowEnvelope).toInt(), 38, 28, 20)      // Lifted tip shadow
         ),
         floatArrayOf(0f, 0.18f, 0.52f, 0.85f, 1f),
         Shader.TileMode.CLAMP
@@ -1134,18 +1207,23 @@ internal fun render3DPageCurlGeometry(
     }
     canvas.drawPath(reflectedCurlPath, curlEdgePaint)
     canvas.restore()
+
+    // 6. Pin the Spine Binding Joint visually over the seam so top/bottom hinge stays unmistakably bound!
+    drawSpineAndGutterShadows(canvas, w, h, isDoubleSpread)
 }
 
 private fun buildHalfPlanePolygon(
-    w: Float,
-    h: Float,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
     mx: Float,
     my: Float,
     nx: Float,
     ny: Float,
     keepNegativeSide: Boolean
 ): Path {
-    val corners = listOf(PointF(0f, 0f), PointF(w, 0f), PointF(w, h), PointF(0f, h))
+    val corners = listOf(PointF(left, top), PointF(right, top), PointF(right, bottom), PointF(left, bottom))
     fun signedDist(p: PointF): Float {
         val d = (p.x - mx) * nx + (p.y - my) * ny
         return if (keepNegativeSide) d else -d

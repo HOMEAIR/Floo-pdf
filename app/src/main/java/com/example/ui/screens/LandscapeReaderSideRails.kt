@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +59,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PanoramaFishEye
@@ -68,6 +74,7 @@ import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.HorizontalDivider
@@ -79,14 +86,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -96,11 +102,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
 import com.example.editor.AutoCleanLanguageMode
-import kotlin.math.abs
 import com.example.ui.theme.rememberSilkyFlingBehavior
+import kotlin.math.abs
 
 /**
- * Landscape-ONLY Vertical Reader Navigation & Controls Rail.
+ * Landscape-ONLY Vertical Reader Navigation & Controls Rail on a frosted Glassy Plate.
  * Replaces TopBar & BottomBar in Landscape Reading Tab so the PDF canvas gets 100% full vertical height!
  */
 @Composable
@@ -129,35 +135,35 @@ fun LandscapeReaderNavRail(
     onSave: () -> Unit,
     onMoreTools: () -> Unit,
     onSwapSides: () -> Unit,
+    isSplitPdfMode: Boolean = false,
+    onToggleSplitPdf: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
     val railShape = if (onRightSide) {
-        RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+        RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
     } else {
-        RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
+        RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)
     }
 
-    Surface(
+    FolioGlassySurface(
         shape = railShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = 8.dp,
+        shadowElevation = 12.dp,
+        accentHighlighted = isEditorDockExpanded || isSplitPdfMode,
         modifier = modifier
             .fillMaxHeight()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(sideInset + WindowInsetsSides.Vertical))
             .padding(vertical = 4.dp)
-            .width(56.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), railShape)
+            .width(58.dp)
             .testTag("landscape_reader_nav_rail")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 6.dp, horizontal = 4.dp),
+                .padding(vertical = 7.dp, horizontal = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // Back
             IconButton(
@@ -173,12 +179,17 @@ fun LandscapeReaderNavRail(
             }
 
             // Prominent Edit Studio Toggle (opens/closes Pen/Pencil/Color Side Rail)
-            Surface(
+            val editScale by rememberSpringSelectionScale(isEditorDockExpanded, 1.06f)
+            FolioGlassyPillButton(
                 onClick = onToggleEditorDock,
-                shape = RoundedCornerShape(12.dp),
-                color = if (isEditorDockExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                contentColor = if (isEditorDockExpanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(40.dp).testTag("toggle_editor_dock_button")
+                selected = isEditorDockExpanded,
+                shape = RoundedCornerShape(13.dp),
+                unselectedColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                unselectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier
+                    .size(40.dp)
+                    .graphicsLayer { scaleX = editScale; scaleY = editScale }
+                    .testTag("toggle_editor_dock_button")
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -189,11 +200,35 @@ fun LandscapeReaderNavRail(
                 }
             }
 
+            // Dual-PDF Side-by-Side Split View Toggle
+            val splitScale by rememberSpringSelectionScale(isSplitPdfMode, 1.06f)
+            FolioGlassyPillButton(
+                onClick = onToggleSplitPdf,
+                selected = isSplitPdfMode,
+                shape = RoundedCornerShape(12.dp),
+                selectedColor = MaterialTheme.colorScheme.tertiary,
+                selectedContentColor = MaterialTheme.colorScheme.onTertiary,
+                unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                unselectedContentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(38.dp)
+                    .graphicsLayer { scaleX = splitScale; scaleY = splitScale }
+                    .testTag("landscape_split_pdf_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.VerticalSplit,
+                        contentDescription = if (isSplitPdfMode) "Manage Split PDF" else "Open 2nd PDF Split",
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
             // Page Number Pill (opens Go To Page)
             Surface(
                 onClick = onGoToPage,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().testTag("go_to_page_pill")
             ) {
@@ -211,14 +246,15 @@ fun LandscapeReaderNavRail(
             // Landscape 2P / 1P / Edit Mode Toggle
             Surface(
                 onClick = onToggleSpreadOrExitEdit,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.80f),
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.fillMaxWidth().testTag("landscape_page_mode_pill")
             ) {
                 Text(
                     text = when {
                         activeTool != AnnotationToolType.NONE -> "Edit"
+                        isSplitPdfMode -> "Split"
                         landscapeTwoPageSpread -> "2P"
                         else -> "1P"
                     },
@@ -391,29 +427,29 @@ fun LandscapeAnnotationSideRail(
 ) {
     val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
     val railShape = if (onRightSide) {
-        RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+        RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
     } else {
-        RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
+        RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)
     }
 
     val tools = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
-        Triple(AnnotationToolType.SELECT, "Select", Icons.Default.OpenWith),
+        Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.OpenWith),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
-        Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountn", Icons.Default.Create),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
         Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
-        Triple(AnnotationToolType.HIGHLIGHTER, "Highlt", Icons.Default.Highlight),
+        Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
         Triple(AnnotationToolType.MARKER, "Mark", Icons.Default.Brush),
         Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices),
-        Triple(AnnotationToolType.TEXT_EDIT, "Text", Icons.Default.Spellcheck),
+        Triple(AnnotationToolType.TEXT_EDIT, "Type", Icons.Default.Spellcheck),
         Triple(AnnotationToolType.STAMP, "Stamp", Icons.Default.Approval),
         Triple(AnnotationToolType.SIGNATURE, "Sign", Icons.Default.Draw),
-        Triple(AnnotationToolType.UNDERLINE, "Line_", Icons.Default.FormatUnderlined),
+        Triple(AnnotationToolType.UNDERLINE, "Rule", Icons.Default.FormatUnderlined),
         Triple(AnnotationToolType.LINE, "Line", Icons.Default.HorizontalRule),
         Triple(AnnotationToolType.ARROW, "Arrow", Icons.AutoMirrored.Filled.TrendingFlat),
         Triple(AnnotationToolType.RECTANGLE, "Box", Icons.Default.CropSquare),
         Triple(AnnotationToolType.CIRCLE, "Oval", Icons.Default.PanoramaFishEye),
-        Triple(AnnotationToolType.TEXT, "T-Box", Icons.Default.TextFields),
+        Triple(AnnotationToolType.TEXT, "Text", Icons.Default.TextFields),
         Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2)
     )
 
@@ -470,18 +506,16 @@ fun LandscapeAnnotationSideRail(
         val sliderPopover: @Composable () -> Unit = {
             AnimatedVisibility(
                 visible = showStrokeSliders,
-                enter = fadeIn(tween(140)),
-                exit = fadeOut(tween(120))
+                enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120))
             ) {
                 val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shadowElevation = 10.dp,
+                FolioGlassySurface(
+                    shape = RoundedCornerShape(18.dp),
+                    shadowElevation = 12.dp,
+                    accentHighlighted = true,
                     modifier = Modifier
-                        .width(214.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .width(216.dp)
                         .pointerInput(showStrokeSliders, onRightSide) {
                             val thresholdPx = 24.dp.toPx()
                             awaitEachGesture {
@@ -605,61 +639,60 @@ fun LandscapeAnnotationSideRail(
                                 }
                             }
                         }
-                    }
                 }
             }
+        }
         }
 
         if (onRightSide) sliderPopover()
 
-        Surface(
+        FolioGlassySurface(
             shape = railShape,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = 10.dp,
+            shadowElevation = 14.dp,
+            accentHighlighted = activeTool != AnnotationToolType.NONE,
             modifier = Modifier
                 .fillMaxHeight()
-                .width(108.dp)
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), railShape)
+                .width(114.dp)
                 .testTag("landscape_annotation_side_rail")
         ) {
             Row(modifier = Modifier.fillMaxHeight()) {
-                // Column 1: Vertical Scrollable Pen / Pencil / Highlight / Marker / Shape Tools
+                // Column 1: Vertical Scrollable Pen / Pencil / Glow / Select / Shape Tools
                 LazyColumn(
                     modifier = Modifier
-                        .weight(1.15f)
+                        .weight(1.16f)
                         .fillMaxHeight(),
-                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
+                    contentPadding = PaddingValues(vertical = 7.dp, horizontal = 5.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     flingBehavior = rememberSilkyFlingBehavior()
                 ) {
                     items(tools) { (tool, label, icon) ->
                         val selected = activeTool == tool
-                        Surface(
+                        val scale by rememberSpringSelectionScale(selected, 1.05f)
+                        FolioGlassyPillButton(
                             onClick = { onSelectTool(tool) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            selected = selected,
+                            shape = RoundedCornerShape(11.dp),
+                            unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { scaleX = scale; scaleY = scale }
                                 .testTag("editor_tool_${tool.name.lowercase()}")
                         ) {
                             Column(
-                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp),
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = label,
-                                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -833,30 +866,44 @@ fun LandscapeAnnotationSideRail(
                         }
                     }
 
-                    // Scrollable 16-Color Vertical Swatches (Graphite Ash, Inks, Highlighters)
-                    LazyColumn(
+                    // Scrollable 16-Color Vertical Swatches inside a Frosted Inner Glass Tray
+                    FolioGlassySurface(
+                        shape = RoundedCornerShape(12.dp),
+                        shadowElevation = 2.dp,
+                        borderWidth = 0.8.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        contentPadding = PaddingValues(vertical = 3.dp)
+                            .fillMaxWidth()
                     ) {
-                        items(PRO_ANNOTATION_PALETTE) { color ->
-                            val argb = color.toArgb()
-                            val isSelected = activeColorArgb == argb
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Gray.copy(alpha = 0.5f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable { onSelectColor(argb) }
-                            )
+                        LazyColumn(
+                            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            contentPadding = PaddingValues(vertical = 6.dp)
+                        ) {
+                            items(PRO_ANNOTATION_PALETTE) { color ->
+                                val argb = color.toArgb()
+                                val isSelected = activeColorArgb == argb
+                                val swatchScale by rememberSpringSelectionScale(isSelected, 1.18f)
+                                val borderCol by animateColorAsState(
+                                    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f),
+                                    animationSpec = tween(150),
+                                    label = "landscapeSwatchBorder"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .graphicsLayer { scaleX = swatchScale; scaleY = swatchScale }
+                                        .clip(CircleShape)
+                                        .background(color)
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = borderCol,
+                                            shape = CircleShape
+                                        )
+                                        .clickable { onSelectColor(argb) }
+                                )
+                            }
                         }
                     }
 

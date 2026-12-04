@@ -237,18 +237,22 @@ internal fun computeRawContentBoundsNorm(targetAnnotations: List<AnnotationEntit
         val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
             pts.size >= 2 &&
             TransparentAssetProcessor.isImageEncoded(ann.textContent)
+        val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
+            pts.size >= 2
         val isCentered = !is2PtImage &&
             (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
         val halfW = if (isCentered) 0.16f * ann.scaleFactor else 0f
         val halfH = if (isCentered) 0.08f * ann.scaleFactor else 0f
-        val extraW = when (ann.toolType) {
-            AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name -> 0.45f * ann.scaleFactor
-            AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+        val extraW = when {
+            is2PtText -> 0f
+            ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.45f * ann.scaleFactor
+            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
             else -> 0f
         }
-        val extraH = when (ann.toolType) {
-            AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name -> 0.045f * ann.scaleFactor
-            AnnotationToolType.STICKY_NOTE.name -> 0.10f * ann.scaleFactor
+        val extraH = when {
+            is2PtText -> 0f
+            ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.045f * ann.scaleFactor
+            ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.10f * ann.scaleFactor
             else -> 0f
         }
         var pMinX = Float.MAX_VALUE
@@ -372,17 +376,19 @@ internal fun resizeAnnotationsByHandle(
         val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
             basePts.size >= 2 &&
             TransparentAssetProcessor.isImageEncoded(ann.textContent)
-        val isAnchorObject = !is2PtImage && ann.toolType in setOf(
+        val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
+            basePts.size >= 2
+        val isAnchorObject = !is2PtImage && !is2PtText && ann.toolType in setOf(
             AnnotationToolType.TEXT.name,
             AnnotationToolType.TEXT_EDIT.name,
             AnnotationToolType.STICKY_NOTE.name,
             AnnotationToolType.STAMP.name,
             AnnotationToolType.SIGNATURE.name
         )
-        // Coordinate-based ink strokes, shapes & 2-pt image overlays preserve scaleFactor=1.0f (no double-scaling!)
+        // Coordinate-based ink strokes, shapes, 2-pt text & 2-pt image overlays preserve scaleFactor cleanly
         ann.copy(
             strokeWidth = ann.strokeWidth,
-            scaleFactor = if (isAnchorObject) (ann.scaleFactor * meanScale).coerceIn(0.30f, 5.0f) else 1.0f,
+            scaleFactor = if (isAnchorObject) (ann.scaleFactor * meanScale).coerceIn(0.30f, 5.0f) else if (is2PtText) (ann.scaleFactor * kotlin.math.sqrt(scaleRatioY).coerceIn(0.85f, 1.35f)).coerceIn(0.65f, 2.5f) else 1.0f,
             pointsEncoded = NormalizedPoint.encodeList(scaledPts)
         )
     }
@@ -802,11 +808,13 @@ fun PdfAnnotationCanvas(
     onSelectedRegionChange: (RectF?, List<Long>) -> Unit = { _, _ -> },
     onMultiSelectionChanged: (List<AnnotationEntity>) -> Unit = {},
     isTapToPasteArmed: Boolean = false,
-    onPasteAtNormPoint: (NormalizedPoint) -> Unit = {}
+    onPasteAtNormPoint: (NormalizedPoint) -> Unit = {},
+    onPaneInteracted: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val boostRefreshRate = LocalRefreshRateBooster.current
     val hostView = androidx.compose.ui.platform.LocalView.current
+    val latestOnPaneInteracted by rememberUpdatedState(onPaneInteracted)
 
     // Enable hardware-level minimal post-processing & urgent display priority for zero-latency ink
     LaunchedEffect(hostView) {
@@ -1059,12 +1067,15 @@ fun PdfAnnotationCanvas(
             return
         }
 
+        if (isAnimatingHoldSwipeTurn) {
+            holdSwipeTurnJob?.cancel()
+            isAnimatingHoldSwipeTurn = false
+        }
         val capturedLeft = latestPageBitmap?.takeIf { !it.isRecycled }
         val capturedRight = if (latestActiveSpread) latestRightPageBitmap?.takeIf { !it.isRecycled } else null
         val normY = if (canvasSize.height > 0) (touchY / canvasSize.height.toFloat()).coerceIn(0.12f, 0.88f) else 0.75f
         val resolvedAnchorY = if (normY > 0.5f) 1f else 0f
 
-        holdSwipeTurnJob?.cancel()
         latestBoostRefreshRate()
         holdSwipeOldLeftBmp = capturedLeft
         holdSwipeOldRightBmp = capturedRight
@@ -1078,8 +1089,8 @@ fun PdfAnnotationCanvas(
             latestOnTurnPrevPage()
         }
 
-        val curlSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 170f)
-        val curlSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 148f)
+        val curlSpringX = spring<Float>(dampingRatio = 0.94f, stiffness = 210f)
+        val curlSpringY = spring<Float>(dampingRatio = 0.92f, stiffness = 180f)
 
         holdSwipeTurnJob = scope.launch {
             if (forward) {
@@ -1095,7 +1106,7 @@ fun PdfAnnotationCanvas(
                 pageTurnCurlXAnim.animateTo(
                     targetValue = -1.03f,
                     animationSpec = curlSpringX,
-                    initialVelocity = -1.85f
+                    initialVelocity = -2.2f
                 )
                 jY.cancel()
             } else {
@@ -1111,7 +1122,7 @@ fun PdfAnnotationCanvas(
                 pageTurnCurlXAnim.animateTo(
                     targetValue = 1.005f,
                     animationSpec = curlSpringX,
-                    initialVelocity = 1.85f
+                    initialVelocity = 2.2f
                 )
                 jY.cancel()
             }
@@ -1334,17 +1345,19 @@ fun PdfAnnotationCanvas(
             val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
                 pts.size >= 2 &&
                 TransparentAssetProcessor.isImageEncoded(ann.textContent)
+            val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
+                pts.size >= 2
             val isCenteredStampOrSig = !is2PtImage &&
                 (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
             val extraW = when {
-                is2PtImage -> 0f
+                is2PtImage || is2PtText -> 0f
                 isCenteredStampOrSig -> 0.16f * ann.scaleFactor
                 ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.62f * ann.scaleFactor
                 ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
                 else -> 0f
             }
             val extraH = when {
-                is2PtImage -> 0f
+                is2PtImage || is2PtText -> 0f
                 isCenteredStampOrSig -> 0.08f * ann.scaleFactor
                 ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.06f * ann.scaleFactor
                 ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.12f * ann.scaleFactor
@@ -1573,10 +1586,10 @@ fun PdfAnnotationCanvas(
                 var isPanning = false
                 var totalMovePx = 0f
 
-                // 1-Finger Hold + 2nd-Finger Swipe Within 4 Seconds Page Turn State (preserves exact zoomScale across pages!)
-                val anchorPointerId = down.id
-                val anchorDownTimeMs = down.uptimeMillis
-                val anchorStartPos = down.position
+                // 1-Finger Hold + 2nd-Finger Swipe Page Turn State (supports continuous repeated turns while holding Finger 1!)
+                var anchorPointerId = down.id
+                var anchorDownTimeMs = down.uptimeMillis
+                var anchorStartPos = down.position
                 var maxAnchorDriftBeforeSecondPx = 0f
                 var secondPointerId: androidx.compose.ui.input.pointer.PointerId? = null
                 var secondDownTimeMs = 0L
@@ -1585,15 +1598,28 @@ fun PdfAnnotationCanvas(
                 var panXBeforeSecondFinger = panXAnim.value
                 var panYBeforeSecondFinger = panYAnim.value
                 var holdSwipeTurnTriggered = false
+                var usedHoldSwipeInGesture = false
 
                 while (true) {
                     val event = awaitPointerEvent()
                     val pressed = event.changes.filter { it.pressed }
                     if (pressed.isEmpty()) {
-                        if (isPinching || isPanning || holdSwipeTurnTriggered) {
+                        if (isPinching || isPanning || usedHoldSwipeInGesture) {
                             event.changes.forEach { it.consume() }
                         }
                         break
+                    }
+
+                    // If Finger 2 was released while Finger 1 remains pressed, immediately re-arm for another Finger 2 swipe!
+                    if (pressed.size == 1 && (secondPointerId != null || holdSwipeTurnTriggered)) {
+                        val remaining = pressed.first()
+                        anchorPointerId = remaining.id
+                        anchorDownTimeMs = remaining.uptimeMillis
+                        anchorStartPos = remaining.position
+                        maxAnchorDriftBeforeSecondPx = 0f
+                        secondPointerId = null
+                        secondStartPos = Offset.Zero
+                        holdSwipeTurnTriggered = false
                     }
 
                     if (holdSwipeTurnTriggered) {
@@ -1605,7 +1631,7 @@ fun PdfAnnotationCanvas(
                         val anchorChange = pressed.firstOrNull { it.id == anchorPointerId } ?: pressed.first()
                         val secondChange = pressed.firstOrNull { it.id != anchorChange.id } ?: pressed[1]
 
-                        if (secondPointerId == null) {
+                        if (secondPointerId == null || secondChange.id != secondPointerId) {
                             secondPointerId = secondChange.id
                             secondDownTimeMs = secondChange.uptimeMillis
                             secondStartPos = secondChange.position
@@ -1622,11 +1648,11 @@ fun PdfAnnotationCanvas(
                         val swipeDx = secondChange.position.x - secondStartPos.x
                         val swipeDy = secondChange.position.y - secondStartPos.y
 
-                        // Check if Finger 1 is held still as an anchor while Finger 2 swipes within 4 seconds (<= 4000ms)!
+                        // Check if Finger 1 is held still as an anchor while Finger 2 swipes (unlimited consecutive swipes!)
                         val isAnchorHeldForSecondSwipe =
                             !latestIsInfiniteCanvas &&
-                                secondDelayMs in 0L..4000L &&
-                                anchorDriftNow <= 48f
+                                secondDelayMs in 0L..8000L &&
+                                anchorDriftNow <= 52f
 
                         if (isAnchorHeldForSecondSwipe) {
                             // Keep zoomScale locked at scaleBeforeSecondFinger so the 2nd finger swipe doesn't accidentally pinch-zoom!
@@ -1634,10 +1660,13 @@ fun PdfAnnotationCanvas(
                                 secondFingerDelayMs = secondDelayMs,
                                 anchorMovedPx = anchorDriftNow,
                                 swipeDx = swipeDx,
-                                swipeDy = swipeDy
+                                swipeDy = swipeDy,
+                                maxAnchorMovePx = 52f,
+                                maxWindowMs = 8000L
                             )
                             if (turnDir != 0) {
                                 holdSwipeTurnTriggered = true
+                                usedHoldSwipeInGesture = true
                                 isPinching = false
                                 isPanning = false
                                 isGestureActive = false
@@ -1653,7 +1682,7 @@ fun PdfAnnotationCanvas(
                             }
                             // Suppress pinch-zoom distortion while Finger 1 is held still and Finger 2 initiates a horizontal page turn
                             if ((abs(swipeDx) > 10f && abs(swipeDx) > abs(swipeDy) * 1.15f) ||
-                                (secondDelayMs >= 110L && abs(swipeDy) < 76f)
+                                (secondDelayMs >= 95L && abs(swipeDy) < 76f)
                             ) {
                                 event.changes.forEach { it.consume() }
                                 continue
@@ -1705,10 +1734,14 @@ fun PdfAnnotationCanvas(
                     } else {
                         val change = pressed.first()
                         val delta = change.position - change.previousPosition
-                        val distFromStart = hypot(change.position.x - startPos.x, change.position.y - startPos.y)
+                        val distFromStart = hypot(change.position.x - anchorStartPos.x, change.position.y - anchorStartPos.y)
                         totalMovePx = max(totalMovePx, distFromStart)
                         if (secondPointerId == null && change.id == anchorPointerId) {
                             maxAnchorDriftBeforeSecondPx = max(maxAnchorDriftBeforeSecondPx, distFromStart)
+                        }
+                        if (usedHoldSwipeInGesture) {
+                            change.consume()
+                            continue
                         }
 
                         if (isPinching) {
@@ -1754,7 +1787,7 @@ fun PdfAnnotationCanvas(
                     }
                 }
 
-                if (holdSwipeTurnTriggered) {
+                if (holdSwipeTurnTriggered || usedHoldSwipeInGesture) {
                     return@awaitEachGesture
                 }
 
@@ -2598,10 +2631,10 @@ fun PdfAnnotationCanvas(
                 var unclampedPanX = panXAnim.value
                 var unclampedPanY = panYAnim.value
 
-                // 1-Finger Hold + 2nd-Finger Swipe Within 4 Seconds Page Turn State (even when an annotation tool is selected!)
-                val anchorPointerId = down.id
-                val anchorDownTimeMs = down.uptimeMillis
-                val anchorStartPos = down.position
+                // 1-Finger Hold + 2nd-Finger Swipe Page Turn State (continuous multi-turn even when an annotation tool is selected!)
+                var anchorPointerId = down.id
+                var anchorDownTimeMs = down.uptimeMillis
+                var anchorStartPos = down.position
                 var maxAnchorDriftBeforeSecondPx = 0f
                 var secondPointerId: androidx.compose.ui.input.pointer.PointerId? = null
                 var secondDownTimeMs = 0L
@@ -2610,6 +2643,7 @@ fun PdfAnnotationCanvas(
                 var panXBeforeSecondFinger = panXAnim.value
                 var panYBeforeSecondFinger = panYAnim.value
                 var holdSwipeTurnTriggered = false
+                var usedHoldSwipeInGesture = false
 
                 val isShapeTool = effectiveTool in listOf(
                     AnnotationToolType.LINE,
@@ -2662,12 +2696,24 @@ fun PdfAnnotationCanvas(
                         break
                     }
 
+                    // Reset Finger-2 state immediately on Finger-2 lift so user can keep Finger 1 held and swipe repeatedly
+                    if (activePointers.size == 1 && (secondPointerId != null || holdSwipeTurnTriggered)) {
+                        val remaining = activePointers.first()
+                        anchorPointerId = remaining.id
+                        anchorDownTimeMs = remaining.uptimeMillis
+                        anchorStartPos = remaining.position
+                        maxAnchorDriftBeforeSecondPx = 0f
+                        secondPointerId = null
+                        secondStartPos = Offset.Zero
+                        holdSwipeTurnTriggered = false
+                    }
+
                     if (holdSwipeTurnTriggered) {
                         event.changes.forEach { it.consume() }
                         continue
                     }
 
-                    // If user places 2 fingers down while annotating, check for 1-finger hold + 2nd-finger swipe within 4s OR switch to butter pinch-zoom!
+                    // If user places 2 fingers down while annotating, check for 1-finger hold + 2nd-finger swipe OR switch to butter pinch-zoom!
                     if (activePointers.size >= 2) {
                         val anchorChange = activePointers.firstOrNull { it.id == anchorPointerId } ?: activePointers.first()
                         val secondChange = activePointers.firstOrNull { it.id != anchorChange.id } ?: activePointers[1]
@@ -2687,7 +2733,7 @@ fun PdfAnnotationCanvas(
                             unclampedPanY = panYAnim.value
                         }
 
-                        if (secondPointerId == null) {
+                        if (secondPointerId == null || secondChange.id != secondPointerId) {
                             secondPointerId = secondChange.id
                             secondDownTimeMs = secondChange.uptimeMillis
                             secondStartPos = secondChange.position
@@ -2706,18 +2752,21 @@ fun PdfAnnotationCanvas(
 
                         val isAnchorHeldForSecondSwipe =
                             !latestIsInfiniteCanvas &&
-                                secondDelayMs in 0L..4000L &&
-                                anchorDriftNow <= 48f
+                                secondDelayMs in 0L..8000L &&
+                                anchorDriftNow <= 52f
 
                         if (isAnchorHeldForSecondSwipe) {
                             val turnDir = detectHoldOneFingerAndSecondFingerSwipeDirection(
                                 secondFingerDelayMs = secondDelayMs,
                                 anchorMovedPx = anchorDriftNow,
                                 swipeDx = swipeDx,
-                                swipeDy = swipeDy
+                                swipeDy = swipeDy,
+                                maxAnchorMovePx = 52f,
+                                maxWindowMs = 8000L
                             )
                             if (turnDir != 0) {
                                 holdSwipeTurnTriggered = true
+                                usedHoldSwipeInGesture = true
                                 isGestureActive = false
                                 scope.launch {
                                     scaleAnim.snapTo(scaleBeforeSecondFinger)
@@ -2730,7 +2779,7 @@ fun PdfAnnotationCanvas(
                                 continue
                             }
                             if ((abs(swipeDx) > 10f && abs(swipeDx) > abs(swipeDy) * 1.15f) ||
-                                (secondDelayMs >= 110L && abs(swipeDy) < 76f)
+                                (secondDelayMs >= 95L && abs(swipeDy) < 76f)
                             ) {
                                 event.changes.forEach { it.consume() }
                                 continue
@@ -2908,7 +2957,7 @@ fun PdfAnnotationCanvas(
                 predictedLiveTipNorm = null
                 liveCursorNorm = null
 
-                if (holdSwipeTurnTriggered) {
+                if (holdSwipeTurnTriggered || usedHoldSwipeInGesture) {
                     isDrawingLive = false
                     livePoints.clear()
                     liveStrokeDrawVersion++
@@ -3034,6 +3083,12 @@ fun PdfAnnotationCanvas(
             .fillMaxSize()
             .onSizeChanged { canvasSize = it }
             .testTag("pdf_annotation_canvas")
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    latestOnPaneInteracted()
+                }
+            }
             .then(hoverModifier)
             .then(gestureModifier)
     ) {

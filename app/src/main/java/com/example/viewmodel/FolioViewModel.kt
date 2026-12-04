@@ -105,6 +105,11 @@ enum class DashboardSection(val title: String) {
     HISTORY("History")
 }
 
+enum class SplitPdfPane {
+    PRIMARY,
+    SECONDARY
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
@@ -187,6 +192,42 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _unlockedSessionFilePath = MutableStateFlow<String?>(null)
     val unlockedSessionFilePath: StateFlow<String?> = _unlockedSessionFilePath.asStateFlow()
+
+    // Dual-PDF Side-by-Side Split-Screen State
+    private val _isSplitPdfMode = MutableStateFlow(false)
+    val isSplitPdfMode: StateFlow<Boolean> = _isSplitPdfMode.asStateFlow()
+
+    private val _activeSplitPane = MutableStateFlow(SplitPdfPane.PRIMARY)
+    val activeSplitPane: StateFlow<SplitPdfPane> = _activeSplitPane.asStateFlow()
+
+    private val _secondaryDocumentId = MutableStateFlow<Long?>(null)
+    val secondaryDocumentId: StateFlow<Long?> = _secondaryDocumentId.asStateFlow()
+
+    val secondaryDocument: StateFlow<DocumentEntity?> = _secondaryDocumentId
+        .flatMapLatest { id -> if (id != null) dao.observeDocumentById(id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val secondaryAnnotations: StateFlow<List<AnnotationEntity>> = _secondaryDocumentId
+        .flatMapLatest { id -> if (id != null) dao.observeAnnotationsForDocument(id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val secondaryBookmarks: StateFlow<List<BookmarkEntity>> = _secondaryDocumentId
+        .flatMapLatest { id -> if (id != null) dao.observeBookmarksForDocument(id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _secondaryPageIndex = MutableStateFlow(0)
+    val secondaryPageIndex: StateFlow<Int> = _secondaryPageIndex.asStateFlow()
+
+    private val _secondaryRequiresPasswordUnlock = MutableStateFlow(false)
+    val secondaryRequiresPasswordUnlock: StateFlow<Boolean> = _secondaryRequiresPasswordUnlock.asStateFlow()
+
+    private val _secondaryUnlockedFilePath = MutableStateFlow<String?>(null)
+    val secondaryUnlockedFilePath: StateFlow<String?> = _secondaryUnlockedFilePath.asStateFlow()
+
+    private val _secondaryPositionedTextLines = MutableStateFlow<List<PositionedTextLine>>(emptyList())
+    val secondaryPositionedTextLines: StateFlow<List<PositionedTextLine>> = _secondaryPositionedTextLines.asStateFlow()
+
+    private var secondaryPageAssistJob: Job? = null
 
     // Reader Features State (TOC, Search in PDF, Extracted Page Text, Positioned Lines, Metadata, TTS, Orientation Lock)
     private val _tocItems = MutableStateFlow<List<TocItem>>(emptyList())
@@ -352,9 +393,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val activeDoc = activeDocument.value
         if (activeDoc != null && activeDoc.id == docId) {
             pdfEngine.invalidateComposedPageCaches(activeDoc.filePath, pageIndex)
+            _unlockedSessionFilePath.value?.let { unlockedPath ->
+                pdfEngine.invalidateComposedPageCaches(unlockedPath, pageIndex)
+            }
         }
-        _unlockedSessionFilePath.value?.let { unlockedPath ->
-            pdfEngine.invalidateComposedPageCaches(unlockedPath, pageIndex)
+        val secDoc = secondaryDocument.value
+        if (secDoc != null && secDoc.id == docId) {
+            pdfEngine.invalidateComposedPageCaches(secDoc.filePath, pageIndex)
+            _secondaryUnlockedFilePath.value?.let { unlockedPath ->
+                pdfEngine.invalidateComposedPageCaches(unlockedPath, pageIndex)
+            }
         }
     }
 
@@ -508,6 +556,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             if (_isFullScreenLocked.value) {
                 _isFullScreenLocked.value = false
             }
+            if (_isSplitPdfMode.value) {
+                _isSplitPdfMode.value = false
+                _activeSplitPane.value = SplitPdfPane.PRIMARY
+                _secondaryDocumentId.value = null
+                _secondaryUnlockedFilePath.value = null
+            }
         }
         _currentScreen.value = screen
         persistSessionNow()
@@ -636,6 +690,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             }
             val file = File(doc.filePath)
             val isEncrypted = pdfEngine.isPdfPasswordProtected(file)
+
+            _isSplitPdfMode.value = false
+            _activeSplitPane.value = SplitPdfPane.PRIMARY
+            _secondaryDocumentId.value = null
+            _secondaryUnlockedFilePath.value = null
+            _secondaryRequiresPasswordUnlock.value = false
+            _secondaryPositionedTextLines.value = emptyList()
 
             val initialAnns = dao.getAllAnnotationsForDocumentSync(docId)
             undoStack.clear()
@@ -767,6 +828,202 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _positionedTextLines.value = pdfEngine.extractPositionedTextLines(path, clamped)
             }
         }
+    }
+
+    // ==================== DUAL-PDF SIDE-BY-SIDE SPLIT-SCREEN ENGINE ====================
+
+    fun getEffectiveSecondaryFilePath(): String? {
+        return _secondaryUnlockedFilePath.value ?: secondaryDocument.value?.filePath
+    }
+
+    fun openSecondaryDocumentForSplit(docId: Long) {
+        viewModelScope.launch {
+            val doc = dao.getDocumentById(docId) ?: return@launch
+            if (doc.category == DocumentCategory.WORD_DOC.name) {
+                showBanner("Select a PDF or Notebook for Split View.")
+                return@launch
+            }
+            val file = File(doc.filePath)
+            val isEncrypted = pdfEngine.isPdfPasswordProtected(file)
+            val safePage = doc.currentPage.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
+            _secondaryPageIndex.value = safePage
+            _secondaryDocumentId.value = docId
+            _secondaryPositionedTextLines.value = emptyList()
+            _isSplitPdfMode.value = true
+            _activeSplitPane.value = SplitPdfPane.SECONDARY
+            _selectedAnnotationId.value = null
+            _selectedPdfRegionRect.value = null
+            _multiSelectedAnnotationIds.value = emptySet()
+
+            if (isEncrypted) {
+                _secondaryRequiresPasswordUnlock.value = true
+                _secondaryUnlockedFilePath.value = null
+            } else {
+                _secondaryRequiresPasswordUnlock.value = false
+                _secondaryUnlockedFilePath.value = doc.filePath
+                refreshSecondaryAssistants(doc.filePath, safePage, doc.category == DocumentCategory.NOTEBOOK.name)
+            }
+
+            val now = System.currentTimeMillis()
+            dao.updateDocument(doc.copy(lastOpenedAt = now, isPasswordProtected = isEncrypted))
+            dao.insertHistory(
+                HistoryEntity(
+                    documentId = doc.id,
+                    documentTitle = doc.title,
+                    pageIndex = safePage,
+                    totalPages = doc.pageCount,
+                    actionLabel = "Split View",
+                    timestamp = now
+                )
+            )
+            if (_currentScreen.value != AppScreen.READER_EDITOR) {
+                _currentScreen.value = AppScreen.READER_EDITOR
+                persistSessionNow()
+            }
+            soundEngine.triggerHaptic(14L, 70)
+            showBanner("Split View: '${doc.title}' opened side-by-side")
+        }
+    }
+
+    fun unlockSecondaryDocumentWithPassword(password: String, permanentlyRemove: Boolean) {
+        val doc = secondaryDocument.value ?: return
+        viewModelScope.launch {
+            _isBusyProcessing.value = true
+            val unlockedFile = pdfEngine.unlockPdfToTempOrInPlace(
+                file = File(doc.filePath),
+                password = password,
+                overwriteInPlace = permanentlyRemove
+            )
+            _isBusyProcessing.value = false
+            if (unlockedFile != null) {
+                val realPageCount = pdfEngine.getPageCount(unlockedFile)
+                _secondaryRequiresPasswordUnlock.value = false
+                _secondaryUnlockedFilePath.value = unlockedFile.absolutePath
+                dao.updateDocument(
+                    doc.copy(
+                        pageCount = realPageCount,
+                        isPasswordProtected = !permanentlyRemove
+                    )
+                )
+                refreshSecondaryAssistants(unlockedFile.absolutePath, _secondaryPageIndex.value, false)
+                showBanner("Unlocked '${doc.title}'")
+            } else {
+                showBanner("Incorrect password.")
+            }
+        }
+    }
+
+    private fun refreshSecondaryAssistants(filePath: String, pageIndex: Int, isNotebook: Boolean) {
+        secondaryPageAssistJob?.cancel()
+        if (isNotebook) {
+            _secondaryPositionedTextLines.value = emptyList()
+            return
+        }
+        secondaryPageAssistJob = viewModelScope.launch {
+            delay(200L)
+            _secondaryPositionedTextLines.value = pdfEngine.extractPositionedTextLines(filePath, pageIndex)
+        }
+    }
+
+    fun setSecondaryPage(newPageIndex: Int, playSound: Boolean = false, isFastTurn: Boolean = false) {
+        val doc = secondaryDocument.value ?: return
+        val clamped = newPageIndex.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
+        if (clamped == _secondaryPageIndex.value && !playSound) return
+        _secondaryPageIndex.value = clamped
+        if (_activeSplitPane.value == SplitPdfPane.SECONDARY) {
+            _selectedAnnotationId.value = null
+            _selectedPdfRegionRect.value = null
+            _multiSelectedAnnotationIds.value = emptySet()
+        }
+        if (playSound) {
+            soundEngine.playPageTurn(isFastTurn)
+        }
+        viewModelScope.launch {
+            dao.updateDocument(
+                doc.copy(
+                    currentPage = clamped,
+                    lastOpenedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        val path = getEffectiveSecondaryFilePath() ?: doc.filePath
+        refreshSecondaryAssistants(path, clamped, doc.category == DocumentCategory.NOTEBOOK.name)
+    }
+
+    fun setActiveSplitPane(pane: SplitPdfPane) {
+        if (_activeSplitPane.value == pane) return
+        _activeSplitPane.value = pane
+        _selectedAnnotationId.value = null
+        _selectedPdfRegionRect.value = null
+        _multiSelectedAnnotationIds.value = emptySet()
+        soundEngine.triggerHaptic(6L, 38)
+    }
+
+    fun swapSplitPanes() {
+        val pDocId = _activeDocumentId.value ?: return
+        val sDocId = _secondaryDocumentId.value ?: return
+        val pPage = _currentPageIndex.value
+        val sPage = _secondaryPageIndex.value
+        val pPath = _unlockedSessionFilePath.value
+        val sPath = _secondaryUnlockedFilePath.value
+        val pLines = _positionedTextLines.value
+        val sLines = _secondaryPositionedTextLines.value
+        val pLock = _requiresPasswordUnlock.value
+        val sLock = _secondaryRequiresPasswordUnlock.value
+
+        _activeDocumentId.value = sDocId
+        _currentPageIndex.value = sPage
+        _unlockedSessionFilePath.value = sPath
+        _positionedTextLines.value = sLines
+        _requiresPasswordUnlock.value = sLock
+
+        _secondaryDocumentId.value = pDocId
+        _secondaryPageIndex.value = pPage
+        _secondaryUnlockedFilePath.value = pPath
+        _secondaryPositionedTextLines.value = pLines
+        _secondaryRequiresPasswordUnlock.value = pLock
+
+        _activeSplitPane.value = if (_activeSplitPane.value == SplitPdfPane.PRIMARY) {
+            SplitPdfPane.SECONDARY
+        } else {
+            SplitPdfPane.PRIMARY
+        }
+        _selectedAnnotationId.value = null
+        _selectedPdfRegionRect.value = null
+        _multiSelectedAnnotationIds.value = emptySet()
+        soundEngine.triggerHaptic(10L, 55)
+        persistSessionNow()
+        showBanner("Swapped left & right PDFs")
+    }
+
+    fun closeSplitPdfMode() {
+        _activeSplitPane.value = SplitPdfPane.PRIMARY
+        if (!_isSplitPdfMode.value) return
+        secondaryPageAssistJob?.cancel()
+        _isSplitPdfMode.value = false
+        _secondaryDocumentId.value = null
+        _secondaryUnlockedFilePath.value = null
+        _secondaryRequiresPasswordUnlock.value = false
+        _secondaryPositionedTextLines.value = emptyList()
+        _selectedAnnotationId.value = null
+        _selectedPdfRegionRect.value = null
+        _multiSelectedAnnotationIds.value = emptySet()
+        soundEngine.triggerHaptic(8L, 45)
+        showBanner("Closed Split View")
+    }
+
+    private fun resolveFocusedDocAndPage(): Triple<DocumentEntity?, Int, String?> {
+        val useSecondary = _isSplitPdfMode.value && _activeSplitPane.value == SplitPdfPane.SECONDARY && secondaryDocument.value != null
+        return if (useSecondary) {
+            Triple(secondaryDocument.value, _secondaryPageIndex.value, getEffectiveSecondaryFilePath())
+        } else {
+            Triple(activeDocument.value, _currentPageIndex.value, getEffectiveActiveFilePath())
+        }
+    }
+
+    private fun resolveFocusedAnnotations(): List<AnnotationEntity> {
+        val useSecondary = _isSplitPdfMode.value && _activeSplitPane.value == SplitPdfPane.SECONDARY && secondaryDocument.value != null
+        return if (useSecondary) secondaryAnnotations.value else activeAnnotations.value
     }
 
     // ==================== BOOKMARKS, SEARCH, TTS, & DOCUMENT ACTIONS ====================
@@ -940,7 +1197,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         // If an annotation is currently selected, update its color live
         val selId = _selectedAnnotationId.value
         if (selId != null) {
-            val existing = activeAnnotations.value.firstOrNull { it.id == selId }
+            val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId }
             if (existing != null) {
                 updateAnnotation(existing.copy(colorArgb = colorArgb))
             }
@@ -1221,9 +1478,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
      * Samsung Notes-style 1-Tap "Straighten & Align Handwriting" across the active page.
      */
     fun alignCurrentPageHandwriting() {
-        val doc = activeDocument.value ?: return
-        val page = _currentPageIndex.value
-        val pageAnns = activeAnnotations.value.filter { it.pageIndex == page }
+        val (doc, page, _) = resolveFocusedDocAndPage()
+        if (doc == null) return
+        val pageAnns = resolveFocusedAnnotations().filter { it.pageIndex == page }
         val aligned = SamsungHandwritingAligner.alignPageHandwriting(pageAnns)
         if (aligned.isEmpty()) {
             showBanner("Write with Pen or Pencil first to straighten & align lines.")
@@ -1243,23 +1500,23 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _hasUnsavedSessionEdits.value = true
             invalidateCacheForAnnotationEdit(doc.id, page)
             soundEngine.triggerHaptic(18L, 85)
-            showBanner("Aligned ${aligned.size} handwriting strokes neatly!")
+            showBanner("Aligned ${aligned.size} strokes")
         }
     }
 
     /**
      * Inserts a clean typed note, Math Notes solved equation, voice-dictated sentence, or Apple Notes checklist
-     * cleanly line-by-line onto the current page.
+     * cleanly line-by-line onto the focused page.
      */
     fun insertCleanTypedNoteBlock(rawText: String, isChecklist: Boolean = false) {
-        val doc = activeDocument.value ?: return
-        val page = _currentPageIndex.value
+        val (doc, page, _) = resolveFocusedDocAndPage()
+        if (doc == null) return
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return
 
         viewModelScope.launch {
             ensureSessionSnapshotCaptured(doc.id)
-            val existingTypedYs = activeAnnotations.value
+            val existingTypedYs = resolveFocusedAnnotations()
                 .filter { it.pageIndex == page && it.toolType == AnnotationToolType.TEXT.name }
                 .mapNotNull { it.getPoints().firstOrNull()?.y }
                 .sorted()
@@ -1355,18 +1612,71 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _isTapToPasteArmed.value = false
     }
 
+    fun deleteClipboardItem(itemId: String) {
+        val target = _clipboardHistory.value.firstOrNull { it.id == itemId }
+        val remaining = _clipboardHistory.value.filterNot { it.id == itemId }
+        _clipboardHistory.value = remaining
+        if (_activeClipboardItem.value?.id == itemId) {
+            _activeClipboardItem.value = remaining.firstOrNull()
+            _isTapToPasteArmed.value = false
+        }
+        if (target is FolioClipboardItem.ImageSnippetClip) {
+            val stillUsed = remaining.any { it is FolioClipboardItem.ImageSnippetClip && it.imagePath == target.imagePath }
+            if (!stillUsed && target.imagePath.contains("clipboard_snippets")) {
+                runCatching { File(target.imagePath).delete() }
+            }
+        }
+        soundEngine.triggerHaptic(8L, 45)
+        showBanner("Removed clip")
+    }
+
+    fun clearClipboardHistory() {
+        val old = _clipboardHistory.value
+        _clipboardHistory.value = emptyList()
+        _activeClipboardItem.value = null
+        _isTapToPasteArmed.value = false
+        old.filterIsInstance<FolioClipboardItem.ImageSnippetClip>().forEach { clip ->
+            if (clip.imagePath.contains("clipboard_snippets")) {
+                runCatching { File(clip.imagePath).delete() }
+            }
+        }
+        soundEngine.triggerHaptic(10L, 55)
+        showBanner("Cleared app clips")
+    }
+
+    fun clearSystemClipboard(context: Context, alsoClearAppClips: Boolean = false) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                cm.clearPrimaryClip()
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || cm.hasPrimaryClip()) {
+                cm.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        }
+        if (alsoClearAppClips) {
+            clearClipboardHistory()
+        }
+        soundEngine.triggerHaptic(10L, 60)
+        showBanner("System clipboard cleared")
+    }
+
     /**
      * Copies all PDF text AND/OR typed annotations inside [rectNorm] (or from selected text annotations)
      * into both the Android system clipboard and Folio's cross-page clipboard.
+     * Supports single-page, double-page spread, and Dual-PDF split panes cleanly.
      */
     fun copySelectedTextOrRegionText(
         context: Context,
         rectNorm: RectF?,
-        selectedAnnotations: List<AnnotationEntity>
+        selectedAnnotations: List<AnnotationEntity>,
+        isDoubleSpread: Boolean = false,
+        rightPageIndex: Int = -1
     ) {
-        val doc = activeDocument.value ?: return
-        val page = _currentPageIndex.value
-        val filePath = getEffectiveActiveFilePath() ?: doc.filePath
+        val (doc, page, resolvedPath) = resolveFocusedDocAndPage()
+        if (doc == null) return
+        val filePath = resolvedPath ?: doc.filePath
+        val spreadActive = isDoubleSpread && rightPageIndex >= 0
         viewModelScope.launch {
             val annTexts = selectedAnnotations.mapNotNull { ann ->
                 when (ann.toolType) {
@@ -1378,14 +1688,42 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val pdfRegionText = if (rectNorm != null) {
-                pdfEngine.extractTextInNormalizedRect(
-                    filePath = filePath,
-                    pageIndex = page,
-                    leftNorm = rectNorm.left,
-                    topNorm = rectNorm.top,
-                    rightNorm = rectNorm.right,
-                    bottomNorm = rectNorm.bottom
-                )
+                val sl = minOf(rectNorm.left, rectNorm.right).coerceIn(0f, 1f)
+                val sr = maxOf(rectNorm.left, rectNorm.right).coerceIn(0f, 1f)
+                val t = minOf(rectNorm.top, rectNorm.bottom).coerceIn(0f, 1f)
+                val b = maxOf(rectNorm.top, rectNorm.bottom).coerceIn(0f, 1f)
+                if (!spreadActive) {
+                    pdfEngine.extractTextInNormalizedRect(
+                        filePath = filePath,
+                        pageIndex = page,
+                        leftNorm = sl,
+                        topNorm = t,
+                        rightNorm = sr,
+                        bottomNorm = b
+                    )
+                } else {
+                    val leftPart = if (sl < 0.495f) {
+                        pdfEngine.extractTextInNormalizedRect(
+                            filePath = filePath,
+                            pageIndex = page,
+                            leftNorm = (sl * 2f).coerceIn(0f, 0.99f),
+                            topNorm = t,
+                            rightNorm = (sr * 2f).coerceIn(0.01f, 1f),
+                            bottomNorm = b
+                        )
+                    } else ""
+                    val rightPart = if (sr > 0.505f) {
+                        pdfEngine.extractTextInNormalizedRect(
+                            filePath = filePath,
+                            pageIndex = rightPageIndex,
+                            leftNorm = ((sl - 0.5f) * 2f).coerceIn(0f, 0.99f),
+                            topNorm = t,
+                            rightNorm = ((sr - 0.5f) * 2f).coerceIn(0.01f, 1f),
+                            bottomNorm = b
+                        )
+                    } else ""
+                    listOf(leftPart, rightPart).filter { it.isNotBlank() }.joinToString("\n\n")
+                }
             } else {
                 ""
             }
@@ -1397,7 +1735,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 .trim()
 
             if (combined.isBlank()) {
-                showBanner("No selectable text found here — try Copy Image for scanned pages.")
+                showBanner("No text here — try Snap for scanned pages.")
                 return@launch
             }
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1412,38 +1750,149 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             )
             _isTapToPasteArmed.value = false
             soundEngine.triggerHaptic(12L, 70)
-            showBanner("Copied text — switch to any page & Paste!")
+            showBanner("Copied text — tap Paste anywhere")
         }
     }
 
     /**
      * Captures the exact selected region [rectNorm] (combining HD PDF page content + annotations) as a
      * crisp PNG image snippet and places it on Folio's cross-page clipboard + Android system clipboard.
+     * Accurately resolves 2-page spread halves & real page aspect ratios so snapshots never clip or squash!
      */
-    fun copyRegionAsImage(context: Context, rectNorm: RectF) {
-        val doc = activeDocument.value ?: return
-        val page = _currentPageIndex.value
-        val filePath = getEffectiveActiveFilePath() ?: doc.filePath
-        val pageAnns = activeAnnotations.value.filter { it.pageIndex == page }
+    fun copyRegionAsImage(
+        context: Context,
+        rectNorm: RectF,
+        isDoubleSpread: Boolean = false,
+        rightPageIndex: Int = -1
+    ) {
+        val (doc, page, resolvedPath) = resolveFocusedDocAndPage()
+        if (doc == null) return
+        val filePath = resolvedPath ?: doc.filePath
+        val docAnns = resolveFocusedAnnotations()
+        val spreadActive = isDoubleSpread && rightPageIndex >= 0
+        val sl = minOf(rectNorm.left, rectNorm.right).coerceIn(0f, 0.99f)
+        val sr = maxOf(rectNorm.left, rectNorm.right).coerceIn(sl + 0.01f, 1f)
+        val t = minOf(rectNorm.top, rectNorm.bottom).coerceIn(0f, 0.99f)
+        val b = maxOf(rectNorm.top, rectNorm.bottom).coerceIn(t + 0.01f, 1f)
+
         viewModelScope.launch {
             _isBusyProcessing.value = true
-            val snapshotFile = pdfEngine.captureNormalizedRegionSnapshot(
-                filePath = filePath,
-                pageIndex = page,
-                leftNorm = rectNorm.left,
-                topNorm = rectNorm.top,
-                rightNorm = rectNorm.right,
-                bottomNorm = rectNorm.bottom,
-                pageAnnotations = pageAnns
-            )
-            val regionText = pdfEngine.extractTextInNormalizedRect(
-                filePath = filePath,
-                pageIndex = page,
-                leftNorm = rectNorm.left,
-                topNorm = rectNorm.top,
-                rightNorm = rectNorm.right,
-                bottomNorm = rectNorm.bottom
-            )
+            val snapshotFile: File?
+            val regionText: String
+            val pageAspect: Float
+            val wNorm: Float
+            val hNorm = (b - t).coerceIn(0.05f, 0.88f)
+            val labelPage: Int
+
+            if (!spreadActive) {
+                val pageAnns = docAnns.filter { it.pageIndex == page }
+                pageAspect = pdfEngine.getPageAspectRatio(filePath, page)
+                snapshotFile = pdfEngine.captureNormalizedRegionSnapshot(
+                    filePath = filePath,
+                    pageIndex = page,
+                    leftNorm = sl,
+                    topNorm = t,
+                    rightNorm = sr,
+                    bottomNorm = b,
+                    pageAnnotations = pageAnns
+                )
+                regionText = pdfEngine.extractTextInNormalizedRect(
+                    filePath = filePath,
+                    pageIndex = page,
+                    leftNorm = sl,
+                    topNorm = t,
+                    rightNorm = sr,
+                    bottomNorm = b
+                )
+                wNorm = (sr - sl).coerceIn(0.10f, 0.90f)
+                labelPage = page + 1
+            } else if (sr <= 0.505f) {
+                // Entirely on Left page of 2-page spread
+                val localL = (sl * 2f).coerceIn(0f, 0.99f)
+                val localR = (sr * 2f).coerceIn(localL + 0.01f, 1f)
+                val pageAnns = docAnns.filter { it.pageIndex == page }
+                pageAspect = pdfEngine.getPageAspectRatio(filePath, page)
+                snapshotFile = pdfEngine.captureNormalizedRegionSnapshot(
+                    filePath = filePath,
+                    pageIndex = page,
+                    leftNorm = localL,
+                    topNorm = t,
+                    rightNorm = localR,
+                    bottomNorm = b,
+                    pageAnnotations = pageAnns
+                )
+                regionText = pdfEngine.extractTextInNormalizedRect(
+                    filePath = filePath,
+                    pageIndex = page,
+                    leftNorm = localL,
+                    topNorm = t,
+                    rightNorm = localR,
+                    bottomNorm = b
+                )
+                wNorm = (localR - localL).coerceIn(0.10f, 0.90f)
+                labelPage = page + 1
+            } else if (sl >= 0.495f) {
+                // Entirely on Right page of 2-page spread
+                val localL = ((sl - 0.5f) * 2f).coerceIn(0f, 0.99f)
+                val localR = ((sr - 0.5f) * 2f).coerceIn(localL + 0.01f, 1f)
+                val pageAnns = docAnns.filter { it.pageIndex == rightPageIndex }
+                pageAspect = pdfEngine.getPageAspectRatio(filePath, rightPageIndex)
+                snapshotFile = pdfEngine.captureNormalizedRegionSnapshot(
+                    filePath = filePath,
+                    pageIndex = rightPageIndex,
+                    leftNorm = localL,
+                    topNorm = t,
+                    rightNorm = localR,
+                    bottomNorm = b,
+                    pageAnnotations = pageAnns
+                )
+                regionText = pdfEngine.extractTextInNormalizedRect(
+                    filePath = filePath,
+                    pageIndex = rightPageIndex,
+                    leftNorm = localL,
+                    topNorm = t,
+                    rightNorm = localR,
+                    bottomNorm = b
+                )
+                wNorm = (localR - localL).coerceIn(0.10f, 0.90f)
+                labelPage = rightPageIndex + 1
+            } else {
+                // Spans across center spine between Left & Right spread pages
+                val leftAnns = docAnns.filter { it.pageIndex == page }
+                val rightAnns = docAnns.filter { it.pageIndex == rightPageIndex }
+                pageAspect = pdfEngine.getPageAspectRatio(filePath, page)
+                snapshotFile = pdfEngine.captureDoubleSpreadRegionSnapshot(
+                    filePath = filePath,
+                    leftPageIndex = page,
+                    rightPageIndex = rightPageIndex,
+                    spreadLeftNorm = sl,
+                    spreadTopNorm = t,
+                    spreadRightNorm = sr,
+                    spreadBottomNorm = b,
+                    leftAnnotations = leftAnns,
+                    rightAnnotations = rightAnns
+                )
+                val leftTxt = pdfEngine.extractTextInNormalizedRect(
+                    filePath = filePath,
+                    pageIndex = page,
+                    leftNorm = (sl * 2f).coerceIn(0f, 0.99f),
+                    topNorm = t,
+                    rightNorm = 1f,
+                    bottomNorm = b
+                )
+                val rightTxt = pdfEngine.extractTextInNormalizedRect(
+                    filePath = filePath,
+                    pageIndex = rightPageIndex,
+                    leftNorm = 0f,
+                    topNorm = t,
+                    rightNorm = ((sr - 0.5f) * 2f).coerceIn(0.01f, 1f),
+                    bottomNorm = b
+                )
+                regionText = listOf(leftTxt, rightTxt).filter { it.isNotBlank() }.joinToString("\n\n")
+                wNorm = ((sr - sl) * 1.4f).coerceIn(0.18f, 0.88f)
+                labelPage = page + 1
+            }
+
             _isBusyProcessing.value = false
             if (snapshotFile == null || !snapshotFile.exists()) {
                 showBanner("Unable to capture selected area.")
@@ -1452,12 +1901,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(snapshotFile.absolutePath, opts)
             val aspect = if (opts.outHeight > 0) {
-                (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.15f, 6.0f)
+                (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.10f, 10.0f)
             } else {
                 1.0f
             }
-            val wNorm = (rectNorm.right - rectNorm.left).coerceIn(0.10f, 0.90f)
-            val hNorm = (rectNorm.bottom - rectNorm.top).coerceIn(0.05f, 0.88f)
             runCatching {
                 val uri = FileProvider.getUriForFile(
                     context,
@@ -1470,17 +1917,18 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             pushClipboardItem(
                 FolioClipboardItem.ImageSnippetClip(
                     id = "img_${System.nanoTime()}",
-                    label = "Snapshot (P.${page + 1})",
+                    label = "Snap (P.$labelPage)",
                     imagePath = snapshotFile.absolutePath,
                     widthNorm = wNorm,
                     heightNorm = hNorm,
                     aspectRatio = aspect,
-                    extractedText = regionText
+                    extractedText = regionText,
+                    pageAspectRatio = pageAspect
                 )
             )
             _isTapToPasteArmed.value = false
             soundEngine.triggerHaptic(14L, 75)
-            showBanner("Copied area as HD image — go to any page & Paste!")
+            showBanner("Snapshot ready — tap Paste anywhere")
         }
     }
 
@@ -1493,9 +1941,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         fallbackRectNorm: RectF? = null
     ) {
         if (selectedAnnotations.isEmpty()) return
-        // Resolve canonical page-local records from Room/StateFlow so 2-page spread coordinates are never distorted
+        val focusedAnns = resolveFocusedAnnotations()
         val selectedIds = selectedAnnotations.map { it.id }.toSet()
-        val canonical = activeAnnotations.value.filter { it.id in selectedIds }.ifEmpty { selectedAnnotations }
+        val canonical = focusedAnns.filter { it.id in selectedIds }.ifEmpty { selectedAnnotations }
         val (normalized, wNorm, hNorm) = FolioClipboardTransform.normalizeAnnotationsForClipboard(
             annotations = canonical,
             fallbackBoundsNorm = fallbackRectNorm
@@ -1528,83 +1976,146 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         )
         _isTapToPasteArmed.value = false
         soundEngine.triggerHaptic(12L, 70)
-        showBanner("Copied ${canonical.size} selected item(s) — switch page & Paste!")
+        showBanner("Copied ${canonical.size} item(s) — tap Paste anywhere")
     }
 
     /**
-     * Converts a selected rectangular PDF area directly into crisp highlighter bands.
+     * Converts a selected rectangular PDF area directly into crisp highlighter bands (1P & 2P spread aware).
      */
-    fun highlightPdfRegion(rectNorm: RectF) {
-        val doc = activeDocument.value ?: return
-        val page = _currentPageIndex.value
-        val l = minOf(rectNorm.left, rectNorm.right).coerceIn(0.01f, 0.98f)
-        val r = maxOf(rectNorm.left, rectNorm.right).coerceIn(l + 0.02f, 0.99f)
+    fun highlightPdfRegion(
+        rectNorm: RectF,
+        isDoubleSpread: Boolean = false,
+        rightPageIndex: Int = -1
+    ) {
+        val (doc, page, _) = resolveFocusedDocAndPage()
+        if (doc == null) return
+        val spreadActive = isDoubleSpread && rightPageIndex >= 0
+        val sl = minOf(rectNorm.left, rectNorm.right).coerceIn(0.01f, 0.98f)
+        val sr = maxOf(rectNorm.left, rectNorm.right).coerceIn(sl + 0.01f, 0.99f)
         val t = minOf(rectNorm.top, rectNorm.bottom).coerceIn(0.01f, 0.98f)
         val b = maxOf(rectNorm.top, rectNorm.bottom).coerceIn(t + 0.015f, 0.99f)
         val midY = (t + b) * 0.5f
         val strokeWidth = ((b - t) * 720f).coerceIn(14f, 44f)
-        val ann = AnnotationEntity(
-            documentId = doc.id,
-            pageIndex = page,
-            toolType = AnnotationToolType.HIGHLIGHTER.name,
-            colorArgb = toolColors[AnnotationToolType.HIGHLIGHTER] ?: 0xFFFDE047.toInt(),
-            strokeWidth = strokeWidth,
-            opacity = 0.28f,
-            pointsEncoded = NormalizedPoint.encodeList(
-                listOf(NormalizedPoint(l, midY, 1.0f), NormalizedPoint(r, midY, 1.0f))
-            ),
-            scaleFactor = 1.0f
-        )
-        commitAnnotation(ann)
+        val hlColor = toolColors[AnnotationToolType.HIGHLIGHTER] ?: 0xFFFDE047.toInt()
+
+        if (!spreadActive) {
+            commitAnnotation(
+                AnnotationEntity(
+                    documentId = doc.id,
+                    pageIndex = page,
+                    toolType = AnnotationToolType.HIGHLIGHTER.name,
+                    colorArgb = hlColor,
+                    strokeWidth = strokeWidth,
+                    opacity = 0.28f,
+                    pointsEncoded = NormalizedPoint.encodeList(
+                        listOf(NormalizedPoint(sl, midY, 1.0f), NormalizedPoint(sr, midY, 1.0f))
+                    ),
+                    scaleFactor = 1.0f
+                )
+            )
+        } else {
+            if (sl < 0.495f) {
+                val ll = (sl * 2f).coerceIn(0.01f, 0.98f)
+                val lr = (sr * 2f).coerceIn(ll + 0.01f, 0.99f)
+                commitAnnotation(
+                    AnnotationEntity(
+                        documentId = doc.id,
+                        pageIndex = page,
+                        toolType = AnnotationToolType.HIGHLIGHTER.name,
+                        colorArgb = hlColor,
+                        strokeWidth = strokeWidth,
+                        opacity = 0.28f,
+                        pointsEncoded = NormalizedPoint.encodeList(
+                            listOf(NormalizedPoint(ll, midY, 1.0f), NormalizedPoint(lr, midY, 1.0f))
+                        ),
+                        scaleFactor = 1.0f
+                    )
+                )
+            }
+            if (sr > 0.505f) {
+                val rl = ((sl - 0.5f) * 2f).coerceIn(0.01f, 0.98f)
+                val rr = ((sr - 0.5f) * 2f).coerceIn(rl + 0.01f, 0.99f)
+                commitAnnotation(
+                    AnnotationEntity(
+                        documentId = doc.id,
+                        pageIndex = rightPageIndex,
+                        toolType = AnnotationToolType.HIGHLIGHTER.name,
+                        colorArgb = hlColor,
+                        strokeWidth = strokeWidth,
+                        opacity = 0.28f,
+                        pointsEncoded = NormalizedPoint.encodeList(
+                            listOf(NormalizedPoint(rl, midY, 1.0f), NormalizedPoint(rr, midY, 1.0f))
+                        ),
+                        scaleFactor = 1.0f
+                    )
+                )
+            }
+        }
         _selectedPdfRegionRect.value = null
         soundEngine.triggerHaptic(10L, 60)
-        showBanner("Highlighted selected area")
+        showBanner("Highlighted area")
     }
 
     /**
-     * Pastes [overrideItem] or the active Folio clipboard item onto the current page (or [targetCenterNorm]),
-     * automatically entering SELECT mode on the pasted object so the user can immediately drag, resize, or zoom!
+     * Pastes [overrideItem] or the active Folio clipboard item onto the focused page (or spread half),
+     * matching target page aspect ratio so pasted snapshots never crop or squash, then selects the object!
      */
     fun pasteClipboardItemOnPage(
         targetCenterNorm: NormalizedPoint? = null,
-        overrideItem: FolioClipboardItem? = null
+        overrideItem: FolioClipboardItem? = null,
+        isDoubleSpread: Boolean = false,
+        rightPageIndex: Int = -1,
+        targetPageOverride: Int? = null
     ) {
-        val doc = activeDocument.value ?: return
+        val (doc, focusedPage, resolvedPath) = resolveFocusedDocAndPage()
+        if (doc == null) return
         val item = overrideItem ?: _activeClipboardItem.value ?: return
-        val page = _currentPageIndex.value
-        val isNotebook = doc.category == DocumentCategory.NOTEBOOK.name
-        val center = targetCenterNorm ?: NormalizedPoint(0.50f, 0.45f, 1.0f)
-
-        val toInsert: List<AnnotationEntity> = when (item) {
-            is FolioClipboardItem.AnnotationsClip -> FolioClipboardTransform.buildPastedAnnotations(
-                clip = item,
-                targetDocId = doc.id,
-                targetPageIndex = page,
-                targetCenterNorm = center,
-                clampToPage = !isNotebook
-            )
-            is FolioClipboardItem.ImageSnippetClip -> listOf(
-                FolioClipboardTransform.buildPastedImageAnnotation(
-                    clip = item,
-                    targetDocId = doc.id,
-                    targetPageIndex = page,
-                    targetCenterNorm = center,
-                    clampToPage = !isNotebook
-                )
-            )
-            is FolioClipboardItem.TextClip -> listOf(
-                FolioClipboardTransform.buildPastedTextAnnotation(
-                    text = item.text,
-                    targetDocId = doc.id,
-                    targetPageIndex = page,
-                    targetCenterNorm = center,
-                    clampToPage = !isNotebook
-                )
-            )
+        val spreadActive = isDoubleSpread && rightPageIndex >= 0
+        val (targetPage, localCenter) = when {
+            targetPageOverride != null ->
+                targetPageOverride to (targetCenterNorm ?: NormalizedPoint(0.50f, 0.45f, 1.0f))
+            spreadActive && targetCenterNorm != null && targetCenterNorm.x >= 0.5f ->
+                rightPageIndex to targetCenterNorm.copy(x = ((targetCenterNorm.x - 0.5f) * 2f).coerceIn(0.03f, 0.97f))
+            spreadActive && targetCenterNorm != null ->
+                focusedPage to targetCenterNorm.copy(x = (targetCenterNorm.x * 2f).coerceIn(0.03f, 0.97f))
+            else ->
+                focusedPage to (targetCenterNorm ?: NormalizedPoint(0.50f, 0.45f, 1.0f))
         }
-        if (toInsert.isEmpty()) return
+        val isNotebook = doc.category == DocumentCategory.NOTEBOOK.name
+        val filePath = resolvedPath ?: doc.filePath
 
         viewModelScope.launch {
+            val targetAspect = if (isNotebook) 0.707f else pdfEngine.getPageAspectRatio(filePath, targetPage)
+            val toInsert: List<AnnotationEntity> = when (item) {
+                is FolioClipboardItem.AnnotationsClip -> FolioClipboardTransform.buildPastedAnnotations(
+                    clip = item,
+                    targetDocId = doc.id,
+                    targetPageIndex = targetPage,
+                    targetCenterNorm = localCenter,
+                    clampToPage = !isNotebook
+                )
+                is FolioClipboardItem.ImageSnippetClip -> listOf(
+                    FolioClipboardTransform.buildPastedImageAnnotation(
+                        clip = item,
+                        targetDocId = doc.id,
+                        targetPageIndex = targetPage,
+                        targetCenterNorm = localCenter,
+                        clampToPage = !isNotebook,
+                        targetPageAspectRatio = targetAspect
+                    )
+                )
+                is FolioClipboardItem.TextClip -> listOf(
+                    FolioClipboardTransform.buildPastedTextAnnotation(
+                        text = item.text,
+                        targetDocId = doc.id,
+                        targetPageIndex = targetPage,
+                        targetCenterNorm = localCenter,
+                        clampToPage = !isNotebook
+                    )
+                )
+            }
+            if (toInsert.isEmpty()) return@launch
+
             ensureSessionSnapshotCaptured(doc.id)
             val newIds = dao.insertAnnotations(toInsert)
             val inserted = toInsert.zip(newIds) { ann, id -> ann.copy(id = id) }
@@ -1613,7 +2124,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
-            invalidateCacheForAnnotationEdit(doc.id, page)
+            invalidateCacheForAnnotationEdit(doc.id, targetPage)
 
             _isTapToPasteArmed.value = false
             _selectedPdfRegionRect.value = null
@@ -1621,7 +2132,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _multiSelectedAnnotationIds.value = inserted.map { it.id }.toSet()
             _selectedAnnotationId.value = inserted.firstOrNull()?.id
             soundEngine.triggerHaptic(14L, 75)
-            showBanner("Pasted '${item.label}' onto page ${page + 1} — drag or resize anytime!")
+            showBanner("Pasted '${item.label}' — drag or resize")
         }
     }
 
@@ -1638,7 +2149,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (clip == null || clip.itemCount == 0) {
             _activeClipboardItem.value?.let {
                 pasteClipboardItemOnPage(targetCenterNorm, it)
-            } ?: showBanner("Clipboard is empty. Copy PDF text, an image, or ink first.")
+            } ?: showBanner("Clipboard is empty. Copy text, snap, or ink first.")
             return
         }
         val firstItem = clip.getItemAt(0)
@@ -1755,7 +2266,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             ensureSessionSnapshotCaptured(docId)
             val beforeById = dao.getAllAnnotationsForDocumentSync(docId).associateBy { it.id }
             val beforeList = updatedList.mapNotNull { beforeById[it.id] }
-                .ifEmpty { activeAnnotations.value.filter { it.id in targetIds } }
+                .ifEmpty { (activeAnnotations.value + secondaryAnnotations.value).filter { it.id in targetIds } }
             dao.updateAnnotations(updatedList)
             if (beforeList.size == updatedList.size) {
                 undoStack.addLast(UndoEntry.Update(before = beforeList, after = updatedList))
@@ -1770,7 +2281,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scaleSelectedAnnotation(deltaScale: Float) {
         val selId = _selectedAnnotationId.value ?: return
-        val existing = activeAnnotations.value.firstOrNull { it.id == selId } ?: return
+        val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId } ?: return
         val newScale = (existing.scaleFactor * deltaScale).coerceIn(0.4f, 3.0f)
         updateAnnotation(existing.copy(scaleFactor = newScale))
     }
@@ -1780,7 +2291,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun updateSelectedTextPayload(transform: (TextEditPayload) -> TextEditPayload) {
         val selId = _selectedAnnotationId.value ?: return
-        val existing = activeAnnotations.value.firstOrNull { it.id == selId } ?: return
+        val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId } ?: return
         if (existing.toolType != AnnotationToolType.TEXT.name && existing.toolType != AnnotationToolType.TEXT_EDIT.name) {
             return
         }
@@ -1807,7 +2318,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSelectedTextInkColor(colorArgb: Int) {
         val selId = _selectedAnnotationId.value ?: return
-        val existing = activeAnnotations.value.firstOrNull { it.id == selId } ?: return
+        val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId } ?: return
         soundEngine.triggerHaptic(6L, 40)
         updateAnnotation(existing.copy(colorArgb = colorArgb))
     }
@@ -1821,8 +2332,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun eraseAnnotation(annotationId: Long) {
-        val cachedExisting = activeAnnotations.value.firstOrNull { it.id == annotationId }
-        val docId = cachedExisting?.documentId ?: activeDocument.value?.id
+        val cachedExisting = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == annotationId }
+        val docId = cachedExisting?.documentId ?: resolveFocusedDocAndPage().first?.id
         viewModelScope.launch {
             docId?.let { ensureSessionSnapshotCaptured(it) }
             val existing = if (docId != null) {
@@ -1852,14 +2363,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         replacementFragments: List<AnnotationEntity>
     ) {
         if (removedIds.isEmpty() && replacementFragments.isEmpty()) return
-        val docId = activeDocument.value?.id ?: replacementFragments.firstOrNull()?.documentId ?: return
+        val docId = replacementFragments.firstOrNull()?.documentId
+            ?: resolveFocusedDocAndPage().first?.id
+            ?: return
         val removedIdSet = removedIds.toSet()
 
         viewModelScope.launch {
             ensureSessionSnapshotCaptured(docId)
             val originalsSnapshot = dao.getAllAnnotationsForDocumentSync(docId)
                 .filter { it.id in removedIdSet }
-                .ifEmpty { activeAnnotations.value.filter { it.id in removedIdSet } }
+                .ifEmpty { (activeAnnotations.value + secondaryAnnotations.value).filter { it.id in removedIdSet } }
             if (_selectedAnnotationId.value in removedIdSet) {
                 _selectedAnnotationId.value = null
             }

@@ -179,7 +179,7 @@ fun DashboardScreen(
         settings.documentSortOrder
     ) {
         val base = when (currentSection) {
-            DashboardSection.RECENT -> documents.take(16)
+            DashboardSection.RECENT -> documents.sortedByDescending { it.lastOpenedAt }.take(600)
             DashboardSection.ALL_PDFS -> documents.filter { it.category != DocumentCategory.WORD_DOC.name }
             DashboardSection.WORD_DOCS -> documents.filter { it.category == DocumentCategory.WORD_DOC.name }
             DashboardSection.STARRED -> starredDocuments

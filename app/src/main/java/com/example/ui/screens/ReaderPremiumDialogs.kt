@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatBold
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -1851,6 +1853,9 @@ fun WpsDriveToolsSheet(
     onOpenReflowView: () -> Unit,
     onOpenPdfStudio: () -> Unit,
     onPasteFromClipboard: () -> Unit = {},
+    onClearSystemClipboard: () -> Unit = {},
+    isSplitPdfMode: Boolean = false,
+    onToggleSplitPdf: () -> Unit = {},
     onPrint: () -> Unit,
     onShare: () -> Unit,
     onShowDocInfo: () -> Unit,
@@ -1930,11 +1935,34 @@ fun WpsDriveToolsSheet(
             // Quick Action Tiles Row 2
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProToolActionTile(
+                    icon = Icons.Default.VerticalSplit,
+                    label = if (isSplitPdfMode) "Manage Split" else "Split 2 PDFs",
+                    highlighted = isSplitPdfMode,
+                    onClick = { onDismiss(); onToggleSplitPdf() },
+                    modifier = Modifier.weight(1f).testTag("menu_split_pdf_tile")
+                )
+                ProToolActionTile(
+                    icon = Icons.Default.DeleteSweep,
+                    label = "Clear Clip",
+                    onClick = { onDismiss(); onClearSystemClipboard() },
+                    modifier = Modifier.weight(1f).testTag("menu_clear_clipboard_tile")
+                )
+                ProToolActionTile(
                     icon = Icons.Default.Build,
                     label = "PDF Studio",
                     onClick = { onDismiss(); onOpenPdfStudio() },
                     modifier = Modifier.weight(1f)
                 )
+                ProToolActionTile(
+                    icon = Icons.Default.Info,
+                    label = "File Info",
+                    onClick = { onDismiss(); onShowDocInfo() },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Quick Action Tiles Row 3
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProToolActionTile(
                     icon = Icons.Default.Share,
                     label = "Share PDF",
@@ -1947,12 +1975,7 @@ fun WpsDriveToolsSheet(
                     onClick = { onDismiss(); onPrint() },
                     modifier = Modifier.weight(1f)
                 )
-                ProToolActionTile(
-                    icon = Icons.Default.Info,
-                    label = "File Info",
-                    onClick = { onDismiss(); onShowDocInfo() },
-                    modifier = Modifier.weight(1f)
-                )
+                Spacer(modifier = Modifier.weight(2f))
             }
 
             HorizontalDivider()

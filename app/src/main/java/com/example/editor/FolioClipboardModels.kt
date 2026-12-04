@@ -38,6 +38,7 @@ sealed class FolioClipboardItem {
         val heightNorm: Float,
         val aspectRatio: Float,
         val extractedText: String = "",
+        val pageAspectRatio: Float = 0.707f,
         override val createdAt: Long = System.currentTimeMillis()
     ) : FolioClipboardItem()
 
@@ -120,24 +121,40 @@ object FolioClipboardTransform {
 
     /**
      * Builds a 2-point aspect-accurate image overlay STAMP annotation (`IMG:<path>`) whose points[0]..points[1]
-     * define exact top-left and bottom-right normalized bounds on the target page!
+     * define exact top-left and bottom-right normalized bounds on the target page with ZERO distortion or half-cut!
      */
     fun buildPastedImageAnnotation(
         clip: FolioClipboardItem.ImageSnippetClip,
         targetDocId: Long,
         targetPageIndex: Int,
         targetCenterNorm: NormalizedPoint,
-        clampToPage: Boolean = true
+        clampToPage: Boolean = true,
+        targetPageAspectRatio: Float = clip.pageAspectRatio
     ): AnnotationEntity {
-        var drawW = clip.widthNorm.coerceIn(0.12f, 0.88f)
-        var drawH = clip.heightNorm.coerceIn(0.06f, 0.85f)
-        // Preserve aspect ratio cleanly if user copied a tight area
-        if (clip.aspectRatio > 0.05f && drawW > 0.05f) {
-            val expectedH = drawW / clip.aspectRatio
-            if (expectedH in 0.05f..0.85f && kotlin.math.abs(expectedH - drawH) > 0.08f) {
-                drawH = expectedH
-            }
+        val safeTargetPageAspect = targetPageAspectRatio.coerceIn(0.35f, 2.5f)
+        val safePixelAspect = clip.aspectRatio.coerceIn(0.10f, 10.0f)
+        // Convert pixel aspect ratio (bmpW / bmpH) into normalized target page aspect (wNorm / hNorm)
+        val normAspect = (safePixelAspect / safeTargetPageAspect).coerceIn(0.12f, 8.0f)
+
+        var drawW = clip.widthNorm.coerceIn(0.10f, 0.88f)
+        var drawH = if (clip.aspectRatio > 0.05f) {
+            (drawW / normAspect)
+        } else {
+            clip.heightNorm.coerceIn(0.05f, 0.84f)
         }
+
+        // Uniformly fit inside [0.88 x 0.84] without ever clipping or stretching one axis!
+        if (drawH > 0.84f) {
+            val scaleDown = 0.84f / drawH
+            drawW *= scaleDown
+            drawH = 0.84f
+        }
+        if (drawH < 0.045f) {
+            val scaleUp = 0.045f / drawH
+            drawW = (drawW * scaleUp).coerceAtMost(0.88f)
+            drawH = 0.045f
+        }
+
         val halfW = drawW * 0.5f
         val halfH = drawH * 0.5f
         val cx = if (clampToPage) targetCenterNorm.x.coerceIn(halfW + 0.01f, (1f - halfW - 0.01f).coerceAtLeast(halfW + 0.01f)) else targetCenterNorm.x
@@ -169,15 +186,37 @@ object FolioClipboardTransform {
         colorArgb: Int = 0xFF111827.toInt(),
         clampToPage: Boolean = true
     ): AnnotationEntity {
-        val anchorX = if (clampToPage) (targetCenterNorm.x - 0.16f).coerceIn(0.03f, 0.68f) else targetCenterNorm.x
-        val anchorY = if (clampToPage) (targetCenterNorm.y - 0.03f).coerceIn(0.03f, 0.90f) else targetCenterNorm.y
-        val hasBangla = text.any { it in '\u0980'..'\u09FF' }
+        val cleanText = text.trim()
+        val lines = cleanText.lines().filter { it.isNotBlank() }
+        val maxLineChars = lines.maxOfOrNull { it.length } ?: cleanText.length
+        val desiredW = when {
+            maxLineChars <= 16 -> 0.34f
+            maxLineChars <= 34 -> 0.52f
+            else -> 0.68f
+        }
+        val estimatedLines = (lines.size.coerceAtLeast(1) + (cleanText.length / 48))
+        val desiredH = (estimatedLines * 0.034f).coerceIn(0.055f, 0.42f)
+
+        val leftX = if (clampToPage) {
+            (targetCenterNorm.x - desiredW * 0.5f).coerceIn(0.04f, (0.96f - desiredW).coerceAtLeast(0.04f))
+        } else {
+            targetCenterNorm.x - desiredW * 0.5f
+        }
+        val rightX = leftX + desiredW
+        val topY = if (clampToPage) {
+            (targetCenterNorm.y - desiredH * 0.45f).coerceIn(0.04f, (0.94f - desiredH).coerceAtLeast(0.04f))
+        } else {
+            targetCenterNorm.y - desiredH * 0.45f
+        }
+        val bottomY = topY + desiredH
+
+        val hasBangla = cleanText.any { it in '\u0980'..'\u09FF' }
         val payload = TextEditPayload(
-            editedText = text.trim(),
+            editedText = cleanText,
             fontFamily = if (hasBangla) TextEditFontFamily.BENGALI_SANS else TextEditFontFamily.ENGLISH_SANS,
             bgColorArgb = 0xFAFFFFFF.toInt(),
             alignment = TextEditAlignment.LEFT,
-            widthExpandNorm = 0.06f
+            widthExpandNorm = 0f
         )
         return AnnotationEntity(
             id = 0L,
@@ -185,11 +224,16 @@ object FolioClipboardTransform {
             pageIndex = targetPageIndex,
             toolType = AnnotationToolType.TEXT.name,
             colorArgb = colorArgb,
-            strokeWidth = 2.0f,
+            strokeWidth = 3.2f,
             opacity = 1.0f,
-            pointsEncoded = NormalizedPoint(anchorX, anchorY, 1.0f).encode(),
+            pointsEncoded = NormalizedPoint.encodeList(
+                listOf(
+                    NormalizedPoint(leftX, topY, 1.0f),
+                    NormalizedPoint(rightX, bottomY, 1.0f)
+                )
+            ),
             textContent = payload.encode(),
-            scaleFactor = 1.05f,
+            scaleFactor = 1.0f,
             createdAt = System.currentTimeMillis()
         )
     }
@@ -207,18 +251,22 @@ object FolioClipboardTransform {
             val is2PtImage = ann.toolType == AnnotationToolType.STAMP.name &&
                 pts.size >= 2 &&
                 TransparentAssetProcessor.isImageEncoded(ann.textContent)
+            val is2PtText = (ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name) &&
+                pts.size >= 2
             val isCentered = !is2PtImage &&
                 (ann.toolType == AnnotationToolType.STAMP.name || ann.toolType == AnnotationToolType.SIGNATURE.name)
             val halfW = if (isCentered) 0.16f * ann.scaleFactor else 0f
             val halfH = if (isCentered) 0.08f * ann.scaleFactor else 0f
-            val extraW = when (ann.toolType) {
-                AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name -> 0.42f * ann.scaleFactor
-                AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
+            val extraW = when {
+                is2PtText -> 0f
+                ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.42f * ann.scaleFactor
+                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.22f * ann.scaleFactor
                 else -> 0f
             }
-            val extraH = when (ann.toolType) {
-                AnnotationToolType.TEXT.name, AnnotationToolType.TEXT_EDIT.name -> 0.05f * ann.scaleFactor
-                AnnotationToolType.STICKY_NOTE.name -> 0.11f * ann.scaleFactor
+            val extraH = when {
+                is2PtText -> 0f
+                ann.toolType == AnnotationToolType.TEXT.name || ann.toolType == AnnotationToolType.TEXT_EDIT.name -> 0.05f * ann.scaleFactor
+                ann.toolType == AnnotationToolType.STICKY_NOTE.name -> 0.11f * ann.scaleFactor
                 else -> 0f
             }
             minX = min(minX, pts.minOf { it.x } - halfW)

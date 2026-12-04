@@ -18,6 +18,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -92,6 +94,7 @@ import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatBold
@@ -117,6 +120,7 @@ import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -157,6 +161,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -220,6 +225,7 @@ import com.example.ui.theme.FolioMotion
 import com.example.ui.theme.rememberSilkyFlingBehavior
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.FolioViewModel
+import com.example.viewmodel.SplitPdfPane
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -286,6 +292,31 @@ fun ReaderEditorScreen(
     val activeClipboardItem by viewModel.activeClipboardItem.collectAsStateWithLifecycle()
     val clipboardHistory by viewModel.clipboardHistory.collectAsStateWithLifecycle()
     val isTapToPasteArmed by viewModel.isTapToPasteArmed.collectAsStateWithLifecycle()
+
+    // Dual-PDF Side-by-Side Split-Screen States
+    val allDocuments by viewModel.allDocuments.collectAsStateWithLifecycle()
+    val isSplitPdfMode by viewModel.isSplitPdfMode.collectAsStateWithLifecycle()
+    val activeSplitPane by viewModel.activeSplitPane.collectAsStateWithLifecycle()
+    val secondaryDocument by viewModel.secondaryDocument.collectAsStateWithLifecycle()
+    val secondaryAnnotations by viewModel.secondaryAnnotations.collectAsStateWithLifecycle()
+    val secondaryRequiresPasswordUnlock by viewModel.secondaryRequiresPasswordUnlock.collectAsStateWithLifecycle()
+    val secondaryPageIndex by viewModel.secondaryPageIndex.collectAsStateWithLifecycle()
+    val secondaryPositionedTextLines by viewModel.secondaryPositionedTextLines.collectAsStateWithLifecycle()
+    var showSplitPdfPicker by remember { mutableStateOf(false) }
+
+    // Auto-rotate to Landscape whenever 2 PDFs are opened side-by-side; restore lock preference when closed
+    LaunchedEffect(isSplitPdfMode) {
+        val act = context as? Activity ?: return@LaunchedEffect
+        if (isSplitPdfMode) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            act.requestedOrientation = when (viewModel.orientationLockMode.value) {
+                1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
 
     // Native Android Speech-to-Typed-Note launcher (supports বাংলা & English dictation!)
     val voiceDictationLauncher = rememberLauncherForActivityResult(
@@ -402,6 +433,12 @@ fun ReaderEditorScreen(
 
     val effectiveFilePath = viewModel.getEffectiveActiveFilePath() ?: document.filePath
     val totalPages = document.pageCount.coerceAtLeast(1)
+    val secondaryFilePath = viewModel.getEffectiveSecondaryFilePath() ?: secondaryDocument?.filePath
+    val focusedIsSecondary = isSplitPdfMode && activeSplitPane == SplitPdfPane.SECONDARY && secondaryDocument != null
+    val resolvedDocument = if (focusedIsSecondary) secondaryDocument!! else document
+    val resolvedAnnotations = if (focusedIsSecondary) secondaryAnnotations else annotations
+    val resolvedPageIndex = if (focusedIsSecondary) secondaryPageIndex else currentPageIndex
+    val resolvedTotalPages = resolvedDocument.pageCount.coerceAtLeast(1)
 
     // Zoom & Pan State (persisted across page turns so next/previous page keeps exact same zoom level)
     var zoomScale by remember(effectiveFilePath) { mutableFloatStateOf(1f) }
@@ -692,13 +729,16 @@ fun ReaderEditorScreen(
     }
 
     // Helper: place active WPS Rubber Stamp OR Uploaded Transparent PNG Stamp at tapped normalized coordinate
-    fun placeActiveStamp(pt: NormalizedPoint) {
+    fun placeActiveStamp(pt: NormalizedPoint, targetPane: SplitPdfPane = activeSplitPane) {
+        val stampOnSec = isSplitPdfMode && targetPane == SplitPdfPane.SECONDARY && secondaryDocument != null
+        val targetDocId = if (stampOnSec) secondaryDocument!!.id else document.id
+        val targetPage = if (stampOnSec) secondaryPageIndex else currentPageIndex
         val customImgPath = activeCustomStampImagePath
         if (!customImgPath.isNullOrBlank()) {
             viewModel.commitAnnotation(
                 AnnotationEntity(
-                    documentId = document.id,
-                    pageIndex = currentPageIndex,
+                    documentId = targetDocId,
+                    pageIndex = targetPage,
                     toolType = AnnotationToolType.STAMP.name,
                     colorArgb = 0xFF111827.toInt(),
                     strokeWidth = 3.5f,
@@ -723,8 +763,8 @@ fun ReaderEditorScreen(
         )
         viewModel.commitAnnotation(
             AnnotationEntity(
-                documentId = document.id,
-                pageIndex = currentPageIndex,
+                documentId = targetDocId,
+                pageIndex = targetPage,
                 toolType = AnnotationToolType.STAMP.name,
                 colorArgb = activeStampStyle.defaultColorArgb,
                 strokeWidth = 3.5f,
@@ -739,17 +779,20 @@ fun ReaderEditorScreen(
     }
 
     // Helper: place active Handwritten Signature at tapped normalized coordinate
-    fun placeActiveSignature(pt: NormalizedPoint) {
+    fun placeActiveSignature(pt: NormalizedPoint, targetPane: SplitPdfPane = activeSplitPane) {
         val sig = savedSignatures.firstOrNull { it.id == activeSignatureId }
             ?: savedSignatures.firstOrNull()
         if (sig == null) {
             showSignatureDialog = true
             return
         }
+        val signOnSec = isSplitPdfMode && targetPane == SplitPdfPane.SECONDARY && secondaryDocument != null
+        val targetDocId = if (signOnSec) secondaryDocument!!.id else document.id
+        val targetPage = if (signOnSec) secondaryPageIndex else currentPageIndex
         viewModel.commitAnnotation(
             AnnotationEntity(
-                documentId = document.id,
-                pageIndex = currentPageIndex,
+                documentId = targetDocId,
+                pageIndex = targetPage,
                 toolType = AnnotationToolType.SIGNATURE.name,
                 colorArgb = sig.colorArgb,
                 strokeWidth = sig.strokeWidth,
@@ -767,7 +810,7 @@ fun ReaderEditorScreen(
         showWpsToolsSheet || showReflowReaderSheet || showGoToPageDialog || showDocInfoDialog ||
         showFlattenDialog || showPageLinesPickerSheet || showStampConfigDialog ||
         showSignatureDialog || pendingTextOrStickyInsert != null || pendingTextLineEdit != null ||
-        showExitSaveCopyDialog || showNotepadProSheet
+        showExitSaveCopyDialog || showNotepadProSheet || showSplitPdfPicker || showClipboardHistorySheet
     val latestAnyModalOpen by rememberUpdatedState(anyModalOpen)
     val latestIsLocked by rememberUpdatedState(isFullScreenLocked)
     val holdMoveSlopPx = remember(density) { with(density) { 22.dp.toPx() } }
@@ -863,8 +906,9 @@ fun ReaderEditorScreen(
                 runCatching { com.example.core.database.NotebookPaperStyle.valueOf(raw) }.getOrNull()
             } ?: if (isNotebookDoc) com.example.core.database.NotebookPaperStyle.DOTTED_MATRIX else null
         }
-        // User-selectable Landscape 1-Page vs 2-Page Spread!
+        // User-selectable Landscape 1-Page vs 2-Page Spread (disabled during Dual-PDF Split Mode)
         val effectiveDoubleSpread = isLandscape &&
+            !isSplitPdfMode &&
             settings.landscapeTwoPageSpread &&
             settings.defaultReadingLayout != ReadingLayoutMode.CONTINUOUS_VERTICAL &&
             settings.defaultReadingLayout != ReadingLayoutMode.SINGLE_VERTICAL
@@ -939,7 +983,62 @@ fun ReaderEditorScreen(
             }
 
             when {
-                // 1. CONTINUOUS VERTICAL SCROLL MODE (Ultra-Smooth + Pinch Zoom + Auto-Scroll)
+                // 0. DUAL-PDF SIDE-BY-SIDE SPLIT-SCREEN MODE
+                isSplitPdfMode && secondaryDocument != null -> {
+                    DualPdfSplitStage(
+                        viewModel = viewModel,
+                        primaryDoc = document,
+                        primaryFilePath = effectiveFilePath,
+                        primaryPageIndex = currentPageIndex,
+                        primaryAnnotations = annotations,
+                        primaryPositionedTextLines = positionedTextLines,
+                        secondaryDoc = secondaryDocument,
+                        secondaryFilePath = secondaryFilePath,
+                        secondaryPageIndex = secondaryPageIndex,
+                        secondaryAnnotations = secondaryAnnotations,
+                        secondaryPositionedTextLines = secondaryPositionedTextLines,
+                        secondaryRequiresPasswordUnlock = secondaryRequiresPasswordUnlock,
+                        activeSplitPane = activeSplitPane,
+                        activeTool = activeTool,
+                        activeColorArgb = activeColorArgb,
+                        activeStrokeWidth = activeStrokeWidth,
+                        activeOpacity = activeOpacity,
+                        selectedAnnotationId = selectedAnnotationId,
+                        settings = settings,
+                        autoStraightHighlightEnabled = autoStraightHighlightEnabled,
+                        autoShapeSnapEnabled = autoShapeSnapEnabled,
+                        autoCleanHandwritingEnabled = autoCleanHandwritingEnabled,
+                        rulerOverlayVisible = rulerOverlayVisible,
+                        rulerAngleDeg = rulerAngleDeg,
+                        laserPointerEnabled = laserPointerEnabled,
+                        selectedPdfRegionRect = selectedPdfRegionRect,
+                        isTapToPasteArmed = isTapToPasteArmed,
+                        onRequestTextOrStickyDialog = { tool, pt -> pendingTextOrStickyInsert = tool to pt },
+                        onTapTextLineToEdit = { line, _ -> openTextLineEditor(line) },
+                        onTapCustomTextEdit = { pt, _ ->
+                            pendingTextLineEdit = PendingTextLineEdit(
+                                leftNorm = (pt.x - 0.14f).coerceIn(0.02f, 0.72f),
+                                topNorm = (pt.y - 0.02f).coerceIn(0.02f, 0.92f),
+                                rightNorm = (pt.x + 0.18f).coerceIn(0.25f, 0.98f),
+                                bottomNorm = (pt.y + 0.03f).coerceIn(0.06f, 0.98f),
+                                initialText = "",
+                                fontSizePt = 13f,
+                                fontFamily = TextEditFontFamily.MATCH_AUTO,
+                                isBold = false,
+                                isItalic = false,
+                                textColorArgb = 0xFF111827.toInt(),
+                                bgColorArgb = 0xFFFFFFFF.toInt(),
+                                originalFontHint = "Custom Patch"
+                            )
+                        },
+                        onPlaceStampAt = { pt, pane -> placeActiveStamp(pt, pane) },
+                        onPlaceSignatureAt = { pt, pane -> placeActiveSignature(pt, pane) },
+                        onStageCenterTap = { onStageCenterTap() },
+                        onOpenSplitPicker = { showSplitPdfPicker = true }
+                    )
+                }
+
+                // 1. CONTINUOUS VERTICAL SCROLL MODE (Google Drive Style + Zero Overlap + Smooth Pinch Zoom)
                 settings.defaultReadingLayout == ReadingLayoutMode.CONTINUOUS_VERTICAL &&
                     activeTool == AnnotationToolType.NONE -> {
                     ContinuousVerticalReader(
@@ -978,7 +1077,7 @@ fun ReaderEditorScreen(
                                 state = pagerState,
                                 beyondViewportPageCount = 2,
                                 userScrollEnabled = zoomScale in 0.97f..1.03f && panOffset.getDistance() < 12f,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize().clipToBounds()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
                                     mutableStateOf(resolvePageBitmapSync(page))
@@ -1080,7 +1179,7 @@ fun ReaderEditorScreen(
                                 state = pagerState,
                                 beyondViewportPageCount = 2,
                                 userScrollEnabled = zoomScale in 0.97f..1.03f && panOffset.getDistance() < 12f,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize().clipToBounds()
                             ) { page ->
                                 var bmp by remember(effectiveFilePath, page, settings.pdfRenderQuality) {
                                     mutableStateOf(resolvePageBitmapSync(page))
@@ -1224,16 +1323,12 @@ fun ReaderEditorScreen(
                                 onMultiSelectionChanged = { list -> viewModel.updateMultiSelection(list) },
                                 isTapToPasteArmed = isTapToPasteArmed,
                                 onPasteAtNormPoint = { pt ->
-                                    if (effectiveDoubleSpread && pt.x >= 0.5f && currentPageIndex + 1 < totalPages) {
-                                        val rightNorm = pt.copy(x = ((pt.x - 0.5f) * 2f).coerceIn(0.02f, 0.98f))
-                                        viewModel.setCurrentPage(currentPageIndex + 1, playSound = false)
-                                        viewModel.pasteClipboardItemOnPage(rightNorm)
-                                    } else if (effectiveDoubleSpread) {
-                                        val leftNorm = pt.copy(x = (pt.x * 2f).coerceIn(0.02f, 0.98f))
-                                        viewModel.pasteClipboardItemOnPage(leftNorm)
-                                    } else {
-                                        viewModel.pasteClipboardItemOnPage(pt)
-                                    }
+                                    val rightIdx = if (currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1
+                                    viewModel.pasteClipboardItemOnPage(
+                                        targetCenterNorm = pt,
+                                        isDoubleSpread = effectiveDoubleSpread,
+                                        rightPageIndex = rightIdx
+                                    )
                                 }
                             )
                         }
@@ -1469,14 +1564,14 @@ fun ReaderEditorScreen(
         ) {
             LandscapeReaderNavRail(
                 onRightSide = !landscapeEditorOnRight,
-                currentPageIndex = currentPageIndex,
-                totalPages = totalPages,
+                currentPageIndex = resolvedPageIndex,
+                totalPages = resolvedTotalPages,
                 zoomScale = zoomScale,
                 activeTool = activeTool,
                 isEditorDockExpanded = isEditorDockExpanded,
                 isBookmarked = isCurrentPageBookmarked,
                 landscapeTwoPageSpread = settings.landscapeTwoPageSpread,
-                hasAnnotations = annotations.isNotEmpty(),
+                hasAnnotations = resolvedAnnotations.isNotEmpty(),
                 onBack = { requestExitReader() },
                 onToggleEditorDock = {
                     isEditorDockExpanded = !isEditorDockExpanded
@@ -1490,6 +1585,8 @@ fun ReaderEditorScreen(
                 onToggleSpreadOrExitEdit = {
                     if (activeTool != AnnotationToolType.NONE) {
                         viewModel.setActiveTool(AnnotationToolType.NONE)
+                    } else if (isSplitPdfMode) {
+                        showSplitPdfPicker = true
                     } else {
                         viewModel.updateLandscapeTwoPageSpread(!settings.landscapeTwoPageSpread)
                     }
@@ -1519,7 +1616,9 @@ fun ReaderEditorScreen(
                 },
                 onSave = { showFlattenDialog = true },
                 onMoreTools = { showWpsToolsSheet = true },
-                onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight }
+                onSwapSides = { landscapeEditorOnRight = !landscapeEditorOnRight },
+                isSplitPdfMode = isSplitPdfMode,
+                onToggleSplitPdf = { showSplitPdfPicker = true }
             )
         }
 
@@ -1586,26 +1685,16 @@ fun ReaderEditorScreen(
                     )
                 )
         ) {
-            Surface(
-                onClick = { isEditorDockExpanded = true },
+            FolioGlassySurface(
                 shape = if (landscapeEditorOnRight) {
-                    RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+                    RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
                 } else {
-                    RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
+                    RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
                 },
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 10.dp,
+                shadowElevation = 12.dp,
+                accentHighlighted = true,
                 modifier = Modifier
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                        shape = if (landscapeEditorOnRight) {
-                            RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
-                        } else {
-                            RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
-                        }
-                    )
+                    .clickable { isEditorDockExpanded = true }
                     .pointerInput(landscapeEditorOnRight) {
                         val thresholdPx = 18.dp.toPx()
                         awaitEachGesture {
@@ -1723,12 +1812,28 @@ fun ReaderEditorScreen(
                         }
                     }
 
-                    // Clean Minimalist Header Right: ONLY Edit Pencil immediately to the LEFT of 3-dot Menu!
-                    // (Bookmark, Search, Contents & Display Settings moved neatly inside the 3-dot Menu.)
+                    // Clean Minimalist Header Right: Split PDF, Edit Pencil & 3-dot Menu
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        // 2-PDF Split View Button
+                        Surface(
+                            onClick = { showSplitPdfPicker = true },
+                            shape = CircleShape,
+                            color = if (isSplitPdfMode) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            contentColor = if (isSplitPdfMode) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(38.dp).testTag("portrait_split_pdf_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.VerticalSplit,
+                                    contentDescription = "Open 2 PDFs Side-by-Side",
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
                         // Edit Pencil Button (Left of 3-dot!)
                         Surface(
                             onClick = {
@@ -1772,33 +1877,28 @@ fun ReaderEditorScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
         ) {
-            // Cross-Page / Cross-Document Universal Paste & Clipboard Bar
+            // Cross-Page / Cross-Document Universal Paste & Clipboard Bar (Works in Full-Screen Lock Mode too!)
             AnimatedVisibility(
-                visible = activeClipboardItem != null && effectiveShowChrome,
-                enter = fadeIn(tween(150)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it },
-                exit = fadeOut(tween(120)) + slideOutVertically { it },
+                visible = activeClipboardItem != null,
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.94f, animationSpec = tween(150)) +
+                    slideInVertically(FolioMotion.snappyBouncySpring()) { it },
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.95f, animationSpec = tween(120)) +
+                    slideOutVertically { it },
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 activeClipboardItem?.let { clipItem ->
-                    Surface(
+                    FolioGlassySurface(
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.97f),
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(22.dp)
-                            )
-                            .testTag("cross_page_paste_bar")
+                        shadowElevation = 10.dp,
+                        accentHighlighted = true,
+                        modifier = Modifier.testTag("cross_page_paste_bar")
                     ) {
                         Row(
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -1817,13 +1917,21 @@ fun ReaderEditorScreen(
                                 text = clipItem.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(104.dp)
+                                modifier = Modifier.width(96.dp)
                             )
                             Surface(
-                                onClick = { viewModel.pasteClipboardItemOnPage() },
+                                onClick = {
+                                    val rightIdx = if (!isSplitPdfMode && currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1
+                                    viewModel.pasteClipboardItemOnPage(
+                                        isDoubleSpread = effectiveDoubleSpread,
+                                        rightPageIndex = rightIdx,
+                                        targetPageOverride = resolvedPageIndex
+                                    )
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -1835,13 +1943,13 @@ fun ReaderEditorScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(13.dp))
-                                    Text("Paste Here", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    Text("Paste", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                             Surface(
                                 onClick = { viewModel.toggleTapToPasteArmed() },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isTapToPasteArmed) Color(0xFF059669) else MaterialTheme.colorScheme.surface,
+                                color = if (isTapToPasteArmed) Color(0xFF059669) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                                 contentColor = if (isTapToPasteArmed) Color.White else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.testTag("tap_to_place_toggle_button")
                             ) {
@@ -1852,7 +1960,7 @@ fun ReaderEditorScreen(
                                 ) {
                                     Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(13.dp))
                                     Text(
-                                        text = if (isTapToPasteArmed) "Tap Page…" else "Tap to Place",
+                                        text = if (isTapToPasteArmed) "Tap…" else "Place",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -1860,11 +1968,11 @@ fun ReaderEditorScreen(
                                     )
                                 }
                             }
-                            if (clipboardHistory.size > 1) {
+                            if (clipboardHistory.isNotEmpty()) {
                                 Surface(
                                     onClick = { showClipboardHistorySheet = true },
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.testTag("clipboard_history_button")
                                 ) {
@@ -1879,6 +1987,17 @@ fun ReaderEditorScreen(
                                 }
                             }
                             IconButton(
+                                onClick = { viewModel.clearSystemClipboard(context, alsoClearAppClips = true) },
+                                modifier = Modifier.size(28.dp).testTag("clear_system_clipboard_bar_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteSweep,
+                                    contentDescription = "Clear Clipboard & System Clips",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(
                                 onClick = { viewModel.dismissActiveClipboard() },
                                 modifier = Modifier.size(28.dp).testTag("dismiss_clipboard_button")
                             ) {
@@ -1889,12 +2008,12 @@ fun ReaderEditorScreen(
                 }
             }
 
-            // Selected Annotation / PDF Region Copy, Image Snapshot & Rich Style Quick Action Bar
-            val selectedAnn = remember(annotations, selectedAnnotationId) {
-                annotations.firstOrNull { it.id == selectedAnnotationId }
+            // Selected Annotation / PDF Region Copy, Snapshot & Rich Style Bar (Works in Full-Screen Lock Mode too!)
+            val selectedAnn = remember(resolvedAnnotations, selectedAnnotationId) {
+                resolvedAnnotations.firstOrNull { it.id == selectedAnnotationId }
             }
-            val multiSelectedAnns = remember(annotations, multiSelectedIds, selectedAnn, currentPageIndex) {
-                val matched = annotations.filter { it.pageIndex == currentPageIndex && it.id in multiSelectedIds }
+            val multiSelectedAnns = remember(resolvedAnnotations, multiSelectedIds, selectedAnn, resolvedPageIndex) {
+                val matched = resolvedAnnotations.filter { it.pageIndex == resolvedPageIndex && it.id in multiSelectedIds }
                 if (matched.isNotEmpty()) matched else listOfNotNull(selectedAnn)
             }
             val effectiveRegionForCopy = remember(selectedPdfRegionRect, multiSelectedAnns) {
@@ -1913,26 +2032,28 @@ fun ReaderEditorScreen(
                 selectedAnn.toolType == AnnotationToolType.TEXT.name ||
                     selectedAnn.toolType == AnnotationToolType.TEXT_EDIT.name
                 )
-            val showSelectionActionBar = (selectedAnn != null || multiSelectedAnns.isNotEmpty() || selectedPdfRegionRect != null) && effectiveShowChrome
+            val showSelectionActionBar = selectedAnn != null || multiSelectedAnns.isNotEmpty() || selectedPdfRegionRect != null
+            val spreadRightPageIdx = if (!isSplitPdfMode && currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1
             AnimatedVisibility(
                 visible = showSelectionActionBar,
-                enter = fadeIn(tween(150)) + slideInVertically(FolioMotion.snappyBouncySpring()) { it },
-                exit = fadeOut(tween(120)) + slideOutVertically { it },
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.94f, animationSpec = tween(150)) +
+                    slideInVertically(FolioMotion.snappyBouncySpring()) { it },
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.95f, animationSpec = tween(120)) +
+                    slideOutVertically { it },
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                Surface(
+                FolioGlassySurface(
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.96f),
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                    shadowElevation = 8.dp,
+                    shadowElevation = 12.dp,
+                    accentHighlighted = true,
                     modifier = Modifier.testTag("pdf_selection_action_pill")
                 ) {
                     Row(
                         modifier = Modifier
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -1949,7 +2070,9 @@ fun ReaderEditorScreen(
                                     viewModel.copySelectedTextOrRegionText(
                                         context = context,
                                         rectNorm = selectedPdfRegionRect,
-                                        selectedAnnotations = multiSelectedAnns
+                                        selectedAnnotations = multiSelectedAnns,
+                                        isDoubleSpread = effectiveDoubleSpread,
+                                        rightPageIndex = spreadRightPageIdx
                                     )
                                 },
                                 shape = RoundedCornerShape(12.dp),
@@ -1958,32 +2081,39 @@ fun ReaderEditorScreen(
                                 modifier = Modifier.testTag("selection_copy_text_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
-                                    Text("Copy Text", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    Text("Copy", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
 
-                        // 2. Copy Selected Area as Crisp Image / Screenshot
+                        // 2. Copy Selected Area as Crisp Image / Snapshot
                         effectiveRegionForCopy?.let { regionRect ->
                             Surface(
-                                onClick = { viewModel.copyRegionAsImage(context, regionRect) },
+                                onClick = {
+                                    viewModel.copyRegionAsImage(
+                                        context = context,
+                                        rectNorm = regionRect,
+                                        isDoubleSpread = effectiveDoubleSpread,
+                                        rightPageIndex = spreadRightPageIdx
+                                    )
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFF0EA5E9),
                                 contentColor = Color.White,
                                 modifier = Modifier.testTag("selection_copy_image_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(13.dp))
-                                    Text("Copy Image", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    Text("Snap", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -2003,13 +2133,13 @@ fun ReaderEditorScreen(
                                 modifier = Modifier.testTag("selection_copy_ink_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
                                     Text(
-                                        text = if (multiSelectedAnns.size > 1) "Copy Ink (${multiSelectedAnns.size})" else "Copy Item",
+                                        text = if (multiSelectedAnns.size > 1) "Ink (${multiSelectedAnns.size})" else "Ink",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -2022,19 +2152,27 @@ fun ReaderEditorScreen(
                         // 4. Quick Highlight Area when selecting raw PDF text area
                         if (selectedPdfRegionRect != null && multiSelectedAnns.isEmpty()) {
                             Surface(
-                                onClick = { selectedPdfRegionRect?.let { viewModel.highlightPdfRegion(it) } },
+                                onClick = {
+                                    selectedPdfRegionRect?.let {
+                                        viewModel.highlightPdfRegion(
+                                            rectNorm = it,
+                                            isDoubleSpread = effectiveDoubleSpread,
+                                            rightPageIndex = spreadRightPageIdx
+                                        )
+                                    }
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFFFDE047),
                                 contentColor = Color(0xFF1C1917),
                                 modifier = Modifier.testTag("selection_highlight_region_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.Highlight, contentDescription = null, modifier = Modifier.size(13.dp))
-                                    Text("Highlight", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    Text("Glow", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -2050,8 +2188,8 @@ fun ReaderEditorScreen(
                             Surface(
                                 onClick = { openExistingTextAnnotationEditor(selectedAnn) },
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color.White.copy(alpha = 0.16f),
-                                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.testTag("selected_text_edit_words_button")
                             ) {
                                 Row(
@@ -2143,10 +2281,10 @@ fun ReaderEditorScreen(
                             }
                         } else if (selectedAnn != null && multiSelectedAnns.size <= 1) {
                             IconButton(onClick = { viewModel.scaleSelectedAnnotation(0.85f) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(17.dp))
+                                Icon(Icons.Default.ZoomOut, contentDescription = "Shrink", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(17.dp))
                             }
                             IconButton(onClick = { viewModel.scaleSelectedAnnotation(1.18f) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.ZoomIn, contentDescription = "Enlarge", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(17.dp))
+                                Icon(Icons.Default.ZoomIn, contentDescription = "Enlarge", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(17.dp))
                             }
                         }
 
@@ -2158,14 +2296,14 @@ fun ReaderEditorScreen(
                                 },
                                 modifier = Modifier.size(30.dp).testTag("selection_delete_button")
                             ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                             }
                         }
                         IconButton(
                             onClick = { viewModel.clearPdfSelection() },
                             modifier = Modifier.size(28.dp).testTag("selection_clear_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear Selection", tint = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Clear Selection", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -2495,7 +2633,7 @@ fun ReaderEditorScreen(
                 )
                 val existingId = result.existingAnnotationId
                 val existingAnn = if (existingId != null) {
-                    annotations.firstOrNull { it.id == existingId }
+                    (annotations + secondaryAnnotations).firstOrNull { it.id == existingId }
                 } else null
 
                 if (existingAnn != null) {
@@ -2510,8 +2648,8 @@ fun ReaderEditorScreen(
                 } else {
                     viewModel.commitAnnotation(
                         AnnotationEntity(
-                            documentId = document.id,
-                            pageIndex = currentPageIndex,
+                            documentId = resolvedDocument.id,
+                            pageIndex = resolvedPageIndex,
                             toolType = AnnotationToolType.TEXT_EDIT.name,
                             colorArgb = result.inkColorArgb,
                             strokeWidth = result.fontSizePt,
@@ -2638,6 +2776,9 @@ fun ReaderEditorScreen(
             onExportPagePng = { viewModel.exportCurrentPageAsPng() },
             onOpenReflowView = { showReflowReaderSheet = true },
             onPasteFromClipboard = { viewModel.pasteFromSystemClipboard(context) },
+            onClearSystemClipboard = { viewModel.clearSystemClipboard(context, alsoClearAppClips = true) },
+            isSplitPdfMode = isSplitPdfMode,
+            onToggleSplitPdf = { showSplitPdfPicker = true },
             onOpenPdfStudio = { viewModel.navigateToScreen(AppScreen.PDF_MANAGEMENT_STUDIO) },
             onPrint = { viewModel.printDocument(context, document) },
             onShare = { viewModel.shareDocument(document) },
@@ -2646,7 +2787,7 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 6B. Multi-Item Clipboard History Picker Sheet
+    // 6B. Multi-Item Clipboard History & System Clipboard Cleaner Sheet
     if (showClipboardHistorySheet) {
         ModalBottomSheet(
             onDismissRequest = { showClipboardHistorySheet = false },
@@ -2664,67 +2805,125 @@ fun ReaderEditorScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Folio Clipboard (${clipboardHistory.size})",
+                        text = "Clipboard (${clipboardHistory.size})",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    TextButton(
-                        onClick = {
-                            showClipboardHistorySheet = false
-                            viewModel.pasteFromSystemClipboard(context)
-                        }
-                    ) {
-                        Text("Paste System Clipboard", maxLines = 1, softWrap = false)
-                    }
-                }
-                LazyColumn(
-                    modifier = Modifier.height(280.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(clipboardHistory, key = { it.id }) { clipItem ->
-                        val isCurrent = activeClipboardItem?.id == clipItem.id
-                        val kindLabel = when (clipItem) {
-                            is FolioClipboardItem.ImageSnippetClip -> "HD Snapshot"
-                            is FolioClipboardItem.AnnotationsClip -> "${clipItem.annotations.size} Ink / Objects"
-                            is FolioClipboardItem.TextClip -> "Text Snippet"
-                        }
-                        Surface(
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
                             onClick = {
-                                viewModel.selectClipboardItem(clipItem)
+                                showClipboardHistorySheet = false
+                                viewModel.pasteFromSystemClipboard(context)
+                            }
+                        ) {
+                            Text("Paste Sys", maxLines = 1, softWrap = false)
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.clearSystemClipboard(context, alsoClearAppClips = true)
                                 showClipboardHistorySheet = false
                             },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.testTag("clear_system_clipboard_button")
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            Text(
+                                text = "Clear All",
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                if (clipboardHistory.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No saved clips. Use Grab to copy text, snapshots, or ink.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.height(280.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(clipboardHistory, key = { it.id }) { clipItem ->
+                            val isCurrent = activeClipboardItem?.id == clipItem.id
+                            val kindLabel = when (clipItem) {
+                                is FolioClipboardItem.ImageSnippetClip -> "HD Snap"
+                                is FolioClipboardItem.AnnotationsClip -> "${clipItem.annotations.size} Ink"
+                                is FolioClipboardItem.TextClip -> "Text"
+                            }
+                            Surface(
+                                onClick = {
+                                    viewModel.selectClipboardItem(clipItem)
+                                    showClipboardHistorySheet = false
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = clipItem.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = kindLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        viewModel.pasteClipboardItemOnPage(overrideItem = clipItem)
-                                        showClipboardHistorySheet = false
-                                    }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Paste Now", maxLines = 1, softWrap = false)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = clipItem.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = kindLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val isLandscapeCfg = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                                        val sheetDoubleSpread = !isSplitPdfMode &&
+                                            isLandscapeCfg &&
+                                            settings.landscapeTwoPageSpread &&
+                                            settings.defaultReadingLayout != ReadingLayoutMode.CONTINUOUS_VERTICAL &&
+                                            settings.defaultReadingLayout != ReadingLayoutMode.SINGLE_VERTICAL
+                                        TextButton(
+                                            onClick = {
+                                                val rightIdx = if (sheetDoubleSpread && currentPageIndex + 1 < totalPages) currentPageIndex + 1 else -1
+                                                viewModel.pasteClipboardItemOnPage(
+                                                    overrideItem = clipItem,
+                                                    isDoubleSpread = sheetDoubleSpread,
+                                                    rightPageIndex = rightIdx,
+                                                    targetPageOverride = resolvedPageIndex
+                                                )
+                                                showClipboardHistorySheet = false
+                                            }
+                                        ) {
+                                            Text("Paste", maxLines = 1, softWrap = false)
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.deleteClipboardItem(clipItem.id) },
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .testTag("delete_clip_${clipItem.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete clip",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2776,8 +2975,8 @@ fun ReaderEditorScreen(
                         if (textInput.isNotBlank()) {
                             viewModel.commitAnnotation(
                                 AnnotationEntity(
-                                    documentId = document.id,
-                                    pageIndex = currentPageIndex,
+                                    documentId = resolvedDocument.id,
+                                    pageIndex = resolvedPageIndex,
                                     toolType = toolType.name,
                                     colorArgb = activeColorArgb,
                                     strokeWidth = activeStrokeWidth,
@@ -2847,12 +3046,12 @@ fun ReaderEditorScreen(
         )
     }
 
-    // 12. Go To Page Dialog
+    // 12. Go To Page Dialog (operates on focused Split Pane when Dual-PDF Split is active)
     if (showGoToPageDialog) {
-        var pageInput by remember { mutableStateOf("${currentPageIndex + 1}") }
+        var pageInput by remember { mutableStateOf("${resolvedPageIndex + 1}") }
         AlertDialog(
             onDismissRequest = { showGoToPageDialog = false },
-            title = { Text("Jump to Page (1–$totalPages)", maxLines = 1, softWrap = false) },
+            title = { Text("Jump to Page (1–$resolvedTotalPages)", maxLines = 1, softWrap = false) },
             text = {
                 OutlinedTextField(
                     value = pageInput,
@@ -2865,8 +3064,12 @@ fun ReaderEditorScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, totalPages) - 1
-                        viewModel.setCurrentPage(target, playSound = true)
+                        val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, resolvedTotalPages) - 1
+                        if (focusedIsSecondary) {
+                            viewModel.setSecondaryPage(target, playSound = true)
+                        } else {
+                            viewModel.setCurrentPage(target, playSound = true)
+                        }
                         showGoToPageDialog = false
                     }
                 ) { Text("Go", maxLines = 1, softWrap = false) }
@@ -2876,6 +3079,19 @@ fun ReaderEditorScreen(
                     Text("Cancel", maxLines = 1, softWrap = false)
                 }
             }
+        )
+    }
+
+    // 12B. Dual-PDF Side-by-Side Picker Dialog
+    if (showSplitPdfPicker) {
+        SplitPdfPickerDialog(
+            allDocuments = allDocuments,
+            primaryDocumentId = document.id,
+            secondaryDocumentId = secondaryDocument?.id,
+            onSelectDocument = { chosenDoc ->
+                viewModel.openSecondaryDocumentForSplit(chosenDoc.id)
+            },
+            onDismiss = { showSplitPdfPicker = false }
         )
     }
 
@@ -3047,9 +3263,15 @@ private fun ContinuousVerticalReader(
         }
     }
 
-    Box(
+    // Google Drive-style Vertical Reader: layout-scaled cards inside BoxWithConstraints so zoomed pages NEVER overlap!
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
+            .background(
+                if (colorFilterMode == ReaderColorFilterMode.NORMAL) Color(0xFF1F2227)
+                else Color.Transparent
+            )
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -3185,18 +3407,19 @@ private fun ContinuousVerticalReader(
                 }
             }
     ) {
+        val baseCardWidth = (maxWidth - 20.dp).coerceAtLeast(180.dp)
+        val zoomedCardWidth = (baseCardWidth * scaleAnim.value.coerceIn(0.85f, 4.5f)).coerceAtLeast(160.dp)
+
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(vertical = 14.dp, horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             flingBehavior = rememberSilkyFlingBehavior(),
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = panXAnim.value
-                }
+                .clipToBounds()
+                .testTag("google_drive_vertical_reader")
         ) {
             items(totalPages) { pageIdx ->
                 var bmp by remember(filePath, pageIdx, annotations.size, renderWidthPx) {
@@ -3212,26 +3435,67 @@ private fun ContinuousVerticalReader(
                         useCache = pageAnns.isEmpty()
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    shadowElevation = 4.dp,
-                    color = Color.White,
+                val pageAspect = bmp?.let {
+                    (it.width.toFloat() / it.height.coerceAtLeast(1).toFloat()).coerceIn(0.35f, 2.8f)
+                } ?: 0.707f
+                // Allocate true layout height per item so zooming NEVER causes page N+1 to overlap page N
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(
-                            bmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1).toFloat() } ?: 0.707f
-                        )
+                        .clipToBounds(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (bmp != null && !bmp!!.isRecycled) {
-                        Image(
-                            bitmap = bmp!!.asImageBitmap(),
-                            contentDescription = "Page ${pageIdx + 1}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        shadowElevation = 6.dp,
+                        color = Color.White,
+                        modifier = Modifier
+                            .width(zoomedCardWidth)
+                            .aspectRatio(pageAspect)
+                            .graphicsLayer { translationX = panXAnim.value }
+                            .border(
+                                width = 0.75.dp,
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (bmp != null && !bmp!!.isRecycled) {
+                                Image(
+                                    bitmap = bmp!!.asImageBitmap(),
+                                    contentDescription = "Page ${pageIdx + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        // Google Drive Style Floating Top Page Indicator Pill ("1 / 12")
+        FolioGlassySurface(
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 14.dp, top = 12.dp)
+                .testTag("drive_vertical_page_badge")
+        ) {
+            Text(
+                text = "${(listState.firstVisibleItemIndex + 1).coerceIn(1, totalPages)} / $totalPages",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
         }
     }
 }
@@ -3275,22 +3539,22 @@ private fun AnnotationEditorDock(
 
     val tools = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
-        Triple(AnnotationToolType.SELECT, "Select", Icons.Default.OpenWith),
+        Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.OpenWith),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
-        Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountain", Icons.Default.Create),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
         Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
-        Triple(AnnotationToolType.HIGHLIGHTER, "Highlight", Icons.Default.Highlight),
-        Triple(AnnotationToolType.MARKER, "Marker", Icons.Default.Brush),
-        Triple(AnnotationToolType.ERASER, "Eraser", Icons.Default.CleaningServices),
-        Triple(AnnotationToolType.TEXT_EDIT, "Edit Text", Icons.Default.Spellcheck),
+        Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
+        Triple(AnnotationToolType.MARKER, "Mark", Icons.Default.Brush),
+        Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices),
+        Triple(AnnotationToolType.TEXT_EDIT, "Type", Icons.Default.Spellcheck),
         Triple(AnnotationToolType.STAMP, "Stamp", Icons.Default.Approval),
         Triple(AnnotationToolType.SIGNATURE, "Sign", Icons.Default.Draw),
-        Triple(AnnotationToolType.UNDERLINE, "Underline", Icons.Default.FormatUnderlined),
+        Triple(AnnotationToolType.UNDERLINE, "Rule", Icons.Default.FormatUnderlined),
         Triple(AnnotationToolType.LINE, "Line", Icons.Default.HorizontalRule),
         Triple(AnnotationToolType.ARROW, "Arrow", Icons.AutoMirrored.Filled.TrendingFlat),
         Triple(AnnotationToolType.RECTANGLE, "Box", Icons.Default.CropSquare),
-        Triple(AnnotationToolType.CIRCLE, "Circle", Icons.Default.PanoramaFishEye),
-        Triple(AnnotationToolType.TEXT, "Text Box", Icons.Default.TextFields),
+        Triple(AnnotationToolType.CIRCLE, "Oval", Icons.Default.PanoramaFishEye),
+        Triple(AnnotationToolType.TEXT, "Text", Icons.Default.TextFields),
         Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2)
     )
 
@@ -3492,12 +3756,15 @@ private fun AnnotationEditorDock(
 
                 items(tools) { (tool, label, icon) ->
                     val selected = activeTool == tool
-                    Surface(
+                    val scale by rememberSpringSelectionScale(selected, 1.05f)
+                    FolioGlassyPillButton(
                         onClick = { onSelectTool(tool) },
+                        selected = selected,
                         shape = RoundedCornerShape(11.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("editor_tool_${tool.name.lowercase()}")
+                        unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                            .testTag("editor_tool_${tool.name.lowercase()}")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -3507,14 +3774,12 @@ private fun AnnotationEditorDock(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = label,
-                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false
                             )

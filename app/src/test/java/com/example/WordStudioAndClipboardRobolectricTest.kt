@@ -27,6 +27,7 @@ import com.example.word.WordSpanTransform
 import com.example.word.WordTemplateKind
 import com.example.word.WordTextAlign
 import com.example.word.WordTextSpan
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -266,4 +267,155 @@ class WordStudioAndClipboardRobolectricTest {
         assertNotNull(snap)
         assertTrue(snap!!.exists() && snap.length() > 100L)
     }
+
+    @Test
+    fun `pasted text uses horizontal 2-point box and image snapshot preserves aspect ratio without cropping`() {
+        val longText = "Newton's second law states F = ma across inertial frames — নিউটনের দ্বিতীয় সূত্র।"
+        val pastedText = FolioClipboardTransform.buildPastedTextAnnotation(
+            text = longText,
+            targetDocId = 12L,
+            targetPageIndex = 1,
+            targetCenterNorm = NormalizedPoint(0.85f, 0.88f)
+        )
+        val textPts = pastedText.getPoints()
+        assertEquals(2, textPts.size)
+        val textWidth = textPts[1].x - textPts[0].x
+        val textHeight = textPts[1].y - textPts[0].y
+        assertTrue("Expected wide horizontal text box, got width=$textWidth", textWidth >= 0.48f)
+        assertTrue("Expected valid text box height, got height=$textHeight", textHeight in 0.04f..0.45f)
+        assertTrue("Clamped inside right page edge", textPts[1].x <= 0.99f)
+        assertEquals(longText, TextEditPayload.extractPlainText(pastedText.textContent))
+
+        // Snapshot taken at 2:1 pixel aspect on a portrait page, pasted onto a landscape page near corner
+        val imgClip = FolioClipboardItem.ImageSnippetClip(
+            id = "snap_aspect",
+            label = "Snap (P.1)",
+            imagePath = "/tmp/snap_aspect.png",
+            widthNorm = 0.45f,
+            heightNorm = 0.32f,
+            aspectRatio = 2.0f,
+            pageAspectRatio = 0.707f
+        )
+        val targetAspect = 1.414f
+        val pastedImg = FolioClipboardTransform.buildPastedImageAnnotation(
+            clip = imgClip,
+            targetDocId = 12L,
+            targetPageIndex = 2,
+            targetCenterNorm = NormalizedPoint(0.96f, 0.96f),
+            clampToPage = true,
+            targetPageAspectRatio = targetAspect
+        )
+        val imgPts = pastedImg.getPoints()
+        assertEquals(2, imgPts.size)
+        assertTrue(imgPts[0].x >= 0.005f && imgPts[1].x <= 0.995f)
+        assertTrue(imgPts[0].y >= 0.005f && imgPts[1].y <= 0.995f)
+        val normW = imgPts[1].x - imgPts[0].x
+        val normH = imgPts[1].y - imgPts[0].y
+        val renderedPixelAspect = (normW * targetAspect) / normH
+        assertEquals(2.0f, renderedPixelAspect, 0.12f)
+    }
+
+    @Test
+    fun `double spread snapshot captures across spine and clearSystemClipboard wipes Android clipboard`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val pdfEngine = PdfEngine(app)
+
+        val twoPagePdf = File(app.cacheDir, "test_spread_snapshot.pdf")
+        SampleLibraryGenerator.createNotebookBasePdf(
+            targetFile = twoPagePdf,
+            title = "Spread Snapshot Test",
+            pageCount = 2,
+            paperStyle = com.example.core.database.NotebookPaperStyle.GRID_GRAPH,
+            isLandscape = false
+        )
+        assertTrue(pdfEngine.getPageAspectRatio(twoPagePdf.absolutePath, 0) in 0.5f..1.5f)
+
+        val spreadSnap = pdfEngine.captureDoubleSpreadRegionSnapshot(
+            filePath = twoPagePdf.absolutePath,
+            leftPageIndex = 0,
+            rightPageIndex = 1,
+            spreadLeftNorm = 0.25f,
+            spreadTopNorm = 0.20f,
+            spreadRightNorm = 0.75f,
+            spreadBottomNorm = 0.55f,
+            leftAnnotations = emptyList(),
+            rightAnnotations = emptyList()
+        )
+        assertNotNull(spreadSnap)
+        assertTrue(spreadSnap!!.exists() && spreadSnap.length() > 100L)
+
+        // Verify system clipboard clearing via FolioViewModel
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Unwanted", "Sensitive unwanted clip"))
+        assertTrue(cm.hasPrimaryClip())
+
+        val vm = com.example.viewmodel.FolioViewModel(app)
+        vm.clearSystemClipboard(app, alsoClearAppClips = true)
+
+        val remainingText = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertFalse(cm.hasPrimaryClip() && remainingText.isNotBlank())
+        assertTrue(vm.clipboardHistory.value.isEmpty())
+        assertEquals(null, vm.activeClipboardItem.value)
+
+        // Verify split pane controls with real documents in Room DB
+        val dao = com.example.core.database.AppDatabase.getInstance(app).folioDao()
+        val secondPdf = File(app.cacheDir, "test_split_second.pdf")
+        SampleLibraryGenerator.createNotebookBasePdf(
+            targetFile = secondPdf,
+            title = "Second Split PDF",
+            pageCount = 2,
+            paperStyle = com.example.core.database.NotebookPaperStyle.BLANK_WHITE,
+            isLandscape = false
+        )
+        val doc1Id = dao.insertDocument(
+            com.example.core.database.DocumentEntity(
+                title = "Doc One",
+                filePath = twoPagePdf.absolutePath,
+                pageCount = 2
+            )
+        )
+        val doc2Id = dao.insertDocument(
+            com.example.core.database.DocumentEntity(
+                title = "Doc Two",
+                filePath = secondPdf.absolutePath,
+                pageCount = 2
+            )
+        )
+        vm.openDocument(doc1Id)
+        vm.openSecondaryDocumentForSplit(doc2Id)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val deadline = System.currentTimeMillis() + 4000L
+        while (!vm.isSplitPdfMode.value && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(40L)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+
+        assertTrue(vm.isSplitPdfMode.value)
+        assertEquals(com.example.viewmodel.SplitPdfPane.SECONDARY, vm.activeSplitPane.value)
+        vm.swapSplitPanes()
+        assertEquals(doc2Id, vm.activeDocumentId.value)
+        assertEquals(doc1Id, vm.secondaryDocumentId.value)
+        vm.closeSplitPdfMode()
+        assertFalse(vm.isSplitPdfMode.value)
+        assertEquals(com.example.viewmodel.SplitPdfPane.PRIMARY, vm.activeSplitPane.value)
+
+        // Verify Recent History stores and observes 500+ records without truncating at 100
+        val baseTs = System.currentTimeMillis()
+        for (i in 1..520) {
+            dao.insertHistory(
+                com.example.core.database.HistoryEntity(
+                    documentId = doc1Id,
+                    documentTitle = "Recent Session #$i",
+                    pageIndex = 0,
+                    totalPages = 2,
+                    actionLabel = "Opened",
+                    timestamp = baseTs + i
+                )
+            )
+        }
+        val observedHistory = dao.observeHistory().firstOrNull() ?: emptyList()
+        assertTrue("Expected >= 520 recent records, got ${observedHistory.size}", observedHistory.size >= 520)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
 }
+

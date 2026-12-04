@@ -1673,7 +1673,18 @@ class PdfEngine(private val context: Context) {
                             letterSpacing = payload.letterSpacingEm
                         }
                         val styledText = buildStyledSpannable(payload.copy(editedText = displayText))
-                        val maxWidthPx = (width * (1f - anchor.x) - width * 0.04f).toInt().coerceAtLeast(140)
+                        val hasBoxBounds = points.size >= 2
+                        val boxMinX = if (hasBoxBounds) min(points.first().x, points.last().x) else anchor.x
+                        val boxMaxX = if (hasBoxBounds) max(points.first().x, points.last().x) else 0.96f
+                        val expandPx = payload.widthExpandNorm * width
+                        val rawBoxW = if (hasBoxBounds) {
+                            (boxMaxX - boxMinX) * width + max(0f, expandPx)
+                        } else {
+                            width * max(0.42f, 1f - anchor.x) - width * 0.04f
+                        }
+                        val maxWidthPx = rawBoxW.coerceAtMost(width - boxMinX * width - width * 0.02f)
+                            .toInt()
+                            .coerceAtLeast((width * 0.22f).toInt().coerceAtLeast(120))
                         val staticAlign = when (payload.alignment) {
                             TextEditAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
                             TextEditAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
@@ -1691,8 +1702,8 @@ class PdfEngine(private val context: Context) {
                             .setIncludePad(containsBengali)
                             .build()
 
-                        val drawX = anchor.x * width
-                        val drawY = anchor.y * height
+                        val drawX = boxMinX * width
+                        val drawY = (if (hasBoxBounds) min(points.first().y, points.last().y) else anchor.y) * height
                         if (Color.alpha(payload.bgColorArgb) > 0 && payload.bgColorArgb != 0xFFFFFFFF.toInt()) {
                             // Draw neat rounded sentence background pill if user chose a colored background
                             var maxLineW = 0f
@@ -1730,7 +1741,13 @@ class PdfEngine(private val context: Context) {
                             textSize = (ann.strokeWidth * (width / 550f) * ann.scaleFactor).coerceAtLeast(14f)
                             typeface = if (containsBengali) notoSansBengali else plusJakartaSans
                         }
-                        val maxWidthPx = (width * (1f - anchor.x) - width * 0.04f).toInt().coerceAtLeast(120)
+                        val hasBoxBounds = points.size >= 2
+                        val boxMinX = if (hasBoxBounds) min(points.first().x, points.last().x) else anchor.x
+                        val boxMaxX = if (hasBoxBounds) max(points.first().x, points.last().x) else 0.96f
+                        val rawBoxW = if (hasBoxBounds) (boxMaxX - boxMinX) * width else (width * max(0.42f, 1f - anchor.x) - width * 0.04f)
+                        val maxWidthPx = rawBoxW.coerceAtMost(width - boxMinX * width - width * 0.02f)
+                            .toInt()
+                            .coerceAtLeast((width * 0.22f).toInt().coerceAtLeast(120))
                         val layout = StaticLayout.Builder.obtain(
                             displayText,
                             0,
@@ -1738,8 +1755,9 @@ class PdfEngine(private val context: Context) {
                             textPaint,
                             maxWidthPx
                         ).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
+                        val drawY = (if (hasBoxBounds) min(points.first().y, points.last().y) else anchor.y) * height
                         canvas.save()
-                        canvas.translate(anchor.x * width, anchor.y * height)
+                        canvas.translate(boxMinX * width, drawY)
                         layout.draw(canvas)
                         canvas.restore()
                     }
@@ -2196,7 +2214,16 @@ class PdfEngine(private val context: Context) {
         if (r - l < 0.004f || b - t < 0.004f) return@withContext ""
 
         try {
-            val capturedLines = mutableListOf<String>()
+            data class CapturedGlyph(
+                val xLeft: Float,
+                val xRight: Float,
+                val yBase: Float,
+                val heightNorm: Float,
+                val spaceWidthNorm: Float,
+                val unicode: String
+            )
+
+            val capturedGlyphs = mutableListOf<CapturedGlyph>()
             PDDocument.load(file).use { doc ->
                 if (pageIndex < 0 || pageIndex >= doc.numberOfPages) return@withContext ""
                 val page = doc.getPage(pageIndex)
@@ -2207,18 +2234,28 @@ class PdfEngine(private val context: Context) {
                 val stripper = object : PDFTextStripper() {
                     override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
                         if (textPositions.isNullOrEmpty()) return
-                        val sb = StringBuilder()
                         for (tp in textPositions) {
-                            val gx = (tp.xDirAdj + tp.widthDirAdj * 0.5f) / pageW
-                            val gy = (tp.yDirAdj - tp.heightDir * 0.35f) / pageH
-                            if (gx in (l - 0.008f)..(r + 0.008f) && gy in (t - 0.008f)..(b + 0.008f)) {
+                            val gxLeft = tp.xDirAdj / pageW
+                            val gw = tp.widthDirAdj.coerceAtLeast(0.5f) / pageW
+                            val gxCenter = gxLeft + gw * 0.5f
+                            val gyBase = tp.yDirAdj / pageH
+                            val gh = tp.heightDir.coerceAtLeast(4f) / pageH
+                            val gyCenter = gyBase - gh * 0.35f
+                            if (gxCenter in (l - 0.008f)..(r + 0.008f) && gyCenter in (t - 0.008f)..(b + 0.008f)) {
                                 val glyph = tp.unicode ?: ""
-                                if (glyph.isNotEmpty()) sb.append(glyph)
+                                if (glyph.isNotEmpty()) {
+                                    capturedGlyphs.add(
+                                        CapturedGlyph(
+                                            xLeft = gxLeft,
+                                            xRight = gxLeft + gw,
+                                            yBase = gyBase,
+                                            heightNorm = gh,
+                                            spaceWidthNorm = (tp.widthOfSpace.coerceAtLeast(2f) / pageW),
+                                            unicode = glyph
+                                        )
+                                    )
+                                }
                             }
-                        }
-                        val piece = sb.toString().trim()
-                        if (piece.isNotEmpty()) {
-                            capturedLines.add(piece)
                         }
                     }
                 }.apply {
@@ -2228,9 +2265,47 @@ class PdfEngine(private val context: Context) {
                 }
                 stripper.getText(doc)
             }
-            val joined = capturedLines.joinToString("\n")
-                .replace(Regex("[ \\t]+"), " ")
-                .trim()
+
+            if (capturedGlyphs.isEmpty()) return@withContext ""
+
+            // Cluster glyphs strictly by visual baseline row so words on the same horizontal line NEVER break vertically
+            val sortedByY = capturedGlyphs.sortedWith(compareBy<CapturedGlyph> { it.yBase }.thenBy { it.xLeft })
+            val rows = mutableListOf<MutableList<CapturedGlyph>>()
+            for (g in sortedByY) {
+                val lastRow = rows.lastOrNull()
+                if (lastRow == null) {
+                    rows.add(mutableListOf(g))
+                } else {
+                    val rowY = lastRow.map { it.yBase }.average().toFloat()
+                    val rowH = lastRow.map { it.heightNorm }.average().toFloat().coerceAtLeast(0.008f)
+                    val tol = max(rowH, g.heightNorm) * 0.58f
+                    if (abs(g.yBase - rowY) <= tol) {
+                        lastRow.add(g)
+                    } else {
+                        rows.add(mutableListOf(g))
+                    }
+                }
+            }
+
+            val lineStrings = rows.map { row ->
+                val ordered = row.sortedBy { it.xLeft }
+                val sb = StringBuilder()
+                var prevRight = Float.NaN
+                for (g in ordered) {
+                    if (!prevRight.isNaN()) {
+                        val gap = g.xLeft - prevRight
+                        val spaceThreshold = max(g.spaceWidthNorm * 0.36f, g.heightNorm * 0.16f)
+                        if (gap > spaceThreshold && sb.isNotEmpty() && sb.last() != ' ') {
+                            sb.append(' ')
+                        }
+                    }
+                    sb.append(g.unicode)
+                    prevRight = max(prevRight.takeIf { !it.isNaN() } ?: g.xRight, g.xRight)
+                }
+                sb.toString().replace(Regex("[ \\t]+"), " ").trim()
+            }.filter { it.isNotEmpty() }
+
+            val joined = lineStrings.joinToString("\n").trim()
             runCatching { Normalizer.normalize(joined, Normalizer.Form.NFC) }.getOrDefault(joined)
         } catch (_: Exception) {
             ""
@@ -2277,6 +2352,107 @@ class PdfEngine(private val context: Context) {
                 cropped.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
             if (cropped !== fullBmp) cropped.recycle()
+            outFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Returns width / height aspect ratio of [pageIndex] in [filePath], defaulting to A4 portrait (0.707f).
+     */
+    suspend fun getPageAspectRatio(filePath: String, pageIndex: Int): Float = withContext(Dispatchers.IO) {
+        val file = File(filePath)
+        if (!file.exists()) return@withContext 0.707f
+        renderMutex.withLock {
+            runCatching {
+                val renderer = getOrOpenRendererLocked(file)
+                if (renderer != null && renderer.pageCount > 0) {
+                    val safeIdx = pageIndex.coerceIn(0, renderer.pageCount - 1)
+                    renderer.openPage(safeIdx).use { p ->
+                        val pw = p.width.toFloat().coerceAtLeast(1f)
+                        val ph = p.height.toFloat().coerceAtLeast(1f)
+                        return@runCatching (pw / ph).coerceIn(0.35f, 2.5f)
+                    }
+                }
+                0.707f
+            }.getOrElse {
+                runCatching {
+                    PDDocument.load(file).use { doc ->
+                        if (doc.numberOfPages <= 0) return@use 0.707f
+                        val safeIdx = pageIndex.coerceIn(0, doc.numberOfPages - 1)
+                        val box = doc.getPage(safeIdx).cropBox ?: doc.getPage(safeIdx).mediaBox ?: PDRectangle.A4
+                        (box.width.coerceAtLeast(1f) / box.height.coerceAtLeast(1f)).coerceIn(0.35f, 2.5f)
+                    }
+                }.getOrDefault(0.707f)
+            }
+        }
+    }
+
+    /**
+     * Captures a stitched HD snapshot spanning across both left and right pages of a 2-page spread.
+     */
+    suspend fun captureDoubleSpreadRegionSnapshot(
+        filePath: String,
+        leftPageIndex: Int,
+        rightPageIndex: Int,
+        spreadLeftNorm: Float,
+        spreadTopNorm: Float,
+        spreadRightNorm: Float,
+        spreadBottomNorm: Float,
+        leftAnnotations: List<AnnotationEntity>,
+        rightAnnotations: List<AnnotationEntity>,
+        targetPageWidthPx: Int = 1800
+    ): File? = withContext(Dispatchers.IO) {
+        val sl = min(spreadLeftNorm, spreadRightNorm).coerceIn(0f, 0.99f)
+        val sr = max(spreadLeftNorm, spreadRightNorm).coerceIn(sl + 0.01f, 1f)
+        val t = min(spreadTopNorm, spreadBottomNorm).coerceIn(0f, 0.99f)
+        val b = max(spreadTopNorm, spreadBottomNorm).coerceIn(t + 0.01f, 1f)
+        try {
+            val leftLocalL = (sl * 2f).coerceIn(0f, 0.99f)
+            val leftLocalR = (sr * 2f).coerceIn(0.01f, 1f)
+            val rightLocalL = ((sl - 0.5f) * 2f).coerceIn(0f, 0.99f)
+            val rightLocalR = ((sr - 0.5f) * 2f).coerceIn(0.01f, 1f)
+
+            val leftBmp = renderPage(filePath, leftPageIndex, targetPageWidthPx, leftAnnotations, useCache = false)
+            val rightBmp = renderPage(filePath, rightPageIndex, targetPageWidthPx, rightAnnotations, useCache = false)
+            if (leftBmp.isRecycled || rightBmp.isRecycled) return@withContext null
+
+            val lPxL = (leftLocalL * leftBmp.width).toInt().coerceIn(0, leftBmp.width - 1)
+            val lPxR = (leftLocalR * leftBmp.width).toInt().coerceIn(lPxL + 1, leftBmp.width)
+            val lPxT = (t * leftBmp.height).toInt().coerceIn(0, leftBmp.height - 2)
+            val lPxB = (b * leftBmp.height).toInt().coerceIn(lPxT + 2, leftBmp.height)
+
+            val rPxL = (rightLocalL * rightBmp.width).toInt().coerceIn(0, rightBmp.width - 1)
+            val rPxR = (rightLocalR * rightBmp.width).toInt().coerceIn(rPxL + 1, rightBmp.width)
+            val rPxT = (t * rightBmp.height).toInt().coerceIn(0, rightBmp.height - 2)
+            val rPxB = (b * rightBmp.height).toInt().coerceIn(rPxT + 2, rightBmp.height)
+
+            val lW = (lPxR - lPxL).coerceAtLeast(1)
+            val rW = (rPxR - rPxL).coerceAtLeast(1)
+            val outH = max(lPxB - lPxT, rPxB - rPxT).coerceAtLeast(4)
+            val stitched = Bitmap.createBitmap(lW + rW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(stitched)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(
+                leftBmp,
+                android.graphics.Rect(lPxL, lPxT, lPxR, lPxB),
+                android.graphics.Rect(0, 0, lW, outH),
+                null
+            )
+            canvas.drawBitmap(
+                rightBmp,
+                android.graphics.Rect(rPxL, rPxT, rPxR, rPxB),
+                android.graphics.Rect(lW, 0, lW + rW, outH),
+                null
+            )
+
+            val clipDir = File(context.filesDir, "clipboard_snippets").apply { mkdirs() }
+            val outFile = File(clipDir, "clip_spread_${System.currentTimeMillis()}.png")
+            FileOutputStream(outFile).use { out ->
+                stitched.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            stitched.recycle()
             outFile
         } catch (_: Exception) {
             null

@@ -1,11 +1,19 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -186,19 +195,19 @@ fun FullScreenFloatingEditDock(
 
     val quickTools: List<Triple<AnnotationToolType, String, ImageVector>> = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
+        Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.Category),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
-        Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountain", Icons.Default.Create),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
         Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
-        Triple(AnnotationToolType.HIGHLIGHTER, "Highlight", Icons.Default.Highlight),
-        Triple(AnnotationToolType.MARKER, "Marker", Icons.Default.Brush),
-        Triple(AnnotationToolType.ERASER, "Eraser", Icons.Default.CleaningServices),
-        Triple(AnnotationToolType.SELECT, "Select", Icons.Default.Category)
+        Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
+        Triple(AnnotationToolType.MARKER, "Mark", Icons.Default.Brush),
+        Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices)
     )
 
     val activeIcon = quickTools.firstOrNull { it.first == activeTool }?.third ?: Icons.Default.Edit
 
     if (isLandscape) {
-        // LANDSCAPE FULL-SCREEN MODE: Sleek vertical side capsule & Left/Right side dock (NEVER at bottom!)
+        // LANDSCAPE FULL-SCREEN MODE: Frosted Glassy vertical side capsule & Left/Right side dock
         val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
         Box(
             modifier = modifier
@@ -206,22 +215,12 @@ fun FullScreenFloatingEditDock(
                 .padding(horizontal = 8.dp, vertical = 10.dp)
         ) {
             if (!expanded) {
-                Surface(
-                    onClick = { expanded = true },
+                FolioGlassySurface(
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shadowElevation = 8.dp,
+                    shadowElevation = 10.dp,
+                    accentHighlighted = activeTool != AnnotationToolType.NONE,
                     modifier = Modifier
-                        .border(
-                            width = 1.2.dp,
-                            color = if (activeTool != AnnotationToolType.NONE) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-                            },
-                            shape = RoundedCornerShape(22.dp)
-                        )
+                        .clickable { expanded = true }
                         .testTag("fullscreen_floating_edit_fab")
                 ) {
                     Column(
@@ -262,17 +261,15 @@ fun FullScreenFloatingEditDock(
                 val sliderPopover: @Composable () -> Unit = {
                     AnimatedVisibility(
                         visible = showSliders && activeTool != AnnotationToolType.NONE,
-                        enter = fadeIn(tween(140)),
-                        exit = fadeOut(tween(120))
+                        enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120))
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            shadowElevation = 10.dp,
+                        FolioGlassySurface(
+                            shape = RoundedCornerShape(18.dp),
+                            shadowElevation = 12.dp,
+                            accentHighlighted = true,
                             modifier = Modifier
-                                .width(208.dp)
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                .width(210.dp)
                                 .testTag("fullscreen_landscape_sliders_popover")
                         ) {
                             Column(
@@ -398,14 +395,12 @@ fun FullScreenFloatingEditDock(
                     }
                 ) {
                     if (onRightSide) sliderPopover()
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        shadowElevation = 12.dp,
+                    FolioGlassySurface(
+                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 14.dp,
+                        accentHighlighted = activeTool != AnnotationToolType.NONE,
                         modifier = Modifier
                             .fillMaxHeight(0.92f)
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
                             .testTag("fullscreen_floating_edit_bar")
                     ) {
                         Row(
@@ -1562,222 +1557,226 @@ fun RedmiGoogleSwitchableStudioBar(
         )
     }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (isColorPickerMode) {
-            // =========================================================================
-            // VIEW MODE 2: REDMI NOTES 2-TIER 7-SHADE PILL + 13-HUE SPECTRUM BAR (Screenshot 1)
-            // =========================================================================
-            // Tier 1: Floating White/Surface Rounded Pill Card with 7 Circular Shade Swatches
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                        shape = RoundedCornerShape(22.dp)
-                    )
-                    .testTag("redmi_seven_shades_card")
-            ) {
-                Row(
+    AnimatedContent(
+        targetState = isColorPickerMode,
+        transitionSpec = {
+            (fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180))) togetherWith
+                (fadeOut(tween(120)) + scaleOut(targetScale = 0.97f, animationSpec = tween(120)))
+        },
+        label = "studioTrayModeSwitch",
+        modifier = modifier.fillMaxWidth()
+    ) { colorMode ->
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (colorMode) {
+                // =========================================================================
+                // VIEW MODE 2: 2-TIER 7-SHADE FROSTED CARD + 13-HUE SPECTRUM BAR
+                // =========================================================================
+                FolioGlassySurface(
+                    shape = RoundedCornerShape(22.dp),
+                    shadowElevation = 6.dp,
+                    accentHighlighted = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .testTag("redmi_seven_shades_card")
                 ) {
-                    shades.forEachIndexed { idx, shadeColor ->
-                        val shadeArgb = shadeColor.toArgb()
-                        val isShadeSelected = activeColorArgb == shadeArgb
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isShadeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                    else Color.Transparent
-                                )
-                                .clickable { onSelectColor(shadeArgb) }
-                                .testTag("redmi_shade_swatch_$idx"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (isShadeSelected) 28.dp else 26.dp)
-                                    .clip(CircleShape)
-                                    .background(shadeColor)
-                                    .border(
-                                        width = if (isShadeSelected) 2.6.dp else 1.dp,
-                                        color = if (isShadeSelected) Color.White else Color.Black.copy(alpha = 0.12f),
-                                        shape = CircleShape
-                                    )
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Tier 2: Back-to-Pens Swatch Button + 13-Hue Segmented Rainbow Bar with Elevated Square Frame
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Button to switch back from Color Spectrum to Pen/Instrument Tray
-                Surface(
-                    onClick = onToggleColorPickerMode,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 5.dp,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                        .testTag("switch_to_pens_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Switch to Pens",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-
-                // Segmented 13-Hue Rainbow Bar with Elevated Rounded-Square Active Frame
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    // Underlying continuous segmented pill bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, Color.Black.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        REDMI_SPECTRUM_BASE_HUES.forEachIndexed { hueIdx, hueColor ->
+                        shades.forEachIndexed { idx, shadeColor ->
+                            val shadeArgb = shadeColor.toArgb()
+                            val isShadeSelected = activeColorArgb == shadeArgb
+                            val shadeScale by rememberSpringSelectionScale(isShadeSelected, 1.18f)
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .background(hueColor)
-                                    .clickable {
-                                        selectedHueIndex = hueIdx
-                                        val newShades = generateSevenShadesForHue(
-                                            baseColor = hueColor,
-                                            isNeutralIndex = hueIdx == 12
+                                    .size(34.dp)
+                                    .graphicsLayer { scaleX = shadeScale; scaleY = shadeScale }
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isShadeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable { onSelectColor(shadeArgb) }
+                                    .testTag("redmi_shade_swatch_$idx"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isShadeSelected) 28.dp else 25.dp)
+                                        .clip(CircleShape)
+                                        .background(shadeColor)
+                                        .border(
+                                            width = if (isShadeSelected) 2.6.dp else 1.dp,
+                                            color = if (isShadeSelected) Color.White else Color.Black.copy(alpha = 0.14f),
+                                            shape = CircleShape
                                         )
-                                        onSelectColor(newShades[3].toArgb())
-                                    }
-                                    .testTag("redmi_hue_segment_$hueIdx")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Tier 2: Back-to-Pens Swatch Button + 13-Hue Segmented Rainbow Bar with Animated Square Frame
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        onClick = onToggleColorPickerMode,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 5.dp,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            .testTag("switch_to_pens_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Switch to Pens",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
 
-                    // Overlay Row for the Elevated Square Selection Frame over the active hue
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        REDMI_SPECTRUM_BASE_HUES.forEachIndexed { hueIdx, hueColor ->
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (hueIdx == selectedHueIndex) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = Color.White,
-                                        shadowElevation = 6.dp,
-                                        modifier = Modifier.size(width = 32.dp, height = 38.dp)
-                                    ) {
-                                        Box(
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color.Black.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        ) {
+                            REDMI_SPECTRUM_BASE_HUES.forEachIndexed { hueIdx, hueColor ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .background(hueColor)
+                                        .clickable {
+                                            selectedHueIndex = hueIdx
+                                            val newShades = generateSevenShadesForHue(
+                                                baseColor = hueColor,
+                                                isNeutralIndex = hueIdx == 12
+                                            )
+                                            onSelectColor(newShades[3].toArgb())
+                                        }
+                                        .testTag("redmi_hue_segment_$hueIdx")
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            REDMI_SPECTRUM_BASE_HUES.forEachIndexed { hueIdx, hueColor ->
+                                val isHueSel = hueIdx == selectedHueIndex
+                                val hueScale by rememberSpringSelectionScale(isHueSel, 1.08f)
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isHueSel) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color.White,
+                                            shadowElevation = 6.dp,
                                             modifier = Modifier
-                                                .padding(4.dp)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(hueColor)
-                                        )
+                                                .size(width = 32.dp, height = 38.dp)
+                                                .graphicsLayer { scaleX = hueScale; scaleY = hueScale }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(4.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(hueColor)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-        } else {
-            // =========================================================================
-            // VIEW MODE 1: ILLUSTRATED REDMI NOTES + GOOGLE KEEP INSTRUMENT TRAY (Screenshot 2 & 4)
-            // =========================================================================
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Far-Left Circular Active Color Swatch Button (tapping switches to 2-Tier Color & 7-Shade Picker!)
-                Surface(
-                    onClick = onToggleColorPickerMode,
-                    shape = CircleShape,
-                    color = Color.White,
-                    shadowElevation = 6.dp,
+            } else {
+                // =========================================================================
+                // VIEW MODE 1: ANIMATED INSTRUMENT TRAY WITH CATCHY SHORT NAMES
+                // =========================================================================
+                Row(
                     modifier = Modifier
-                        .size(38.dp)
-                        .border(1.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
-                        .testTag("toggle_color_spectrum_button")
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
+                    Surface(
+                        onClick = onToggleColorPickerMode,
+                        shape = CircleShape,
+                        color = Color.White,
+                        shadowElevation = 6.dp,
                         modifier = Modifier
-                            .padding(3.5.dp)
-                            .clip(CircleShape)
-                            .background(activeColor)
-                    )
-                }
-
-                // Scrollable Realistic Vertical Drawing Instruments (Pencil, Fountain Pen, Pen, Brush, Highlighter, Eraser, Select Box, Shapes)
-                val instruments: List<Triple<AnnotationToolType, String, Color>> = listOf(
-                    Triple(AnnotationToolType.SELECT, "Select", Color(0xFF2563EB)),
-                    Triple(AnnotationToolType.PENCIL, "Pencil", Color(0xFF374151)),
-                    Triple(AnnotationToolType.FOUNTAIN_PEN, "Fountain", activeColor),
-                    Triple(AnnotationToolType.PEN, "Pen", activeColor),
-                    Triple(AnnotationToolType.MARKER, "Brush", activeColor),
-                    Triple(AnnotationToolType.HIGHLIGHTER, "Highlight", activeColor),
-                    Triple(AnnotationToolType.ERASER, "Eraser", Color(0xFF94A3B8)),
-                    Triple(AnnotationToolType.RECTANGLE, "Shape", activeColor)
-                )
-
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    flingBehavior = rememberSilkyFlingBehavior()
-                ) {
-                    items(instruments) { (tool, label, nibTint) ->
-                        val isSelected = activeTool == tool ||
-                            (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
-                                AnnotationToolType.RECTANGLE,
-                                AnnotationToolType.CIRCLE,
-                                AnnotationToolType.LINE,
-                                AnnotationToolType.ARROW
-                            ))
-                        RedmiInstrumentNibItem(
-                            tool = tool,
-                            label = label,
-                            nibColor = nibTint,
-                            isSelected = isSelected,
-                            onClick = { onSelectTool(tool) }
+                            .size(38.dp)
+                            .border(1.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                            .testTag("toggle_color_spectrum_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(3.5.dp)
+                                .clip(CircleShape)
+                                .background(activeColor)
                         )
+                    }
+
+                    val instruments: List<Triple<AnnotationToolType, String, Color>> = listOf(
+                        Triple(AnnotationToolType.SELECT, "Grab", Color(0xFF2563EB)),
+                        Triple(AnnotationToolType.PENCIL, "Pencil", Color(0xFF374151)),
+                        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", activeColor),
+                        Triple(AnnotationToolType.PEN, "Pen", activeColor),
+                        Triple(AnnotationToolType.MARKER, "Mark", activeColor),
+                        Triple(AnnotationToolType.HIGHLIGHTER, "Glow", activeColor),
+                        Triple(AnnotationToolType.ERASER, "Erase", Color(0xFF94A3B8)),
+                        Triple(AnnotationToolType.RECTANGLE, "Shape", activeColor)
+                    )
+
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        flingBehavior = rememberSilkyFlingBehavior()
+                    ) {
+                        items(instruments) { (tool, label, nibTint) ->
+                            val isSelected = activeTool == tool ||
+                                (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
+                                    AnnotationToolType.RECTANGLE,
+                                    AnnotationToolType.CIRCLE,
+                                    AnnotationToolType.LINE,
+                                    AnnotationToolType.ARROW
+                                ))
+                            RedmiInstrumentNibItem(
+                                tool = tool,
+                                label = label,
+                                nibColor = nibTint,
+                                isSelected = isSelected,
+                                onClick = { onSelectTool(tool) }
+                            )
+                        }
                     }
                 }
             }
@@ -1793,20 +1792,34 @@ private fun RedmiInstrumentNibItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    val liftPadding = if (isSelected) 0.dp else 8.dp
+    val liftPadding by animateDpAsState(
+        targetValue = if (isSelected) 0.dp else 8.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "nibLiftPadding"
+    )
+    val itemHeight by animateDpAsState(
+        targetValue = if (isSelected) 66.dp else 58.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "nibHeight"
+    )
+    val nibBg by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.56f)
+        },
+        animationSpec = tween(160),
+        label = "nibBg"
+    )
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
-        color = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-        },
+        color = nibBg,
         shadowElevation = if (isSelected) 6.dp else 1.dp,
         modifier = Modifier
             .padding(top = liftPadding)
             .width(52.dp)
-            .height(if (isSelected) 66.dp else 58.dp)
+            .height(itemHeight)
             .border(
                 width = if (isSelected) 1.8.dp else 0.8.dp,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
