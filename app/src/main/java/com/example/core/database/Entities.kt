@@ -443,16 +443,37 @@ data class NormalizedPoint(
     val tilt: Float = 0.0f,
     val orientation: Float = 0.0f
 ) {
-    fun encode(): String {
-        val base = String.format(Locale.US, "%.5f,%.5f,%.3f", x, y, pressure)
-        return if (kotlin.math.abs(tilt) > 0.005f || kotlin.math.abs(orientation) > 0.005f) {
-            String.format(Locale.US, "%s,%.3f,%.3f", base, tilt, orientation)
-        } else {
-            base
+    fun encode(): String = buildString(28) {
+        appendFixed(this, x, 100000)
+        append(',')
+        appendFixed(this, y, 100000)
+        append(',')
+        appendFixed(this, pressure, 1000)
+        if (kotlin.math.abs(tilt) > 0.005f || kotlin.math.abs(orientation) > 0.005f) {
+            append(',')
+            appendFixed(this, tilt, 1000)
+            append(',')
+            appendFixed(this, orientation, 1000)
         }
     }
 
     companion object {
+        private fun appendFixed(sb: StringBuilder, value: Float, scale: Int) {
+            val scaled = kotlin.math.round(value * scale).toLong()
+            val absVal = kotlin.math.abs(scaled)
+            if (scaled < 0L) sb.append('-')
+            val intPart = absVal / scale
+            val fracPart = absVal % scale
+            sb.append(intPart)
+            sb.append('.')
+            var div = scale / 10
+            while (div >= 10 && fracPart < div) {
+                sb.append('0')
+                div /= 10
+            }
+            sb.append(fracPart)
+        }
+
         fun decode(raw: String): NormalizedPoint? {
             val parts = raw.split(",")
             if (parts.size < 2) return null
@@ -464,8 +485,26 @@ data class NormalizedPoint(
             return NormalizedPoint(px, py, pr, tl, or)
         }
 
-        fun encodeList(points: List<NormalizedPoint>): String =
-            points.joinToString(";") { it.encode() }
+        fun encodeList(points: List<NormalizedPoint>): String {
+            if (points.isEmpty()) return ""
+            val sb = StringBuilder(points.size * 24)
+            for (i in points.indices) {
+                if (i > 0) sb.append(';')
+                val p = points[i]
+                appendFixed(sb, p.x, 100000)
+                sb.append(',')
+                appendFixed(sb, p.y, 100000)
+                sb.append(',')
+                appendFixed(sb, p.pressure, 1000)
+                if (kotlin.math.abs(p.tilt) > 0.005f || kotlin.math.abs(p.orientation) > 0.005f) {
+                    sb.append(',')
+                    appendFixed(sb, p.tilt, 1000)
+                    sb.append(',')
+                    appendFixed(sb, p.orientation, 1000)
+                }
+            }
+            return sb.toString()
+        }
 
         fun decodeList(encoded: String): List<NormalizedPoint> {
             if (encoded.isBlank()) return emptyList()

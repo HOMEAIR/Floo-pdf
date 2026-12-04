@@ -139,17 +139,7 @@ class MainActivity : ComponentActivity() {
                         showSplashOnStart = shouldPlayBookSplash,
                         onSmoothExitApp = {
                             viewModel.markCleanExitToLauncher()
-                            finish()
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                overrideActivityTransition(
-                                    Activity.OVERRIDE_TRANSITION_CLOSE,
-                                    android.R.anim.fade_in,
-                                    android.R.anim.fade_out
-                                )
-                            } else {
-                                @Suppress("DEPRECATION")
-                                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-                            }
+                            moveTaskToBack(true)
                         }
                     )
                 }

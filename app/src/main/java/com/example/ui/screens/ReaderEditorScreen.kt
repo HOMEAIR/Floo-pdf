@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -51,6 +52,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -180,6 +182,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -280,6 +283,8 @@ fun ReaderEditorScreen(
     val isFullScreenLocked by viewModel.isFullScreenLocked.collectAsStateWithLifecycle()
     val activeCustomStampImagePath by viewModel.activeCustomStampImagePath.collectAsStateWithLifecycle()
     val customStampFiles by viewModel.customStampFiles.collectAsStateWithLifecycle()
+    val activeStampFrameShape by viewModel.activeStampFrameShape.collectAsStateWithLifecycle()
+    val activeStampCustomColorArgb by viewModel.activeStampCustomColorArgb.collectAsStateWithLifecycle()
 
     // Pro Notepad Studio States (Auto-Clean BN+EN, Auto-Straight Highlight, iPad Shape Snap, Ruler, Laser Pointer)
     val autoStraightHighlightEnabled by viewModel.autoStraightHighlightEnabled.collectAsStateWithLifecycle()
@@ -464,9 +469,8 @@ fun ReaderEditorScreen(
     var showClipboardHistorySheet by remember { mutableStateOf(false) }
     var showPageLinesPickerSheet by remember { mutableStateOf(false) }
     var showStampConfigDialog by remember { mutableStateOf(false) }
-    var activeStampFrameShape by remember { mutableStateOf(StampFrameShape.RECTANGLE) }
-    var activeStampCustomColorArgb by remember { mutableStateOf<Int?>(null) }
     var showSignatureDialog by remember { mutableStateOf(false) }
+    var showToolEditorSheet by remember { mutableStateOf(false) }
     var pendingTextOrStickyInsert by remember { mutableStateOf<Triple<AnnotationToolType, NormalizedPoint, Int>?>(null) }
     var pendingTextLineEdit by remember { mutableStateOf<PendingTextLineEdit?>(null) }
     var editingStickyNoteAnn by remember { mutableStateOf<AnnotationEntity?>(null) }
@@ -526,6 +530,20 @@ fun ReaderEditorScreen(
     val prevBmp: Bitmap? = resolvePageBitmapSync(currentPageIndex - 1)
     val prev2Bmp: Bitmap? = resolvePageBitmapSync(currentPageIndex - 2)
     val rightSpreadBmp: Bitmap? = nextBmp
+
+    fun openToolEditorPlate(tool: AnnotationToolType) {
+        if (activeTool != tool && tool != AnnotationToolType.NONE) {
+            viewModel.setActiveTool(tool)
+        }
+        showStrokeSliders = false
+        when (tool) {
+            AnnotationToolType.STAMP -> showStampConfigDialog = true
+            AnnotationToolType.SIGNATURE -> showSignatureDialog = true
+            AnnotationToolType.TEXT_EDIT -> showPageLinesPickerSheet = true
+            AnnotationToolType.NONE -> showNotepadProSheet = true
+            else -> showToolEditorSheet = true
+        }
+    }
 
     // 2-Step Tool Button Click Handler:
     // - 1st click on a tool button selects the tool (keeps Style section closed)
@@ -867,7 +885,7 @@ fun ReaderEditorScreen(
     val anyModalOpen = showTocBookmarksSheet || showInPdfSearchSheet || showReadingDisplaySheet ||
         showWpsToolsSheet || showReflowReaderSheet || showGoToPageDialog || showDocInfoDialog ||
         showFlattenDialog || showPageLinesPickerSheet || showStampConfigDialog ||
-        showSignatureDialog || pendingTextOrStickyInsert != null || pendingTextLineEdit != null ||
+        showSignatureDialog || showToolEditorSheet || pendingTextOrStickyInsert != null || pendingTextLineEdit != null ||
         editingStickyNoteAnn != null || editingStampAnn != null || editingSignatureAnn != null ||
         showExitSaveCopyDialog || showNotepadProSheet || showSplitPdfPicker || showClipboardHistorySheet
     val latestAnyModalOpen by rememberUpdatedState(anyModalOpen)
@@ -1775,6 +1793,7 @@ fun ReaderEditorScreen(
                 autoStraightHighlight = autoStraightHighlightEnabled,
                 activePencilGrade = activePencilGrade,
                 onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
+                onLongPressTool = { openToolEditorPlate(it) },
                 onSelectTool = { tool -> handleToolButtonClick(tool) },
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
@@ -2563,6 +2582,7 @@ fun ReaderEditorScreen(
                     autoStraightHighlight = autoStraightHighlightEnabled,
                     activePencilGrade = activePencilGrade,
                     onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
+                    onLongPressTool = { openToolEditorPlate(it) },
                     onSelectTool = { tool -> handleToolButtonClick(tool) },
                     onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                     onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
@@ -2852,9 +2872,7 @@ fun ReaderEditorScreen(
             customStampFiles = customStampFiles,
             activeCustomStampPath = activeCustomStampImagePath,
             onApplyStampConfig = { style, label, includeDate, frameShape, colorArgb ->
-                activeStampFrameShape = frameShape
-                activeStampCustomColorArgb = colorArgb
-                viewModel.updateActiveStampConfig(style, label, includeDate)
+                viewModel.updateActiveStampConfig(style, label, includeDate, frameShape, colorArgb)
                 viewModel.setActiveColor(colorArgb)
                 viewModel.setActiveTool(AnnotationToolType.STAMP)
                 viewModel.showBanner("Tap anywhere on page to stamp '${label.ifBlank { style.defaultText }}'")
@@ -3013,10 +3031,12 @@ fun ReaderEditorScreen(
                         )
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.height(280.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val listCap = (maxHeight * 0.42f).coerceIn(130.dp, 280.dp)
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = listCap),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                         items(clipboardHistory, key = { it.id }) { clipItem ->
                             val isCurrent = activeClipboardItem?.id == clipItem.id
                             val kindLabel = when (clipItem) {
@@ -3093,10 +3113,31 @@ fun ReaderEditorScreen(
                             }
                         }
                     }
+                    }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+    }
+
+    // 6C. Universal Tool Editor Bottom Plate (Long-press tray button or Portrait middle Editor button)
+    if (showToolEditorSheet) {
+        ToolEditorBottomPlate(
+            activeTool = activeTool,
+            activeColorArgb = activeColorArgb,
+            activeStrokeWidth = activeStrokeWidth,
+            activeOpacity = activeOpacity,
+            activePencilGrade = activePencilGrade,
+            autoStraightHighlight = autoStraightHighlightEnabled,
+            paletteColors = PRO_ANNOTATION_PALETTE,
+            onSelectColor = { viewModel.setActiveColor(it) },
+            onStrokeWidthChange = { viewModel.setActiveStrokeWidth(it) },
+            onOpacityChange = { viewModel.setActiveOpacity(it) },
+            onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
+            onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
+            onOpenProPadSheet = { showNotepadProSheet = true },
+            onDismiss = { showToolEditorSheet = false }
+        )
     }
 
     // 7. Clean Reflow Text Reader Sheet
@@ -3865,7 +3906,8 @@ private fun AnnotationEditorDock(
     onPasteClipboard: () -> Unit = {},
     hasActiveClipboard: Boolean = false,
     onFlatten: () -> Unit,
-    onHideToolsKeepSelection: () -> Unit = {}
+    onHideToolsKeepSelection: () -> Unit = {},
+    onLongPressTool: (AnnotationToolType) -> Unit = {}
 ) {
     val palette = PRO_ANNOTATION_PALETTE
     var isColorPickerMode by remember { mutableStateOf(false) }
@@ -3987,7 +4029,15 @@ private fun AnnotationEditorDock(
                 onToggleAutoClean = onToggleAutoClean,
                 onOpenProPadSheet = onOpenProPadSheet,
                 activePencilGrade = activePencilGrade,
-                onSelectPencilGrade = onSelectPencilGrade
+                onSelectPencilGrade = onSelectPencilGrade,
+                activeStrokeWidth = activeStrokeWidth,
+                onEraserWidthChange = onStrokeWidthChange,
+                onSelectEraserForBalloon = {
+                    if (activeTool != AnnotationToolType.ERASER) {
+                        onSelectTool(AnnotationToolType.ERASER)
+                    }
+                },
+                onLongPressTool = onLongPressTool
             )
 
             // Secondary Compact Digital Tool Pills (for PDF Text Edit, Stamps, Signatures, Shapes, Notes, Read Mode)
@@ -4098,35 +4148,107 @@ private fun AnnotationEditorDock(
                     }
                 }
 
-                items(tools) { (tool, label, icon) ->
+                items(tools, key = { it.first.name }) { (tool, label, icon) ->
                     val selected = activeTool == tool
                     val scale by rememberSpringSelectionScale(selected, 1.05f)
-                    FolioGlassyPillButton(
-                        onClick = { onSelectTool(tool) },
-                        selected = selected,
-                        shape = RoundedCornerShape(11.dp),
-                        unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                            .testTag("editor_tool_${tool.name.lowercase()}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (tool == AnnotationToolType.ERASER) {
+                        var eraserBalloonActive by remember { mutableStateOf(false) }
+                        var eraserBalloonWidth by remember { mutableFloatStateOf(activeStrokeWidth) }
+                        val pillShape = RoundedCornerShape(11.dp)
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            animationSpec = tween(160),
+                            label = "dockEraserBg"
+                        )
+                        val pillFg by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            animationSpec = tween(160),
+                            label = "dockEraserFg"
+                        )
+                        Box {
+                            EraserBalloonSizePopup(
+                                visible = eraserBalloonActive,
+                                widthPt = eraserBalloonWidth,
+                                offset = IntOffset(0, -145)
+                            )
+                            Surface(
+                                shape = pillShape,
+                                color = pillBg,
+                                contentColor = pillFg,
+                                shadowElevation = if (selected) 5.dp else 0.dp,
+                                modifier = Modifier
+                                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                                    .border(
+                                        width = if (selected) 1.dp else 0.6.dp,
+                                        color = if (selected) Color.White.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+                                        shape = pillShape
+                                    )
+                                    .clip(pillShape)
+                                    .eraserBalloonHoldGesture(
+                                        currentWidthProvider = { activeStrokeWidth },
+                                        onTap = { onSelectTool(tool) },
+                                        onBalloonStart = {
+                                            if (activeTool != AnnotationToolType.ERASER) {
+                                                onSelectTool(AnnotationToolType.ERASER)
+                                            }
+                                        },
+                                        onBalloonWidthChanged = { onStrokeWidthChange(it) },
+                                        onBalloonActiveChanged = { active, w ->
+                                            eraserBalloonActive = active
+                                            eraserBalloonWidth = w
+                                        }
+                                    )
+                                    .testTag("editor_tool_${tool.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        FolioGlassyPillButton(
+                            onClick = { onSelectTool(tool) },
+                            onLongClick = { onLongPressTool(tool) },
+                            selected = selected,
+                            shape = RoundedCornerShape(11.dp),
+                            unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .graphicsLayer { scaleX = scale; scaleY = scale }
+                                .testTag("editor_tool_${tool.name.lowercase()}")
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
@@ -4168,6 +4290,9 @@ private fun AnnotationEditorDock(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
+                        val isEraserTool = activeTool == AnnotationToolType.ERASER
+                        val maxWidthVal = if (isEraserTool) 72f else 36f
+                        val eraserPct = ((activeStrokeWidth / 36f) * 100f).toInt().coerceIn(5, 200)
                         Surface(
                             onClick = onToggleStrokeSliders,
                             shape = RoundedCornerShape(9.dp),
@@ -4185,7 +4310,7 @@ private fun AnnotationEditorDock(
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = if (activeTool == AnnotationToolType.ERASER) "${activeStrokeWidth.toInt()}pt" else "$transparencyPct%",
+                                    text = if (isEraserTool) "$eraserPct%" else "$transparencyPct%",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -4205,6 +4330,32 @@ private fun AnnotationEditorDock(
                                 tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f),
                                 modifier = Modifier.size(17.dp)
                             )
+                        }
+                        Surface(
+                            onClick = { onLongPressTool(activeTool) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.testTag("editor_middle_modal_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoFixHigh,
+                                    contentDescription = "Open Tool Editor",
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Editor",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onRedo,
@@ -4229,6 +4380,9 @@ private fun AnnotationEditorDock(
 
             // Row 4 (Expandable Digital Studio Panel): Precision Size / Density & 0%–99% Transparency with Live Preview Dot!
             AnimatedVisibility(visible = showStrokeSliders) {
+                val isEraserRow = activeTool == AnnotationToolType.ERASER
+                val rowMaxWidth = if (isEraserRow) 72f else 36f
+                val rowEraserPct = ((activeStrokeWidth / 36f) * 100f).toInt().coerceIn(5, 200)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -4247,17 +4401,17 @@ private fun AnnotationEditorDock(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(26.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val dotSize = (6f + (activeStrokeWidth / 36f) * 16f).coerceIn(6f, 22f).dp
+                                val dotSize = (6f + (activeStrokeWidth / rowMaxWidth) * 18f).coerceIn(6f, 24f).dp
                                 Box(
                                     modifier = Modifier
                                         .size(dotSize)
                                         .clip(CircleShape)
                                         .background(
-                                            if (activeTool == AnnotationToolType.ERASER) {
-                                                Color(0xFFF472B6)
+                                            if (isEraserRow) {
+                                                Color(0xFF38BDF8).copy(alpha = 0.72f)
                                             } else {
                                                 Color(activeColorArgb).copy(alpha = activeOpacity.coerceIn(0.04f, 1.0f))
                                             }
@@ -4266,7 +4420,7 @@ private fun AnnotationEditorDock(
                                 )
                             }
                             Text(
-                                text = if (activeTool == AnnotationToolType.ERASER) "Rubber" else "Size",
+                                text = if (isEraserRow) "Rubber" else "Size",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4275,9 +4429,9 @@ private fun AnnotationEditorDock(
                                 modifier = Modifier.width(44.dp)
                             )
                             Slider(
-                                value = activeStrokeWidth.coerceIn(1.5f, 36f),
+                                value = activeStrokeWidth.coerceIn(1.5f, rowMaxWidth),
                                 onValueChange = onStrokeWidthChange,
-                                valueRange = 1.5f..36f,
+                                valueRange = 1.5f..rowMaxWidth,
                                 modifier = Modifier.weight(1f)
                             )
                             Surface(
@@ -4285,7 +4439,7 @@ private fun AnnotationEditorDock(
                                 color = MaterialTheme.colorScheme.surface
                             ) {
                                 Text(
-                                    text = "${activeStrokeWidth.toInt()}pt",
+                                    text = if (isEraserRow) "$rowEraserPct%" else "${activeStrokeWidth.toInt()}pt",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -4445,12 +4599,14 @@ private fun TocAndBookmarksSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(440.dp)
-                .padding(horizontal = 20.dp)
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val sheetCap = (maxHeight * 0.72f).coerceIn(240.dp, 440.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = sheetCap)
+                    .padding(horizontal = 20.dp)
+            ) {
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Contents", maxLines = 1, softWrap = false) })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Bookmarks (${bookmarks.size})", maxLines = 1, softWrap = false) })
@@ -4556,6 +4712,7 @@ private fun TocAndBookmarksSheet(
                 }
             }
         }
+        }
     }
 }
 
@@ -4572,13 +4729,15 @@ private fun InPdfSearchSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(420.dp)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val sheetCap = (maxHeight * 0.72f).coerceIn(220.dp, 420.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = sheetCap)
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -4621,6 +4780,7 @@ private fun InPdfSearchSheet(
                     }
                 }
             }
+        }
         }
     }
 }

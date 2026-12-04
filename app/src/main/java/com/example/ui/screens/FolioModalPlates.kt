@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,123 +77,139 @@ fun FolioBottomModalPlate(
         dragHandle = {
             Box(
                 modifier = Modifier
-                    .padding(top = 10.dp, bottom = 4.dp)
+                    .padding(top = 8.dp, bottom = 2.dp)
                     .size(width = 40.dp, height = 4.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
             )
         }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 640.dp)
-                .align(Alignment.CenterHorizontally)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .imePadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 16.dp)
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            // Editorial Plate Header
-            Row(
+            val compactLandscape = maxHeight < 520.dp
+            val footerReserve = if (footer != null) {
+                if (compactLandscape) 136.dp else 168.dp
+            } else {
+                if (compactLandscape) 72.dp else 96.dp
+            }
+            val adaptiveMaxBody = minOf(
+                maxBodyHeight,
+                (maxHeight - footerReserve).coerceAtLeast(110.dp)
+            )
+            val useScroll = scrollable || compactLandscape
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .widthIn(max = 640.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .imePadding()
+                    .padding(horizontal = if (compactLandscape) 16.dp else 20.dp)
+                    .padding(bottom = if (compactLandscape) 10.dp else 16.dp)
             ) {
-                if (icon != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        iconTint.copy(alpha = 0.18f),
-                                        iconTint.copy(alpha = 0.08f)
+                // Editorial Plate Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = if (compactLandscape) 8.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (icon != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (compactLandscape) 34.dp else 40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(
+                                            iconTint.copy(alpha = 0.18f),
+                                            iconTint.copy(alpha = 0.08f)
+                                        )
                                     )
                                 )
+                                .border(
+                                    1.dp,
+                                    iconTint.copy(alpha = 0.25f),
+                                    RoundedCornerShape(12.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(if (compactLandscape) 18.dp else 20.dp)
                             )
-                            .border(
-                                1.dp,
-                                iconTint.copy(alpha = 0.25f),
-                                RoundedCornerShape(12.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        }
                     }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!subtitle.isNullOrBlank()) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = title,
+                            style = if (compactLandscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (trailingHeaderContent != null) {
+                        trailingHeaderContent()
+                    }
+                    IconButton(
+                        onClick = onDismissRequest,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                 }
-                if (trailingHeaderContent != null) {
-                    trailingHeaderContent()
-                }
-                IconButton(
-                    onClick = onDismissRequest,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
 
-            HorizontalDivider(
-                thickness = 0.8.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val bodyModifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = maxBodyHeight)
-                .let { if (scrollable) it.verticalScroll(rememberScrollState()) else it }
-
-            Column(
-                modifier = bodyModifier,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                content = content
-            )
-
-            if (footer != null) {
-                Spacer(modifier = Modifier.height(14.dp))
                 HorizontalDivider(
                     thickness = 0.8.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                footer()
+                Spacer(modifier = Modifier.height(if (compactLandscape) 8.dp else 12.dp))
+
+                val bodyModifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = adaptiveMaxBody)
+                    .let { if (useScroll) it.verticalScroll(rememberScrollState()) else it }
+
+                Column(
+                    modifier = bodyModifier,
+                    verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 9.dp else 12.dp),
+                    content = content
+                )
+
+                if (footer != null) {
+                    Spacer(modifier = Modifier.height(if (compactLandscape) 8.dp else 14.dp))
+                    HorizontalDivider(
+                        thickness = 0.8.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    )
+                    Spacer(modifier = Modifier.height(if (compactLandscape) 8.dp else 12.dp))
+                    footer()
+                }
             }
         }
     }

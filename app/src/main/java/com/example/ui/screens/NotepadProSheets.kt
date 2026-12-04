@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -14,9 +14,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,6 +89,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -97,9 +100,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
@@ -1552,7 +1557,11 @@ fun RedmiGoogleSwitchableStudioBar(
     onToggleAutoClean: (() -> Unit)? = null,
     onOpenProPadSheet: (() -> Unit)? = null,
     activePencilGrade: PencilGrade = PencilGrade.B2,
-    onSelectPencilGrade: ((PencilGrade) -> Unit)? = null
+    onSelectPencilGrade: ((PencilGrade) -> Unit)? = null,
+    activeStrokeWidth: Float = 16f,
+    onEraserWidthChange: ((Float) -> Unit)? = null,
+    onSelectEraserForBalloon: (() -> Unit)? = null,
+    onLongPressTool: ((AnnotationToolType) -> Unit)? = null
 ) {
     // Determine which of the 13 base hues best matches activeColorArgb
     var selectedHueIndex by remember {
@@ -1748,7 +1757,7 @@ fun RedmiGoogleSwitchableStudioBar(
                                 modifier = Modifier.padding(end = 2.dp)
                             )
                         }
-                        items(PencilGrade.entries) { grade ->
+                        items(PencilGrade.entries, key = { it.name }) { grade ->
                             val isSel = grade == activePencilGrade
                             Surface(
                                 onClick = { onSelectPencilGrade(grade) },
@@ -1824,7 +1833,7 @@ fun RedmiGoogleSwitchableStudioBar(
                         verticalAlignment = Alignment.Bottom,
                         flingBehavior = rememberSilkyFlingBehavior()
                     ) {
-                        items(instruments) { (tool, label, nibTint) ->
+                        items(instruments, key = { it.first.name }) { (tool, label, nibTint) ->
                             val isSelected = activeTool == tool ||
                                 (tool == AnnotationToolType.RECTANGLE && activeTool in listOf(
                                     AnnotationToolType.RECTANGLE,
@@ -1842,7 +1851,11 @@ fun RedmiGoogleSwitchableStudioBar(
                                 label = effectiveLabel,
                                 nibColor = nibTint,
                                 isSelected = isSelected,
-                                onClick = { onSelectTool(tool) }
+                                onClick = { onSelectTool(tool) },
+                                onLongClick = { onLongPressTool?.invoke(tool) },
+                                activeStrokeWidth = activeStrokeWidth,
+                                onEraserWidthChange = onEraserWidthChange,
+                                onSelectEraserForBalloon = onSelectEraserForBalloon
                             )
                         }
                         if (onToggleAutoClean != null) {
@@ -1938,23 +1951,25 @@ fun RedmiGoogleSwitchableStudioBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RedmiInstrumentNibItem(
     tool: AnnotationToolType,
     label: String,
     nibColor: Color,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    activeStrokeWidth: Float = 16f,
+    onEraserWidthChange: ((Float) -> Unit)? = null,
+    onSelectEraserForBalloon: (() -> Unit)? = null
 ) {
-    val liftPadding by animateDpAsState(
-        targetValue = if (isSelected) 0.dp else 8.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "nibLiftPadding"
-    )
-    val itemHeight by animateDpAsState(
-        targetValue = if (isSelected) 66.dp else 58.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "nibHeight"
+    val density = LocalDensity.current
+    val restOffsetPx = remember(density) { with(density) { 6.dp.toPx() } }
+    val liftTranslationY by animateFloatAsState(
+        targetValue = if (isSelected) 0f else restOffsetPx,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "nibLiftTranslationY"
     )
     val nibBg by animateColorAsState(
         targetValue = if (isSelected) {
@@ -1965,29 +1980,65 @@ private fun RedmiInstrumentNibItem(
         animationSpec = tween(160),
         label = "nibBg"
     )
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
-        color = nibBg,
-        shadowElevation = if (isSelected) 6.dp else 1.dp,
+    var eraserBalloonActive by remember { mutableStateOf(false) }
+    var eraserBalloonWidth by remember { mutableFloatStateOf(activeStrokeWidth) }
+
+    val nibShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+    val gestureModifier = if (tool == AnnotationToolType.ERASER && onEraserWidthChange != null) {
+        Modifier.eraserBalloonHoldGesture(
+            currentWidthProvider = { activeStrokeWidth },
+            onTap = onClick,
+            onBalloonStart = { onSelectEraserForBalloon?.invoke() },
+            onBalloonWidthChanged = { onEraserWidthChange(it) },
+            onBalloonActiveChanged = { active, w ->
+                eraserBalloonActive = active
+                eraserBalloonWidth = w
+            }
+        )
+    } else {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    }
+
+    Box(
         modifier = Modifier
-            .padding(top = liftPadding)
             .width(52.dp)
-            .height(itemHeight)
-            .border(
-                width = if (isSelected) 1.8.dp else 0.8.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
-            )
-            .testTag("instrument_nib_${tool.name.lowercase()}")
+            .height(66.dp),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        Column(
+        if (tool == AnnotationToolType.ERASER) {
+            EraserBalloonSizePopup(
+                visible = eraserBalloonActive,
+                widthPt = eraserBalloonWidth,
+                offset = IntOffset(0, -145)
+            )
+        }
+        Surface(
+            shape = nibShape,
+            color = nibBg,
+            shadowElevation = if (isSelected) 6.dp else 1.dp,
             modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = 4.dp, vertical = 5.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+                .width(52.dp)
+                .height(60.dp)
+                .graphicsLayer { translationY = liftTranslationY }
+                .border(
+                    width = if (isSelected) 1.8.dp else 0.8.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                    shape = nibShape
+                )
+                .clip(nibShape)
+                .then(gestureModifier)
+                .testTag("instrument_nib_${tool.name.lowercase()}")
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
             // Illustrated vector nib graphic matching Redmi Notes & Google Keep
             androidx.compose.foundation.Canvas(
                 modifier = Modifier.size(width = 28.dp, height = 34.dp)
@@ -2292,6 +2343,7 @@ private fun RedmiInstrumentNibItem(
                 softWrap = false
             )
         }
+    }
     }
 }
 

@@ -559,6 +559,11 @@ class PdfEngine(private val context: Context) {
         val cacheKey = "$filePath#p$pageIndex#w$clampedWidth#a$annHash"
         val baseKey = "$filePath#p$pageIndex#w$clampedWidth#a$emptyAnnHash"
 
+        fun safeMutableCopy(src: Bitmap): Bitmap? {
+            if (src.isRecycled) return null
+            return runCatching { src.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull()
+        }
+
         if (useCache) {
             bitmapCache.get(cacheKey)?.let { cached ->
                 if (!cached.isRecycled) return@withContext cached
@@ -566,11 +571,12 @@ class PdfEngine(private val context: Context) {
             // Instant RAM compositing: if clean base page is already cached, copy & draw annotations in ~2ms (no PdfRenderer stall!)
             if (annotations.isNotEmpty()) {
                 bitmapCache.get(baseKey)?.takeIf { !it.isRecycled }?.let { baseBmp ->
-                    val composed = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
-                    val canvas = Canvas(composed)
-                    drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
-                    bitmapCache.put(cacheKey, composed)
-                    return@withContext composed
+                    safeMutableCopy(baseBmp)?.let { composed ->
+                        val canvas = Canvas(composed)
+                        drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
+                        bitmapCache.put(cacheKey, composed)
+                        return@withContext composed
+                    }
                 }
             }
         }
@@ -596,11 +602,12 @@ class PdfEngine(private val context: Context) {
                 if (annotations.isEmpty()) {
                     return@withContext decoded
                 }
-                val composed = decoded.copy(Bitmap.Config.ARGB_8888, true)
-                val canvas = Canvas(composed)
-                drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
-                bitmapCache.put(cacheKey, composed)
-                return@withContext composed
+                safeMutableCopy(decoded)?.let { composed ->
+                    val canvas = Canvas(composed)
+                    drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
+                    bitmapCache.put(cacheKey, composed)
+                    return@withContext composed
+                }
             }
         }
 
@@ -611,11 +618,12 @@ class PdfEngine(private val context: Context) {
                 }
                 if (annotations.isNotEmpty()) {
                     bitmapCache.get(baseKey)?.takeIf { !it.isRecycled }?.let { baseBmp ->
-                        val composed = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
-                        val canvas = Canvas(composed)
-                        drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
-                        bitmapCache.put(cacheKey, composed)
-                        return@withContext composed
+                        safeMutableCopy(baseBmp)?.let { composed ->
+                            val canvas = Canvas(composed)
+                            drawAnnotationsOnAndroidCanvas(canvas, composed.width.toFloat(), composed.height.toFloat(), annotations)
+                            bitmapCache.put(cacheKey, composed)
+                            return@withContext composed
+                        }
                     }
                 }
             }
@@ -688,7 +696,8 @@ class PdfEngine(private val context: Context) {
                 return@withContext baseBitmap
             }
 
-            val annotatedBitmap = baseBitmap.copy(Bitmap.Config.ARGB_8888, true)
+            val annotatedBitmap = safeMutableCopy(baseBitmap)
+                ?: createFallbackPageBitmap(baseBitmap.width.coerceAtLeast(100), baseBitmap.height.coerceAtLeast(100), pageIndex)
             val canvas = Canvas(annotatedBitmap)
             drawAnnotationsOnAndroidCanvas(canvas, annotatedBitmap.width.toFloat(), annotatedBitmap.height.toFloat(), annotations)
             if (useCache) {
@@ -1142,12 +1151,12 @@ class PdfEngine(private val context: Context) {
                 val env = when {
                     isPinpoint -> when {
                         i == 0 -> 0.84f
-                        i == n - 1 && predictedTip == null -> 0.76f
+                        i == n - 1 -> 0.76f
                         else -> 1.0f
                     }
                     isPencil -> when {
                         i == 0 -> 0.72f
-                        i == n - 1 && predictedTip == null -> 0.68f
+                        i == n - 1 -> 0.68f
                         else -> 1.0f
                     }
                     n >= 6 && i == 0 -> if (isFountain) 0.34f else 0.50f
@@ -1731,7 +1740,7 @@ class PdfEngine(private val context: Context) {
             paint.strokeCap = Paint.Cap.ROUND
             paint.color = ann.colorArgb
             paint.alpha = baseAlpha
-            val scaledStroke = (ann.strokeWidth * (width / 600f) * ann.scaleFactor).coerceAtLeast(1.5f)
+            val scaledStroke = (ann.strokeWidth * (width / 600f) * ann.scaleFactor).coerceAtLeast(1.2f)
             paint.strokeWidth = scaledStroke
 
             when {

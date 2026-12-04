@@ -2650,7 +2650,7 @@ fun PdfAnnotationCanvas(
                     var anyModified = false
 
                     val aspect = (pageRectWidth / pageRectHeight.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
-                    val rubberRadiusNormY = (0.010f + (activeStrokeWidth.coerceIn(1.5f, 36f) / 36f) * 0.034f)
+                    val rubberRadiusNormY = (0.010f + (activeStrokeWidth.coerceIn(1.5f, 72f) / 36f) * 0.034f)
 
                     fun spawnRubberCrumbs(pos: NormalizedPoint, vxDir: Float, vyDir: Float, inkColor: Int?, count: Int) {
                         val now = System.currentTimeMillis()
@@ -2958,6 +2958,22 @@ fun PdfAnnotationCanvas(
                     val event = awaitPointerEvent()
                     val activePointers = event.changes.filter { it.pressed }
                     if (activePointers.isEmpty()) {
+                        val upChange = event.changes.firstOrNull()
+                        if (upChange != null && !cancelledForPinch && !holdSwipeTurnTriggered && !shapeSnappedDuringHold && livePoints.isNotEmpty()) {
+                            val rawUpScreenNorm = screenToNormalizedPage(upChange.position)
+                            val rawUpNorm = if (snapToRulerEdge) projectOntoRulerTopEdge(rawUpScreenNorm) else rawUpScreenNorm
+                            val lastIdx = livePoints.lastIndex
+                            val prev = livePoints[lastIdx]
+                            val upDist = hypot(rawUpNorm.x - prev.x, rawUpNorm.y - prev.y)
+                            if (isShapeTool) {
+                                val upPt = rawUpNorm.copy(pressure = prev.pressure, tilt = prev.tilt, orientation = prev.orientation)
+                                if (livePoints.size < 2) livePoints.add(upPt) else livePoints[1] = upPt
+                            } else if (upDist > 0.00045f && upDist < 0.08f) {
+                                val upPt = rawUpNorm.copy(pressure = prev.pressure, tilt = prev.tilt, orientation = prev.orientation)
+                                livePoints.add(upPt)
+                                timedInkPoints.add(TimedInkPoint(upPt.x, upPt.y, upChange.uptimeMillis))
+                            }
+                        }
                         event.changes.forEach { it.consume() }
                         break
                     }
@@ -3181,14 +3197,9 @@ fun PdfAnnotationCanvas(
                             lastPt = currNorm
                             lastTimeMs = sampleTimeMs
 
-                            // 120Hz Curvature-Damped Hardware Lookahead Prediction (zero latency on straight/smooth curves, zero overshoot on sharp corners)
+                            // Keep live nib strictly locked to true digitizer position so finger/stylus lift has 0.0px retraction jump!
                             if (isFinalFrameSample) {
-                                predictedLiveTipNorm = NaturalHandwritingEngine.predictCurvatureDampedTip(
-                                    currPt = currNorm,
-                                    prevPt = prevForPred,
-                                    prevPrevPt = prevPrev,
-                                    dtMs = dtMs
-                                )
+                                predictedLiveTipNorm = null
                             }
                             scheduleDrawAndHoldShapeCheck(currNorm)
 
@@ -3791,7 +3802,7 @@ fun PdfAnnotationCanvas(
                             eraserCursorNorm?.let { cur ->
                                 val ex = cur.x * drawW
                                 val ey = cur.y * drawH
-                                val globeRadius = ((0.012f + (activeStrokeWidth.coerceIn(1.5f, 36f) / 36f) * 0.034f) * drawH)
+                                val globeRadius = ((0.012f + (activeStrokeWidth.coerceIn(1.5f, 72f) / 36f) * 0.034f) * drawH)
                                     .coerceAtLeast(16f / currentLiveScale)
 
                                 // 1. Soft refractive outer glass aura shadow on paper

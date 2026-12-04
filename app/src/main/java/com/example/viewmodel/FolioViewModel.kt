@@ -43,6 +43,7 @@ import com.example.core.database.ReaderColorFilterMode
 import com.example.core.database.ReadingLayoutMode
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
+import com.example.core.database.StampFrameShape
 import com.example.core.database.StampStyle
 import com.example.core.database.StickyNotePayload
 import com.example.core.database.TextEditPayload
@@ -284,7 +285,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         AnnotationToolType.PENCIL to 3.4f,
         AnnotationToolType.HIGHLIGHTER to 20.0f,
         AnnotationToolType.MARKER to 12.0f,
-        AnnotationToolType.UNDERLINE to 3.6f
+        AnnotationToolType.UNDERLINE to 3.6f,
+        AnnotationToolType.ERASER to 16.0f
     )
     private val toolOpacities: MutableMap<AnnotationToolType, Float> = mutableMapOf(
         AnnotationToolType.PEN to 1.0f,
@@ -295,7 +297,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         AnnotationToolType.FOUNTAIN_PEN to 1.0f,
         AnnotationToolType.BRUSH_PEN to 0.95f,
         AnnotationToolType.PENCIL to 0.86f,
-        AnnotationToolType.HIGHLIGHTER to 0.26f, // Crystal-transparent so text stays 100% readable!
+        AnnotationToolType.HIGHLIGHTER to 0.10f, // 10% crystal-light ink density so text stays 100% readable!
         AnnotationToolType.MARKER to 0.84f,
         AnnotationToolType.UNDERLINE to 0.92f
     )
@@ -383,6 +385,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeStampIncludeDate = MutableStateFlow(true)
     val activeStampIncludeDate: StateFlow<Boolean> = _activeStampIncludeDate.asStateFlow()
+
+    private val _activeStampFrameShape = MutableStateFlow(StampFrameShape.RECTANGLE)
+    val activeStampFrameShape: StateFlow<StampFrameShape> = _activeStampFrameShape.asStateFlow()
+
+    private val _activeStampCustomColorArgb = MutableStateFlow<Int?>(null)
+    val activeStampCustomColorArgb: StateFlow<Int?> = _activeStampCustomColorArgb.asStateFlow()
 
     private val _activeCustomStampImagePath = MutableStateFlow<String?>(null)
     val activeCustomStampImagePath: StateFlow<String?> = _activeCustomStampImagePath.asStateFlow()
@@ -1199,7 +1207,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         when (tool) {
             AnnotationToolType.HIGHLIGHTER -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 20.0f
-                _activeOpacity.value = (toolOpacities[tool] ?: 0.26f).coerceIn(0.01f, 1.0f)
+                _activeOpacity.value = (toolOpacities[tool] ?: 0.10f).coerceIn(0.01f, 1.0f)
             }
             AnnotationToolType.MARKER -> {
                 _activeStrokeWidth.value = toolWidths[tool] ?: 12.0f
@@ -1276,9 +1284,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setActiveStrokeWidth(width: Float) {
-        val clamped = width.coerceIn(1.5f, 36f)
-        _activeStrokeWidth.value = clamped
         val currentTool = _activeTool.value
+        val maxW = if (currentTool == AnnotationToolType.ERASER) 72f else 36f
+        val clamped = width.coerceIn(1.5f, maxW)
+        _activeStrokeWidth.value = clamped
         if (currentTool != AnnotationToolType.NONE) {
             toolWidths[currentTool] = clamped
         }
@@ -2075,7 +2084,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     toolType = AnnotationToolType.HIGHLIGHTER.name,
                     colorArgb = hlColor,
                     strokeWidth = strokeWidth,
-                    opacity = 0.28f,
+                    opacity = 0.10f,
                     pointsEncoded = NormalizedPoint.encodeList(
                         listOf(NormalizedPoint(sl, midY, 1.0f), NormalizedPoint(sr, midY, 1.0f))
                     ),
@@ -2093,7 +2102,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         toolType = AnnotationToolType.HIGHLIGHTER.name,
                         colorArgb = hlColor,
                         strokeWidth = strokeWidth,
-                        opacity = 0.28f,
+                        opacity = 0.10f,
                         pointsEncoded = NormalizedPoint.encodeList(
                             listOf(NormalizedPoint(ll, midY, 1.0f), NormalizedPoint(lr, midY, 1.0f))
                         ),
@@ -2111,7 +2120,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         toolType = AnnotationToolType.HIGHLIGHTER.name,
                         colorArgb = hlColor,
                         strokeWidth = strokeWidth,
-                        opacity = 0.28f,
+                        opacity = 0.10f,
                         pointsEncoded = NormalizedPoint.encodeList(
                             listOf(NormalizedPoint(rl, midY, 1.0f), NormalizedPoint(rr, midY, 1.0f))
                         ),
@@ -2295,25 +2304,31 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun commitAnnotation(annotation: AnnotationEntity) {
         viewModelScope.launch {
-            ensureSessionSnapshotCaptured(annotation.documentId)
-            val insertedId = dao.insertAnnotation(annotation)
-            val saved = annotation.copy(id = insertedId)
+            val saved = withContext(Dispatchers.IO) {
+                ensureSessionSnapshotCaptured(annotation.documentId)
+                val insertedId = dao.insertAnnotation(annotation)
+                invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
+                annotation.copy(id = insertedId)
+            }
             undoStack.addLast(UndoEntry.Insert(listOf(saved)))
             redoStack.clear()
             _canUndo.value = undoStack.isNotEmpty()
             _canRedo.value = false
             _hasUnsavedSessionEdits.value = true
-            invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
         }
     }
 
     fun updateAnnotation(annotation: AnnotationEntity) {
         val cachedBefore = activeAnnotations.value.firstOrNull { it.id == annotation.id }
         viewModelScope.launch {
-            ensureSessionSnapshotCaptured(annotation.documentId)
-            val before = dao.getAllAnnotationsForDocumentSync(annotation.documentId)
-                .firstOrNull { it.id == annotation.id } ?: cachedBefore
-            dao.updateAnnotation(annotation)
+            val before = withContext(Dispatchers.IO) {
+                ensureSessionSnapshotCaptured(annotation.documentId)
+                val b = dao.getAllAnnotationsForDocumentSync(annotation.documentId)
+                    .firstOrNull { it.id == annotation.id } ?: cachedBefore
+                dao.updateAnnotation(annotation)
+                invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
+                b
+            }
             if (before != null && before != annotation) {
                 undoStack.addLast(UndoEntry.Update(listOf(before), listOf(annotation)))
                 redoStack.clear()
@@ -2321,7 +2336,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _canRedo.value = false
             }
             _hasUnsavedSessionEdits.value = true
-            invalidateCacheForAnnotationEdit(annotation.documentId, annotation.pageIndex)
         }
     }
 
@@ -2329,12 +2343,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (updatedList.isEmpty()) return
         val docId = updatedList.first().documentId
         val targetIds = updatedList.map { it.id }.toSet()
+        val cachedFallback = (activeAnnotations.value + secondaryAnnotations.value).filter { it.id in targetIds }
         viewModelScope.launch {
-            ensureSessionSnapshotCaptured(docId)
-            val beforeById = dao.getAllAnnotationsForDocumentSync(docId).associateBy { it.id }
-            val beforeList = updatedList.mapNotNull { beforeById[it.id] }
-                .ifEmpty { (activeAnnotations.value + secondaryAnnotations.value).filter { it.id in targetIds } }
-            dao.updateAnnotations(updatedList)
+            val beforeList = withContext(Dispatchers.IO) {
+                ensureSessionSnapshotCaptured(docId)
+                val beforeById = dao.getAllAnnotationsForDocumentSync(docId).associateBy { it.id }
+                val resolvedBefore = updatedList.mapNotNull { beforeById[it.id] }.ifEmpty { cachedFallback }
+                dao.updateAnnotations(updatedList)
+                invalidateCacheForAnnotationEdit(docId, null)
+                resolvedBefore
+            }
             if (beforeList.size == updatedList.size) {
                 undoStack.addLast(UndoEntry.Update(before = beforeList, after = updatedList))
                 redoStack.clear()
@@ -2342,7 +2360,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _canRedo.value = false
             }
             _hasUnsavedSessionEdits.value = true
-            invalidateCacheForAnnotationEdit(docId, null)
         }
     }
 
@@ -2596,12 +2613,22 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== WPS STAMPS & HANDWRITTEN SIGNATURE LIBRARY ====================
 
-    fun updateActiveStampConfig(style: StampStyle, label: String, includeDate: Boolean) {
+    fun updateActiveStampConfig(
+        style: StampStyle,
+        label: String,
+        includeDate: Boolean,
+        frameShape: StampFrameShape = _activeStampFrameShape.value,
+        colorArgb: Int? = null
+    ) {
         _activeCustomStampImagePath.value = null
         _activeStampStyle.value = style
         _activeStampLabel.value = label.ifBlank { style.defaultText }
         _activeStampIncludeDate.value = includeDate
-        _activeColorArgb.value = style.defaultColorArgb
+        _activeStampFrameShape.value = frameShape
+        val chosenColor = colorArgb ?: style.defaultColorArgb
+        _activeStampCustomColorArgb.value = chosenColor
+        _activeColorArgb.value = chosenColor
+        toolColors[AnnotationToolType.STAMP] = chosenColor
     }
 
     fun selectCustomImageStamp(imagePath: String) {

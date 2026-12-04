@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -130,8 +132,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.example.R
 import com.example.core.database.AnnotationEntity
+import com.example.core.database.AnnotationToolType
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PdfRenderQuality
+import com.example.core.database.PencilGrade
 import com.example.core.database.RefreshRateMode
 import com.example.core.database.SavedSignatureEntity
 import com.example.core.database.StampFrameShape
@@ -959,13 +963,15 @@ fun PageTextLinesPickerSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(480.dp)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 20.dp)
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val sheetMaxH = (maxHeight * 0.85f).coerceIn(220.dp, 480.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = sheetMaxH)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 20.dp)
+            ) {
             Text(
                 text = "Tap Any Line to Edit Words (${visibleLines.size}/${lines.size})",
                 style = MaterialTheme.typography.titleLarge,
@@ -1064,6 +1070,7 @@ fun PageTextLinesPickerSheet(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1109,11 +1116,11 @@ fun StampPickerDialog(
     onDeleteCustomStamp: (File) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var selectedStyle by remember { mutableStateOf(initialStyle) }
-    var customLabel by remember { mutableStateOf(initialLabel) }
-    var includeDate by remember { mutableStateOf(initialIncludeDate) }
-    var selectedShape by remember { mutableStateOf(initialFrameShape) }
-    var stampColorArgb by remember {
+    var selectedStyle by remember(initialStyle) { mutableStateOf(initialStyle) }
+    var customLabel by remember(initialStyle, initialLabel) { mutableStateOf(initialLabel) }
+    var includeDate by remember(initialIncludeDate) { mutableStateOf(initialIncludeDate) }
+    var selectedShape by remember(initialFrameShape) { mutableStateOf(initialFrameShape) }
+    var stampColorArgb by remember(initialColorArgb, initialStyle) {
         mutableIntStateOf(initialColorArgb ?: initialStyle.defaultColorArgb)
     }
     var pendingUploadUri by remember { mutableStateOf<Uri?>(null) }
@@ -1672,7 +1679,8 @@ fun SignaturePadAndLibraryDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
+                        .heightIn(min = 96.dp, max = 142.dp)
+                        .height(112.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFFFFDF9))
                         .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
@@ -2815,6 +2823,236 @@ fun SignatureEditorDialog(
                 Text("Alpha", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(44.dp))
                 Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.25f..1.0f, modifier = Modifier.weight(1f))
                 Text("${(opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/**
+ * Interactive Tool Editor Bottom Plate opened by Touch-and-Hold on any Pen/Pencil/Highlighter/
+ * Eraser/Shape/Note tray button or via the middle Editor button in Portrait mode.
+ */
+@Composable
+fun ToolEditorBottomPlate(
+    activeTool: AnnotationToolType,
+    activeColorArgb: Int,
+    activeStrokeWidth: Float,
+    activeOpacity: Float,
+    activePencilGrade: PencilGrade,
+    autoStraightHighlight: Boolean,
+    paletteColors: List<Color>,
+    onSelectColor: (Int) -> Unit,
+    onStrokeWidthChange: (Float) -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onSelectPencilGrade: (PencilGrade) -> Unit,
+    onToggleAutoStraightHighlight: () -> Unit,
+    onOpenProPadSheet: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isEraser = activeTool == AnnotationToolType.ERASER
+    val maxWidthVal = if (isEraser) 72f else 36f
+    val eraserPct = ((activeStrokeWidth / 36f) * 100f).toInt().coerceIn(5, 200)
+    val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
+
+    FolioBottomModalPlate(
+        onDismissRequest = onDismiss,
+        title = "${activeTool.displayName} Editor",
+        subtitle = if (isEraser) "Rubber diameter up to 200%" else "Nib thickness, transparency & ink color",
+        icon = Icons.Default.Tune,
+        footer = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tool_editor_bottom_plate"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenProPadSheet()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pro Pad", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.2f).testTag("tool_editor_done_button")
+                ) {
+                    Text("Done", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    ) {
+        FolioPlateSectionCard(
+            title = if (isEraser) "Eraser Size ($eraserPct%)" else "Stroke Size (${activeStrokeWidth.toInt()}pt)",
+            icon = Icons.Default.Tune
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(30.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val dotSize = (7f + (activeStrokeWidth / maxWidthVal) * 21f).coerceIn(7f, 28f).dp
+                    Box(
+                        modifier = Modifier
+                            .size(dotSize)
+                            .clip(CircleShape)
+                            .background(
+                                if (isEraser) Color(0xFF38BDF8).copy(alpha = 0.65f)
+                                else Color(activeColorArgb).copy(alpha = activeOpacity.coerceIn(0.08f, 1.0f))
+                            )
+                            .border(1.2.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), CircleShape)
+                    )
+                }
+                Slider(
+                    value = activeStrokeWidth.coerceIn(1.5f, maxWidthVal),
+                    onValueChange = onStrokeWidthChange,
+                    valueRange = 1.5f..maxWidthVal,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (isEraser) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(25 to 9f, 50 to 18f, 100 to 36f, 150 to 54f, 200 to 72f).forEach { (pct, wVal) ->
+                        val isSel = kotlin.math.abs(eraserPct - pct) <= 6
+                        Surface(
+                            onClick = { onStrokeWidthChange(wVal) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            contentColor = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!isEraser) {
+            FolioPlateSectionCard(
+                title = "Transparency ($transparencyPct% · Density ${(100 - transparencyPct)}%)",
+                icon = Icons.Default.Tune
+            ) {
+                Slider(
+                    value = (1f - activeOpacity).coerceIn(0f, 0.99f),
+                    onValueChange = { transp -> onOpacityChange((1f - transp).coerceIn(0.01f, 1.0f)) },
+                    valueRange = 0f..0.99f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 40, 75, 90, 95).forEach { pct ->
+                        val sel = kotlin.math.abs(transparencyPct - pct) <= 2
+                        Surface(
+                            onClick = { onOpacityChange((1f - pct / 100f).coerceIn(0.01f, 1.0f)) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            contentColor = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            FolioPlateSectionCard(title = "Ink Color", icon = Icons.Default.Draw) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(paletteColors, key = { it.toArgb() }) { color ->
+                        val argb = color.toArgb()
+                        val sel = activeColorArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                                .border(
+                                    width = if (sel) 2.5.dp else 1.dp,
+                                    color = if (sel) MaterialTheme.colorScheme.primary else Color.White,
+                                    shape = CircleShape
+                                )
+                                .clickable { onSelectColor(argb) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activeTool == AnnotationToolType.PENCIL) {
+            FolioPlateSectionCard(title = "Pencil Lead Density (${activePencilGrade.displayName})") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(PencilGrade.entries, key = { it.name }) { grade ->
+                        val gSel = grade == activePencilGrade
+                        Surface(
+                            onClick = { onSelectPencilGrade(grade) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (gSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            contentColor = if (gSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        ) {
+                            Text(
+                                text = grade.code,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
+            FolioPlateSectionCard(title = "Highlight Precision") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Auto-Straight & Snap to Text",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = autoStraightHighlight,
+                        onCheckedChange = { onToggleAutoStraightHighlight() }
+                    )
+                }
             }
         }
     }

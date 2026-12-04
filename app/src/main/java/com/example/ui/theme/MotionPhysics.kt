@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -110,4 +112,31 @@ fun Modifier.smoothPressScale(
 }
 
 @Composable
-fun rememberSilkyFlingBehavior(): FlingBehavior = ScrollableDefaults.flingBehavior()
+fun rememberSilkyFlingBehavior(): FlingBehavior {
+    val decaySpec = rememberSplineBasedDecay<Float>()
+    return androidx.compose.runtime.remember(decaySpec) {
+        object : FlingBehavior {
+            override suspend fun androidx.compose.foundation.gestures.ScrollScope.performFling(
+                initialVelocity: Float
+            ): Float {
+                if (kotlin.math.abs(initialVelocity) <= 1f) return initialVelocity
+                var velocityLeft = initialVelocity
+                var lastValue = 0f
+                val state = androidx.compose.animation.core.AnimationState(
+                    initialValue = 0f,
+                    initialVelocity = initialVelocity
+                )
+                state.animateDecay(decaySpec) {
+                    val delta = value - lastValue
+                    val consumed = scrollBy(delta)
+                    lastValue = value
+                    velocityLeft = this.velocity
+                    if (kotlin.math.abs(delta - consumed) > 0.5f) {
+                        cancelAnimation()
+                    }
+                }
+                return velocityLeft
+            }
+        }
+    }
+}
