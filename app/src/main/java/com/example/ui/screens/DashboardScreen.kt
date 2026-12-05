@@ -980,12 +980,12 @@ private fun StudioQuickActionsRow(
         }
         item {
             QuickActionChip(
-                label = "Science Lab",
-                icon = Icons.Default.Science,
-                accentColor = Color(0xFF0EA5E9),
+                label = "Notebook",
+                icon = Icons.Default.EditNote,
+                accentColor = Color(0xFF4F46E5),
                 isPrimary = false,
-                onClick = onOpenScienceLab,
-                testTag = "action_science_lab"
+                onClick = onCreateNotebook,
+                testTag = "action_create_notebook"
             )
         }
         item {
@@ -996,6 +996,16 @@ private fun StudioQuickActionsRow(
                 isPrimary = false,
                 onClick = onOpenWordStudio,
                 testTag = "action_word_studio"
+            )
+        }
+        item {
+            QuickActionChip(
+                label = "Science Lab",
+                icon = Icons.Default.Science,
+                accentColor = Color(0xFF0EA5E9),
+                isPrimary = false,
+                onClick = onOpenScienceLab,
+                testTag = "action_science_lab"
             )
         }
         item {
@@ -1016,16 +1026,6 @@ private fun StudioQuickActionsRow(
                 isPrimary = false,
                 onClick = onOpenScanner,
                 testTag = "action_scan_pdf"
-            )
-        }
-        item {
-            QuickActionChip(
-                label = "Notebook",
-                icon = Icons.Default.EditNote,
-                accentColor = Color(0xFF4F46E5),
-                isPrimary = false,
-                onClick = onCreateNotebook,
-                testTag = "action_create_notebook"
             )
         }
         item {
