@@ -484,18 +484,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         // Mark session active so background process kill resumes cleanly without splash
         sessionCache.markCleanExit(false)
 
-        // Seed initial editorial PDF books on first launch
+        // Remove any previously seeded demo PDFs before restoring an active session
         viewModelScope.launch {
-            SampleLibraryGenerator.ensureSeeded(appContext, dao)
-        }
+            SampleLibraryGenerator.removeSeededDemoDocuments(appContext, dao)
 
-        // Hydrate restored active document after OS process death (e.g. after switching across 3-4+ apps)
-        if (initialSession.activeDocumentId != null &&
-            (initialSession.screen == AppScreen.READER_EDITOR ||
-                initialSession.screen == AppScreen.PDF_MANAGEMENT_STUDIO ||
-                initialSession.screen == AppScreen.WORD_STUDIO)
-        ) {
-            viewModelScope.launch {
+            // Hydrate restored active document after OS process death (e.g. after switching across 3-4+ apps)
+            if (initialSession.activeDocumentId != null &&
+                (initialSession.screen == AppScreen.READER_EDITOR ||
+                    initialSession.screen == AppScreen.PDF_MANAGEMENT_STUDIO ||
+                    initialSession.screen == AppScreen.WORD_STUDIO)
+            ) {
                 val doc = dao.getDocumentById(initialSession.activeDocumentId)
                 if (doc != null && File(doc.filePath).exists()) {
                     if (doc.category == DocumentCategory.WORD_DOC.name || initialSession.screen == AppScreen.WORD_STUDIO) {
@@ -1123,6 +1121,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteDocument(doc: DocumentEntity) {
         viewModelScope.launch {
             dao.deleteAllAnnotationsForDocument(doc.id)
+            dao.deleteAllBookmarksForDocument(doc.id)
+            dao.deleteHistoryForDocument(doc.id)
             dao.deleteDocumentById(doc.id)
             runCatching { File(doc.filePath).delete() }
             if (_activeDocumentId.value == doc.id) {

@@ -96,12 +96,18 @@ interface FolioDao {
     @Query("DELETE FROM bookmarks WHERE documentId = :docId AND pageIndex = :pageIndex")
     suspend fun deleteBookmarkForPage(docId: Long, pageIndex: Int)
 
+    @Query("DELETE FROM bookmarks WHERE documentId = :docId")
+    suspend fun deleteAllBookmarksForDocument(docId: Long)
+
     // History (retain 500+ recent records)
     @Query("SELECT * FROM reading_history ORDER BY timestamp DESC LIMIT 600")
     fun observeHistory(): Flow<List<HistoryEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(entry: HistoryEntity): Long
+
+    @Query("DELETE FROM reading_history WHERE documentId = :docId")
+    suspend fun deleteHistoryForDocument(docId: Long)
 
     @Query("DELETE FROM reading_history")
     suspend fun clearAllHistory()

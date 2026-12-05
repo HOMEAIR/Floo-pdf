@@ -22,6 +22,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.room.Room
+import com.example.core.database.AppDatabase
+import com.example.core.database.DocumentCategory
+import com.example.core.database.DocumentEntity
 import com.example.core.database.FolioSessionCache
 import com.example.editor.AssetKind
 import com.example.editor.AssetRefineConfig
@@ -30,6 +34,7 @@ import com.example.editor.TransparentAssetProcessor
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.DashboardSection
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -214,5 +219,61 @@ class ExampleRobolectricTest {
         )
         assertTrue(savedPng.exists() && savedPng.length() > 0L)
         TransparentAssetProcessor.deleteCustomAssetFile(savedPng.absolutePath)
+    }
+
+    @Test
+    fun `verify no demo pdfs are seeded and legacy demo pdfs are removed while user pdfs stay intact`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.folioDao()
+
+            // Fresh launch must not seed any demo PDFs into Home/Recent
+            SampleLibraryGenerator.ensureSeeded(context, dao)
+            assertEquals(0, dao.getDocumentCount())
+
+            // Simulate previously seeded demo PDFs + one genuine user PDF
+            val docsDir = File(context.filesDir, "documents").apply { mkdirs() }
+            val demoNames = listOf(
+                "Art_of_Bookbinding_and_Typography.pdf",
+                "Architectural_Minimalism_Form_and_Light.pdf",
+                "Field_Notes_and_Sketches.pdf"
+            )
+            demoNames.forEach { name ->
+                val demoFile = File(docsDir, name).apply { writeText("%PDF-1.4 demo") }
+                dao.insertDocument(
+                    DocumentEntity(
+                        title = name.removeSuffix(".pdf"),
+                        filePath = demoFile.absolutePath,
+                        category = DocumentCategory.PDF.name
+                    )
+                )
+            }
+            val userFile = File(docsDir, "My_Study_Notes_User.pdf").apply { writeText("%PDF-1.4 user") }
+            val userDocId = dao.insertDocument(
+                DocumentEntity(
+                    title = "My Study Notes",
+                    filePath = userFile.absolutePath,
+                    category = DocumentCategory.PDF.name
+                )
+            )
+            assertEquals(4, dao.getDocumentCount())
+
+            SampleLibraryGenerator.removeSeededDemoDocuments(context, dao)
+
+            assertEquals(1, dao.getDocumentCount())
+            assertNotNull(dao.getDocumentById(userDocId))
+            assertTrue(userFile.exists())
+            demoNames.forEach { name ->
+                val f = File(docsDir, name)
+                assertFalse(f.exists())
+                assertNull(dao.getDocumentByPath(f.absolutePath))
+            }
+            userFile.delete()
+        } finally {
+            db.close()
+        }
     }
 }
