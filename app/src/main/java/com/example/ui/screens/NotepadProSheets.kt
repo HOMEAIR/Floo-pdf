@@ -50,8 +50,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.TrendingFlat
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Approval
+import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AutoStories
@@ -62,14 +65,23 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.Gradient
 import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.PanoramaFishEye
+import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -96,6 +108,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -108,6 +121,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
+import com.example.core.database.InkGradientPreset
 import com.example.core.database.PencilGrade
 import com.example.editor.AutoCleanLanguageMode
 import com.example.editor.GeometryToolShape
@@ -165,6 +179,7 @@ val PRO_ANNOTATION_PALETTE: List<Color> = listOf(
 fun FullScreenFloatingEditDock(
     activeTool: AnnotationToolType,
     activeColorArgb: Int,
+    activeGradientId: String? = null,
     activeStrokeWidth: Float = 4.5f,
     activeOpacity: Float = 1.0f,
     autoCleanEnabled: Boolean,
@@ -174,6 +189,7 @@ fun FullScreenFloatingEditDock(
     canRedo: Boolean,
     onSelectTool: (AnnotationToolType) -> Unit,
     onSelectColor: (Int) -> Unit,
+    onSelectGradient: (String?) -> Unit = {},
     onStrokeWidthChange: (Float) -> Unit = {},
     onOpacityChange: (Float) -> Unit = {},
     onToggleAutoClean: () -> Unit,
@@ -192,6 +208,7 @@ fun FullScreenFloatingEditDock(
     var expanded by remember { mutableStateOf(false) }
     var showSliders by remember { mutableStateOf(false) }
     val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
+    val activeGradientPreset = remember(activeGradientId) { InkGradientPreset.fromId(activeGradientId) }
 
     // 1st click on a tool button selects it; 2nd click on the already-selected tool button toggles Style section!
     fun handleFullScreenToolClick(tool: AnnotationToolType) {
@@ -208,13 +225,28 @@ fun FullScreenFloatingEditDock(
 
     val quickTools: List<Triple<AnnotationToolType, String, ImageVector>> = listOf(
         Triple(AnnotationToolType.NONE, "Read", Icons.Default.AutoStories),
-        Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.Category),
+        Triple(AnnotationToolType.SELECT, "Grab", Icons.Default.OpenWith),
         Triple(AnnotationToolType.PENCIL, "Pencil", Icons.Default.Edit),
-        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
+        Triple(AnnotationToolType.PINPOINT_PEN, "Pin", Icons.Default.Create),
+        Triple(AnnotationToolType.BALLPOINT_PEN, "Ball", Icons.Default.Create),
+        Triple(AnnotationToolType.GEL_PEN, "Gel", Icons.Default.Create),
+        Triple(AnnotationToolType.ROLLERBALL_PEN, "Roller", Icons.Default.Create),
         Triple(AnnotationToolType.PEN, "Pen", Icons.Default.Create),
-        Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
+        Triple(AnnotationToolType.FOUNTAIN_PEN, "Quill", Icons.Default.Create),
+        Triple(AnnotationToolType.BRUSH_PEN, "Brush", Icons.Default.Brush),
         Triple(AnnotationToolType.MARKER, "Mark", Icons.Default.Brush),
-        Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices)
+        Triple(AnnotationToolType.HIGHLIGHTER, "Glow", Icons.Default.Highlight),
+        Triple(AnnotationToolType.ERASER, "Erase", Icons.Default.CleaningServices),
+        Triple(AnnotationToolType.TEXT_EDIT, "Type", Icons.Default.Spellcheck),
+        Triple(AnnotationToolType.STAMP, "Stamp", Icons.Default.Approval),
+        Triple(AnnotationToolType.SIGNATURE, "Sign", Icons.Default.Draw),
+        Triple(AnnotationToolType.UNDERLINE, "Rule", Icons.Default.FormatUnderlined),
+        Triple(AnnotationToolType.LINE, "Line", Icons.Default.HorizontalRule),
+        Triple(AnnotationToolType.ARROW, "Arrow", Icons.AutoMirrored.Filled.TrendingFlat),
+        Triple(AnnotationToolType.RECTANGLE, "Box", Icons.Default.CropSquare),
+        Triple(AnnotationToolType.CIRCLE, "Oval", Icons.Default.PanoramaFishEye),
+        Triple(AnnotationToolType.TEXT, "Text", Icons.Default.TextFields),
+        Triple(AnnotationToolType.STICKY_NOTE, "Note", Icons.Default.StickyNote2)
     )
 
     val activeIcon = quickTools.firstOrNull { it.first == activeTool }?.third ?: Icons.Default.Edit
@@ -252,11 +284,18 @@ fun FullScreenFloatingEditDock(
                             modifier = Modifier.size(19.dp)
                         )
                         if (activeTool != AnnotationToolType.NONE && activeTool != AnnotationToolType.ERASER) {
+                            val dotModifier = if (activeGradientPreset != null) {
+                                Modifier.background(
+                                    Brush.linearGradient(activeGradientPreset.colorsArgb.map { Color(it) })
+                                )
+                            } else {
+                                Modifier.background(Color(activeColorArgb))
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(12.dp)
                                     .clip(CircleShape)
-                                    .background(Color(activeColorArgb))
+                                    .then(dotModifier)
                                     .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), CircleShape)
                             )
                         }
@@ -545,8 +584,28 @@ fun FullScreenFloatingEditDock(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler & Geometry Box", modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler", modifier = Modifier.size(15.dp))
                                         Text("Ruler", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    onClick = onOpenGeometryEditor,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (rulerOverlayVisible) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("fullscreen_landscape_geometry_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(Icons.Default.Architecture, contentDescription = "Geometry Box", modifier = Modifier.size(15.dp))
+                                        Text("Geo Box", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -600,12 +659,13 @@ fun FullScreenFloatingEditDock(
                             }
                         }
 
-                        // Column B: Vertical 16-Color Swatch Strip (when drawing tool active)
+                        // Column B: Vertical Gradient Ink + 16-Color Swatch Strip (when drawing tool active)
                         if (activeTool != AnnotationToolType.NONE && activeTool != AnnotationToolType.ERASER) {
                             LazyColumn(
                                 modifier = Modifier.width(30.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                                flingBehavior = rememberSilkyFlingBehavior()
                             ) {
                                 if (activeTool == AnnotationToolType.HIGHLIGHTER || activeTool == AnnotationToolType.UNDERLINE) {
                                     item {
@@ -626,9 +686,27 @@ fun FullScreenFloatingEditDock(
                                         }
                                     }
                                 }
+                                items(InkGradientPreset.entries, key = { "grad_${it.name}" }) { preset ->
+                                    val isGradSel = activeGradientPreset == preset
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Brush.linearGradient(preset.colorsArgb.map { Color(it) }))
+                                            .border(
+                                                width = if (isGradSel) 2.5.dp else 1.2.dp,
+                                                color = if (isGradSel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                onSelectGradient(if (isGradSel) null else preset.name)
+                                            }
+                                            .testTag("fullscreen_gradient_${preset.name.lowercase()}")
+                                    )
+                                }
                                 items(PRO_ANNOTATION_PALETTE) { color ->
                                     val argb = color.toArgb()
-                                    val isSelected = activeColorArgb == argb
+                                    val isSelected = activeGradientPreset == null && activeColorArgb == argb
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
@@ -639,7 +717,10 @@ fun FullScreenFloatingEditDock(
                                                 color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Gray.copy(alpha = 0.5f),
                                                 shape = CircleShape
                                             )
-                                            .clickable { onSelectColor(argb) }
+                                            .clickable {
+                                                onSelectGradient(null)
+                                                onSelectColor(argb)
+                                            }
                                     )
                                 }
                             }
@@ -846,8 +927,27 @@ fun FullScreenFloatingEditDock(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler & Geometry Box", modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Straighten, contentDescription = "Ruler", modifier = Modifier.size(14.dp))
                                         Text("Ruler", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+
+                            item {
+                                Surface(
+                                    onClick = onOpenGeometryEditor,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (rulerOverlayVisible) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("fullscreen_portrait_geometry_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Architecture, contentDescription = "Geometry Box", modifier = Modifier.size(14.dp))
+                                        Text("Geo Box", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -980,9 +1080,27 @@ fun FullScreenFloatingEditDock(
                                         }
                                     }
                                 }
+                                items(InkGradientPreset.entries, key = { "fs_grad_${it.name}" }) { preset ->
+                                    val isGradSel = activeGradientPreset == preset
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Brush.horizontalGradient(preset.colorsArgb.map { Color(it) }))
+                                            .border(
+                                                width = if (isGradSel) 2.5.dp else 1.2.dp,
+                                                color = if (isGradSel) MaterialTheme.colorScheme.primary else Color.White,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                onSelectGradient(if (isGradSel) null else preset.name)
+                                            }
+                                            .testTag("fullscreen_portrait_gradient_${preset.name.lowercase()}")
+                                    )
+                                }
                                 items(PRO_ANNOTATION_PALETTE) { color ->
                                     val argb = color.toArgb()
-                                    val isSelected = activeColorArgb == argb
+                                    val isSelected = activeGradientPreset == null && activeColorArgb == argb
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
@@ -993,7 +1111,10 @@ fun FullScreenFloatingEditDock(
                                                 color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Gray.copy(alpha = 0.5f),
                                                 shape = CircleShape
                                             )
-                                            .clickable { onSelectColor(argb) }
+                                            .clickable {
+                                                onSelectGradient(null)
+                                                onSelectColor(argb)
+                                            }
                                     )
                                 }
                             }
@@ -1927,6 +2048,16 @@ private fun GeometryShapePreviewGraphic(
                 drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY), androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.88f), strokeWidth = 2.5f)
                 drawCircle(accentColor, radius = 3.2f, center = androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.88f))
             }
+
+            GeometryToolShape.DIVIDER -> {
+                val topX = w * 0.50f
+                val topY = h * 0.18f
+                drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY - 4f), androidx.compose.ui.geometry.Offset(topX, topY + 2f), strokeWidth = 2.8f)
+                drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY), androidx.compose.ui.geometry.Offset(w * 0.26f, h * 0.88f), strokeWidth = 2.5f)
+                drawLine(lineTint, androidx.compose.ui.geometry.Offset(topX, topY), androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.88f), strokeWidth = 2.5f)
+                drawCircle(Color(0xFFEF4444), radius = 2.8f, center = androidx.compose.ui.geometry.Offset(w * 0.26f, h * 0.88f))
+                drawCircle(Color(0xFFEF4444), radius = 2.8f, center = androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.88f))
+            }
         }
     }
 }
@@ -2001,6 +2132,11 @@ fun RedmiGoogleSwitchableStudioBar(
     onSelectTool: (AnnotationToolType) -> Unit,
     onSelectColor: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    activeGradientId: String? = null,
+    onSelectGradient: ((String?) -> Unit)? = null,
+    rulerOverlayVisible: Boolean = false,
+    onToggleRuler: (() -> Unit)? = null,
+    onOpenGeometryBox: (() -> Unit)? = null,
     autoCleanEnabled: Boolean = false,
     autoCleanShortLabel: String = "Clean",
     onToggleAutoClean: (() -> Unit)? = null,
@@ -2016,7 +2152,9 @@ fun RedmiGoogleSwitchableStudioBar(
     var selectedHueIndex by remember {
         mutableStateOf(12) // Default Graphite/Charcoal
     }
+    var showGradientInkRow by remember { mutableStateOf(false) }
     val activeColor = Color(activeColorArgb)
+    val activeGradientPreset = remember(activeGradientId) { InkGradientPreset.fromId(activeGradientId) }
     val shades = remember(selectedHueIndex) {
         generateSevenShadesForHue(
             baseColor = REDMI_SPECTRUM_BASE_HUES[selectedHueIndex],
@@ -2039,7 +2177,7 @@ fun RedmiGoogleSwitchableStudioBar(
         ) {
             if (colorMode) {
                 // =========================================================================
-                // VIEW MODE 2: 2-TIER 7-SHADE FROSTED CARD + 13-HUE SPECTRUM BAR
+                // VIEW MODE 2: 2-TIER 7-SHADE + GRADIENT INK FROSTED CARD + 13-HUE BAR
                 // =========================================================================
                 FolioGlassySurface(
                     shape = RoundedCornerShape(22.dp),
@@ -2049,41 +2187,103 @@ fun RedmiGoogleSwitchableStudioBar(
                         .fillMaxWidth()
                         .testTag("redmi_seven_shades_card")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        shades.forEachIndexed { idx, shadeColor ->
-                            val shadeArgb = shadeColor.toArgb()
-                            val isShadeSelected = activeColorArgb == shadeArgb
-                            val shadeScale by rememberSpringSelectionScale(isShadeSelected, 1.18f)
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .graphicsLayer { scaleX = shadeScale; scaleY = shadeScale }
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isShadeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable { onSelectColor(shadeArgb) }
-                                    .testTag("redmi_shade_swatch_$idx"),
-                                contentAlignment = Alignment.Center
-                            ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            shades.forEachIndexed { idx, shadeColor ->
+                                val shadeArgb = shadeColor.toArgb()
+                                val isShadeSelected = activeGradientPreset == null && activeColorArgb == shadeArgb
+                                val shadeScale by rememberSpringSelectionScale(isShadeSelected, 1.18f)
                                 Box(
                                     modifier = Modifier
-                                        .size(if (isShadeSelected) 28.dp else 25.dp)
+                                        .size(34.dp)
+                                        .graphicsLayer { scaleX = shadeScale; scaleY = shadeScale }
                                         .clip(CircleShape)
-                                        .background(shadeColor)
-                                        .border(
-                                            width = if (isShadeSelected) 2.6.dp else 1.dp,
-                                            color = if (isShadeSelected) Color.White else Color.Black.copy(alpha = 0.14f),
-                                            shape = CircleShape
+                                        .background(
+                                            if (isShadeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                                            else Color.Transparent
                                         )
-                                )
+                                        .clickable {
+                                            onSelectGradient?.invoke(null)
+                                            onSelectColor(shadeArgb)
+                                        }
+                                        .testTag("redmi_shade_swatch_$idx"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isShadeSelected) 28.dp else 25.dp)
+                                            .clip(CircleShape)
+                                            .background(shadeColor)
+                                            .border(
+                                                width = if (isShadeSelected) 2.6.dp else 1.dp,
+                                                color = if (isShadeSelected) Color.White else Color.Black.copy(alpha = 0.14f),
+                                                shape = CircleShape
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                        if (onSelectGradient != null) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                item(key = "grad_label") {
+                                    Text(
+                                        text = "Gradient",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                items(InkGradientPreset.entries, key = { it.name }) { preset ->
+                                    val isGradSel = activeGradientPreset == preset
+                                    Surface(
+                                        onClick = { onSelectGradient(if (isGradSel) null else preset.name) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isGradSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                        modifier = Modifier
+                                            .border(
+                                                width = if (isGradSel) 1.6.dp else 0.8.dp,
+                                                color = if (isGradSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .testTag("gradient_ink_${preset.name.lowercase()}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Brush.linearGradient(preset.colorsArgb.map { Color(it) }))
+                                                    .border(0.8.dp, Color.White, CircleShape)
+                                            )
+                                            Text(
+                                                text = preset.shortLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (isGradSel) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2234,12 +2434,66 @@ fun RedmiGoogleSwitchableStudioBar(
                     }
                 }
 
+                if (showGradientInkRow && onSelectGradient != null) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("studio_gradient_ink_row"),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item(key = "grad_clear") {
+                            FilterChip(
+                                selected = activeGradientPreset == null,
+                                onClick = { onSelectGradient(null) },
+                                label = { Text("Solid", maxLines = 1, softWrap = false) }
+                            )
+                        }
+                        items(InkGradientPreset.entries, key = { it.name }) { preset ->
+                            val isGradSel = activeGradientPreset == preset
+                            Surface(
+                                onClick = { onSelectGradient(if (isGradSel) null else preset.name) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isGradSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .border(
+                                        width = if (isGradSel) 1.5.dp else 0.7.dp,
+                                        color = if (isGradSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .testTag("tray_gradient_ink_${preset.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(Brush.linearGradient(preset.colorsArgb.map { Color(it) }))
+                                            .border(0.8.dp, Color.White, CircleShape)
+                                    )
+                                    Text(
+                                        text = preset.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isGradSel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         onClick = onToggleColorPickerMode,
@@ -2251,12 +2505,47 @@ fun RedmiGoogleSwitchableStudioBar(
                             .border(1.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
                             .testTag("toggle_color_spectrum_button")
                     ) {
+                        val swatchFillModifier = if (activeGradientPreset != null) {
+                            Modifier.background(Brush.linearGradient(activeGradientPreset.colorsArgb.map { Color(it) }))
+                        } else {
+                            Modifier.background(activeColor)
+                        }
                         Box(
                             modifier = Modifier
                                 .padding(3.5.dp)
                                 .clip(CircleShape)
-                                .background(activeColor)
+                                .then(swatchFillModifier)
                         )
+                    }
+
+                    if (onSelectGradient != null) {
+                        Surface(
+                            onClick = { showGradientInkRow = !showGradientInkRow },
+                            shape = CircleShape,
+                            color = if (activeGradientPreset != null || showGradientInkRow) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                            },
+                            shadowElevation = 3.dp,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .border(
+                                    width = if (activeGradientPreset != null) 1.8.dp else 1.dp,
+                                    color = if (activeGradientPreset != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                    shape = CircleShape
+                                )
+                                .testTag("toggle_gradient_ink_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Gradient,
+                                    contentDescription = "Gradient Ink Colors",
+                                    tint = if (activeGradientPreset != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
 
                     val instruments: List<Triple<AnnotationToolType, String, Color>> = listOf(
@@ -2306,6 +2595,92 @@ fun RedmiGoogleSwitchableStudioBar(
                                 onEraserWidthChange = onEraserWidthChange,
                                 onSelectEraserForBalloon = onSelectEraserForBalloon
                             )
+                        }
+                        if (onToggleRuler != null) {
+                            item(key = "tray_ruler") {
+                                Surface(
+                                    onClick = onToggleRuler,
+                                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
+                                    color = if (rulerOverlayVisible) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.64f),
+                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    shadowElevation = if (rulerOverlayVisible) 5.dp else 1.dp,
+                                    modifier = Modifier
+                                        .padding(top = if (rulerOverlayVisible) 0.dp else 8.dp)
+                                        .width(50.dp)
+                                        .height(if (rulerOverlayVisible) 66.dp else 58.dp)
+                                        .border(
+                                            width = if (rulerOverlayVisible) 1.6.dp else 0.8.dp,
+                                            color = if (rulerOverlayVisible) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                                        )
+                                        .testTag("editor_ruler_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Straighten,
+                                            contentDescription = "Ruler",
+                                            tint = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = "Ruler",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (onOpenGeometryBox != null) {
+                            item(key = "tray_geometry_box") {
+                                Surface(
+                                    onClick = onOpenGeometryBox,
+                                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
+                                    color = if (rulerOverlayVisible) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.64f),
+                                    contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier
+                                        .padding(top = 8.dp)
+                                        .width(54.dp)
+                                        .height(58.dp)
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                                        )
+                                        .testTag("editor_geometry_box_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Architecture,
+                                            contentDescription = "Geometry Box",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = "Geo Box",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (onToggleAutoClean != null) {
                             item(key = "tray_clean") {

@@ -89,31 +89,23 @@ fun FolioBottomModalPlate(
             contentAlignment = Alignment.TopCenter
         ) {
             val compactLandscape = maxHeight < 520.dp
-            val footerReserve = if (footer != null) {
-                if (compactLandscape) 136.dp else 168.dp
-            } else {
-                if (compactLandscape) 72.dp else 96.dp
-            }
-            val adaptiveMaxBody = minOf(
-                maxBodyHeight,
-                (maxHeight - footerReserve).coerceAtLeast(110.dp)
-            )
+            val sheetMaxHeight = (maxHeight * if (compactLandscape) 0.78f else 0.88f).coerceAtLeast(160.dp)
             val useScroll = scrollable || compactLandscape
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 640.dp)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .heightIn(max = sheetMaxHeight)
                     .imePadding()
                     .padding(horizontal = if (compactLandscape) 16.dp else 20.dp)
-                    .padding(bottom = if (compactLandscape) 10.dp else 16.dp)
+                    .padding(bottom = if (compactLandscape) 6.dp else 14.dp)
             ) {
                 // Editorial Plate Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = if (compactLandscape) 8.dp else 12.dp),
+                        .padding(top = 2.dp, bottom = if (compactLandscape) 6.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -188,26 +180,27 @@ fun FolioBottomModalPlate(
                     thickness = 0.8.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
-                Spacer(modifier = Modifier.height(if (compactLandscape) 8.dp else 12.dp))
+                Spacer(modifier = Modifier.height(if (compactLandscape) 6.dp else 12.dp))
 
                 val bodyModifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = adaptiveMaxBody)
+                    .weight(1f, fill = false)
+                    .heightIn(max = maxBodyHeight)
                     .let { if (useScroll) it.verticalScroll(rememberScrollState()) else it }
 
                 Column(
                     modifier = bodyModifier,
-                    verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 9.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 8.dp else 12.dp),
                     content = content
                 )
 
                 if (footer != null) {
-                    Spacer(modifier = Modifier.height(if (compactLandscape) 8.dp else 14.dp))
+                    Spacer(modifier = Modifier.height(if (compactLandscape) 6.dp else 14.dp))
                     HorizontalDivider(
                         thickness = 0.8.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
-                    Spacer(modifier = Modifier.height(if (compactLandscape) 8.dp else 12.dp))
+                    Spacer(modifier = Modifier.height(if (compactLandscape) 6.dp else 12.dp))
                     footer()
                 }
             }

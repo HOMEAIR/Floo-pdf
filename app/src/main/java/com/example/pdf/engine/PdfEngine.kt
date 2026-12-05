@@ -8,10 +8,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ComposeShader
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -40,6 +44,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.core.database.AnnotationEntity
 import com.example.core.database.AnnotationToolType
+import com.example.core.database.InkGradientPreset
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.PencilGrade
@@ -1119,6 +1124,37 @@ class PdfEngine(private val context: Context) {
      * Renders the active in-progress stroke directly from in-memory [points] without String encoding/decoding,
      * applying the exact same taper and brush geometry as committed strokes for 100% live-to-saved visual parity!
      */
+    private fun buildGradientShaderForPoints(
+        points: List<NormalizedPoint>,
+        width: Float,
+        height: Float,
+        preset: InkGradientPreset?
+    ): Shader? {
+        if (preset == null || points.isEmpty()) return null
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (i in points.indices) {
+            val px = points[i].x * width
+            val py = points[i].y * height
+            if (px < minX) minX = px
+            if (py < minY) minY = py
+            if (px > maxX) maxX = px
+            if (py > maxY) maxY = py
+        }
+        val spanX = maxX - minX
+        val spanY = maxY - minY
+        val x1 = if (spanX > 8f) maxX else minX + width * 0.22f
+        val y1 = if (spanY > 8f) maxY else minY + height * 0.14f
+        return LinearGradient(
+            minX, minY, x1, y1,
+            preset.colorsArgb,
+            null,
+            Shader.TileMode.MIRROR
+        )
+    }
+
     fun drawLiveStrokeDirectOnCanvas(
         canvas: Canvas,
         width: Float,
@@ -1129,7 +1165,8 @@ class PdfEngine(private val context: Context) {
         opacity: Float,
         points: List<NormalizedPoint>,
         predictedTip: NormalizedPoint? = null,
-        pencilGrade: PencilGrade = PencilGrade.B2
+        pencilGrade: PencilGrade = PencilGrade.B2,
+        gradientPreset: InkGradientPreset? = null
     ) {
         if (points.isEmpty()) return
         val sc = scratch()
@@ -1190,9 +1227,10 @@ class PdfEngine(private val context: Context) {
 
         val baseAlpha = (opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
         val scaledStroke = (strokeWidth * (width / 600f)).coerceAtLeast(1.2f)
+        val gradShader = buildGradientShaderForPoints(liveBuffer, width, height, gradientPreset)
         val paint = sc.strokePaint.apply {
             xfermode = null
-            shader = null
+            shader = gradShader
             colorFilter = null
             pathEffect = null
             color = colorArgb
@@ -1215,8 +1253,10 @@ class PdfEngine(private val context: Context) {
             paint = paint,
             sc = sc,
             hasOpaqueBackdrop = true,
-            pencilGrade = pencilGrade
+            pencilGrade = pencilGrade,
+            gradientShader = gradShader
         )
+        paint.shader = null
     }
 
     private fun drawRealisticGraphitePencilStroke(
@@ -1228,7 +1268,8 @@ class PdfEngine(private val context: Context) {
         avgPressure: Float = 0.92f,
         avgTilt: Float = 0f,
         sc: RenderScratch = scratch(),
-        pencilGrade: PencilGrade = PencilGrade.B2
+        pencilGrade: PencilGrade = PencilGrade.B2,
+        gradientShader: Shader? = null
     ) {
         val r = Color.red(colorArgb)
         val g = Color.green(colorArgb)
@@ -1243,8 +1284,14 @@ class PdfEngine(private val context: Context) {
         val edgeTint = Color.argb(edgeAlpha, r, g, b)
         val edgePaint = sc.edgePaint.apply {
             strokeWidth = (effectiveStroke * 1.18f * pressureMod * tiltWidthBoost).coerceAtLeast(1.5f)
-            shader = pencilEdgeGrainShader
-            colorFilter = sc.getEdgeColorFilter(edgeTint)
+            if (gradientShader != null) {
+                shader = ComposeShader(gradientShader, pencilEdgeGrainShader, PorterDuff.Mode.DST_IN)
+                colorFilter = null
+                alpha = edgeAlpha
+            } else {
+                shader = pencilEdgeGrainShader
+                colorFilter = sc.getEdgeColorFilter(edgeTint)
+            }
             pathEffect = null
         }
         canvas.drawPath(fullPath, edgePaint)
@@ -1255,8 +1302,14 @@ class PdfEngine(private val context: Context) {
         val coreTint = Color.argb(coreAlpha, r, g, b)
         val corePaint = sc.corePaint.apply {
             strokeWidth = (effectiveStroke * 0.86f * pressureMod).coerceAtLeast(1.1f)
-            shader = pencilCoreGrainShader
-            colorFilter = sc.getCoreColorFilter(coreTint)
+            if (gradientShader != null) {
+                shader = ComposeShader(gradientShader, pencilCoreGrainShader, PorterDuff.Mode.DST_IN)
+                colorFilter = null
+                alpha = coreAlpha
+            } else {
+                shader = pencilCoreGrainShader
+                colorFilter = sc.getCoreColorFilter(coreTint)
+            }
             pathEffect = null
         }
         canvas.drawPath(fullPath, corePaint)
@@ -1296,7 +1349,8 @@ class PdfEngine(private val context: Context) {
         colorArgb: Int,
         baseAlpha: Int,
         isFountainPen: Boolean,
-        sc: RenderScratch = scratch()
+        sc: RenderScratch = scratch(),
+        gradientShader: Shader? = null
     ) {
         if (points.size < 2) return
         val n = points.size
@@ -1402,9 +1456,11 @@ class PdfEngine(private val context: Context) {
         val fillPaint = sc.fillPaint.apply {
             style = Paint.Style.FILL
             color = colorArgb
+            shader = gradientShader
             alpha = baseAlpha
         }
         canvas.drawPath(ribbon, fillPaint)
+        fillPaint.shader = null
     }
 
     private fun drawFreehandOrShapeToolPoints(
@@ -1420,8 +1476,10 @@ class PdfEngine(private val context: Context) {
         paint: Paint,
         sc: RenderScratch = scratch(),
         hasOpaqueBackdrop: Boolean = true,
-        pencilGrade: PencilGrade = PencilGrade.B2
+        pencilGrade: PencilGrade = PencilGrade.B2,
+        gradientShader: Shader? = null
     ) {
+        paint.shader = gradientShader
         when {
             tool.isFreehandInkTool -> {
                 if (points.size == 1) {
@@ -1441,7 +1499,8 @@ class PdfEngine(private val context: Context) {
                             avgPressure = p.pressure,
                             avgTilt = p.tilt,
                             sc = sc,
-                            pencilGrade = pencilGrade
+                            pencilGrade = pencilGrade,
+                            gradientShader = gradientShader
                         )
                     } else {
                         paint.style = Paint.Style.FILL
@@ -1479,7 +1538,8 @@ class PdfEngine(private val context: Context) {
                                 avgPressure = avgP,
                                 avgTilt = avgT,
                                 sc = sc,
-                                pencilGrade = pencilGrade
+                                pencilGrade = pencilGrade,
+                                gradientShader = gradientShader
                             )
                         }
                         AnnotationToolType.PINPOINT_PEN -> {
@@ -1511,7 +1571,8 @@ class PdfEngine(private val context: Context) {
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
                                 isFountainPen = false,
-                                sc = sc
+                                sc = sc,
+                                gradientShader = gradientShader
                             )
                             val fullPath = buildContinuousSmoothPath(points, width, height, sc)
                             val sheenPaint = sc.strokePaint.apply {
@@ -1537,7 +1598,7 @@ class PdfEngine(private val context: Context) {
                                 color = colorArgb
                                 alpha = (baseAlpha * 0.22f).toInt().coerceIn(4, 64)
                                 strokeWidth = (scaledStroke * 1.18f).coerceAtLeast(1.8f)
-                                shader = null
+                                shader = gradientShader
                                 colorFilter = null
                                 pathEffect = null
                             }
@@ -1551,7 +1612,8 @@ class PdfEngine(private val context: Context) {
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
                                 isFountainPen = false,
-                                sc = sc
+                                sc = sc,
+                                gradientShader = gradientShader
                             )
                         }
                         AnnotationToolType.PEN -> {
@@ -1564,7 +1626,8 @@ class PdfEngine(private val context: Context) {
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
                                 isFountainPen = false,
-                                sc = sc
+                                sc = sc,
+                                gradientShader = gradientShader
                             )
                         }
                         AnnotationToolType.FOUNTAIN_PEN -> {
@@ -1577,7 +1640,8 @@ class PdfEngine(private val context: Context) {
                                 colorArgb = colorArgb,
                                 baseAlpha = baseAlpha,
                                 isFountainPen = true,
-                                sc = sc
+                                sc = sc,
+                                gradientShader = gradientShader
                             )
                         }
                         AnnotationToolType.BRUSH_PEN -> {
@@ -1591,7 +1655,8 @@ class PdfEngine(private val context: Context) {
                                 colorArgb = colorArgb,
                                 baseAlpha = (baseAlpha * 0.96f).toInt().coerceIn(8, 250),
                                 isFountainPen = true,
-                                sc = sc
+                                sc = sc,
+                                gradientShader = gradientShader
                             )
                         }
                         AnnotationToolType.HIGHLIGHTER -> {
@@ -1730,9 +1795,11 @@ class PdfEngine(private val context: Context) {
             val points = getDecodedPointsFast(ann.pointsEncoded)
             if (points.isEmpty()) continue
 
+            val gradPreset = InkGradientPreset.decodeFromAnnotation(ann.textContent)
+            val gradShader = buildGradientShaderForPoints(points, width, height, gradPreset)
             val baseAlpha = (ann.opacity.coerceIn(0.01f, 1f) * 255f).toInt().coerceIn(2, 255)
             paint.xfermode = null
-            paint.shader = null
+            paint.shader = gradShader
             paint.colorFilter = null
             paint.pathEffect = null
             paint.style = Paint.Style.STROKE
@@ -1763,8 +1830,10 @@ class PdfEngine(private val context: Context) {
                         paint = paint,
                         sc = sc,
                         hasOpaqueBackdrop = hasOpaqueBackdrop,
-                        pencilGrade = grade
+                        pencilGrade = grade,
+                        gradientShader = gradShader
                     )
+                    paint.shader = null
                 }
                 else -> when (tool) {
                 AnnotationToolType.ARROW -> {

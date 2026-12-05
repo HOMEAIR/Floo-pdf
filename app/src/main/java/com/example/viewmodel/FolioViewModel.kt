@@ -34,6 +34,7 @@ import com.example.core.database.DocumentSortOrder
 import com.example.core.database.FolioPreferences
 import com.example.core.database.FolioSessionCache
 import com.example.core.database.HistoryEntity
+import com.example.core.database.InkGradientPreset
 import com.example.core.database.NormalizedPoint
 import com.example.core.database.NotebookPaperStyle
 import com.example.core.database.PageFitMode
@@ -317,6 +318,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeColorArgb = MutableStateFlow(0xFF1E3A8A.toInt())
     val activeColorArgb: StateFlow<Int> = _activeColorArgb.asStateFlow()
+
+    private val _activeGradientId = MutableStateFlow<String?>(null)
+    val activeGradientId: StateFlow<String?> = _activeGradientId.asStateFlow()
 
     private val _activeStrokeWidth = MutableStateFlow(4.4f)
     val activeStrokeWidth: StateFlow<Float> = _activeStrokeWidth.asStateFlow()
@@ -1287,6 +1291,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setActiveColor(colorArgb: Int) {
         soundEngine.triggerHaptic(6L, 40)
+        _activeGradientId.value = null
         _activeColorArgb.value = colorArgb
         val currentTool = _activeTool.value
         if (currentTool != AnnotationToolType.NONE && currentTool != AnnotationToolType.ERASER) {
@@ -1297,9 +1302,42 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (selId != null) {
             val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId }
             if (existing != null) {
-                updateAnnotation(existing.copy(colorArgb = colorArgb))
+                val grade = if (existing.toolType == AnnotationToolType.PENCIL.name) {
+                    PencilGrade.decodeFromAnnotation(existing.textContent)
+                } else null
+                val cleanMeta = if (existing.toolType == AnnotationToolType.PENCIL.name) {
+                    InkGradientPreset.encodeAnnotationMeta(grade, null)
+                } else existing.textContent
+                updateAnnotation(existing.copy(colorArgb = colorArgb, textContent = cleanMeta))
             }
         }
+    }
+
+    fun setActiveGradient(gradientId: String?) {
+        val preset = InkGradientPreset.fromId(gradientId)
+        if (preset == null) {
+            _activeGradientId.value = null
+            return
+        }
+        soundEngine.triggerHaptic(8L, 50)
+        _activeGradientId.value = preset.name
+        _activeColorArgb.value = preset.primaryColorArgb
+        val currentTool = _activeTool.value
+        if (currentTool != AnnotationToolType.NONE && currentTool != AnnotationToolType.ERASER) {
+            toolColors[currentTool] = preset.primaryColorArgb
+        }
+        val selId = _selectedAnnotationId.value
+        if (selId != null) {
+            val existing = (activeAnnotations.value + secondaryAnnotations.value).firstOrNull { it.id == selId }
+            if (existing != null) {
+                val grade = if (existing.toolType == AnnotationToolType.PENCIL.name) {
+                    PencilGrade.decodeFromAnnotation(existing.textContent)
+                } else null
+                val nextMeta = InkGradientPreset.encodeAnnotationMeta(grade, preset.name)
+                updateAnnotation(existing.copy(colorArgb = preset.primaryColorArgb, textContent = nextMeta))
+            }
+        }
+        showBanner("Gradient Ink: ${preset.displayName}")
     }
 
     fun setActiveStrokeWidth(width: Float) {

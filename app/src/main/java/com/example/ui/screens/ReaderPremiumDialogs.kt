@@ -2847,12 +2847,15 @@ fun ToolEditorBottomPlate(
     onSelectPencilGrade: (PencilGrade) -> Unit,
     onToggleAutoStraightHighlight: () -> Unit,
     onOpenProPadSheet: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    activeGradientId: String? = null,
+    onSelectGradient: (String?) -> Unit = {}
 ) {
     val isEraser = activeTool == AnnotationToolType.ERASER
     val maxWidthVal = if (isEraser) 72f else 36f
     val eraserPct = ((activeStrokeWidth / 36f) * 100f).toInt().coerceIn(5, 200)
     val transparencyPct = ((1f - activeOpacity.coerceIn(0.01f, 1.0f)) * 100f).toInt().coerceIn(0, 99)
+    val activeGradientPreset = remember(activeGradientId) { com.example.core.database.InkGradientPreset.fromId(activeGradientId) }
 
     FolioBottomModalPlate(
         onDismissRequest = onDismiss,
@@ -2902,14 +2905,23 @@ fun ToolEditorBottomPlate(
                     contentAlignment = Alignment.Center
                 ) {
                     val dotSize = (7f + (activeStrokeWidth / maxWidthVal) * 21f).coerceIn(7f, 28f).dp
+                    val dotModifier = if (!isEraser && activeGradientPreset != null) {
+                        Modifier.background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                activeGradientPreset.colorsArgb.map { Color(it).copy(alpha = activeOpacity.coerceIn(0.08f, 1.0f)) }
+                            )
+                        )
+                    } else {
+                        Modifier.background(
+                            if (isEraser) Color(0xFF38BDF8).copy(alpha = 0.65f)
+                            else Color(activeColorArgb).copy(alpha = activeOpacity.coerceIn(0.08f, 1.0f))
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(dotSize)
                             .clip(CircleShape)
-                            .background(
-                                if (isEraser) Color(0xFF38BDF8).copy(alpha = 0.65f)
-                                else Color(activeColorArgb).copy(alpha = activeOpacity.coerceIn(0.08f, 1.0f))
-                            )
+                            .then(dotModifier)
                             .border(1.2.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), CircleShape)
                     )
                 }
@@ -2987,11 +2999,11 @@ fun ToolEditorBottomPlate(
                 }
             }
 
-            FolioPlateSectionCard(title = "Ink Color", icon = Icons.Default.Draw) {
+            FolioPlateSectionCard(title = "Ink Color & Gradient Ink", icon = Icons.Default.Draw) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(paletteColors, key = { it.toArgb() }) { color ->
                         val argb = color.toArgb()
-                        val sel = activeColorArgb == argb
+                        val sel = activeGradientPreset == null && activeColorArgb == argb
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
@@ -3002,8 +3014,52 @@ fun ToolEditorBottomPlate(
                                     color = if (sel) MaterialTheme.colorScheme.primary else Color.White,
                                     shape = CircleShape
                                 )
-                                .clickable { onSelectColor(argb) }
+                                .clickable {
+                                    onSelectGradient(null)
+                                    onSelectColor(argb)
+                                }
                         )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(com.example.core.database.InkGradientPreset.entries, key = { it.name }) { preset ->
+                        val isGradSel = activeGradientPreset == preset
+                        Surface(
+                            onClick = { onSelectGradient(if (isGradSel) null else preset.name) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isGradSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.border(
+                                width = if (isGradSel) 1.6.dp else 0.8.dp,
+                                color = if (isGradSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                                preset.colorsArgb.map { Color(it) }
+                                            )
+                                        )
+                                        .border(0.8.dp, Color.White, CircleShape)
+                                )
+                                Text(
+                                    text = preset.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isGradSel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }

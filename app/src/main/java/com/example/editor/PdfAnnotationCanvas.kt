@@ -829,6 +829,7 @@ fun PdfAnnotationCanvas(
     activeTool: AnnotationToolType,
     activePencilGrade: PencilGrade = PencilGrade.B2,
     activeColorArgb: Int,
+    activeGradientId: String? = null,
     activeStrokeWidth: Float,
     activeOpacity: Float,
     stylusOnlyPalmRejection: Boolean,
@@ -966,6 +967,7 @@ fun PdfAnnotationCanvas(
     val latestAnnotations by rememberUpdatedState(combinedAnnotations)
     val latestPositionedLines by rememberUpdatedState(positionedTextLines)
     val latestActivePencilGrade by rememberUpdatedState(activePencilGrade)
+    val latestActiveGradientId by rememberUpdatedState(activeGradientId)
     val latestSelectedAnnotationId by rememberUpdatedState(selectedAnnotationId)
     val latestOnZoomPanChange by rememberUpdatedState(onZoomPanChange)
     val latestOnSelectAnnotation by rememberUpdatedState(onSelectAnnotation)
@@ -1038,7 +1040,8 @@ fun PdfAnnotationCanvas(
                     saved.pageIndex == pending.pageIndex &&
                         saved.toolType == pending.toolType &&
                         saved.colorArgb == pending.colorArgb &&
-                        saved.pointsEncoded == pending.pointsEncoded
+                        saved.pointsEncoded == pending.pointsEncoded &&
+                        saved.textContent == pending.textContent
                 }
             }
         }
@@ -3576,6 +3579,10 @@ fun PdfAnnotationCanvas(
                         }
                     }
 
+                    val encodedMeta = com.example.core.database.InkGradientPreset.encodeAnnotationMeta(
+                        pencilGrade = if (finalTool == AnnotationToolType.PENCIL) latestActivePencilGrade else null,
+                        gradientId = latestActiveGradientId
+                    )
                     val rawAnnotation = AnnotationEntity(
                         documentId = documentId,
                         pageIndex = pageIndex,
@@ -3584,7 +3591,7 @@ fun PdfAnnotationCanvas(
                         strokeWidth = finalStrokeWidth,
                         opacity = activeOpacity.coerceIn(0.01f, 1.0f),
                         pointsEncoded = NormalizedPoint.encodeList(finalPoints),
-                        textContent = if (finalTool == AnnotationToolType.PENCIL) latestActivePencilGrade.encodeTag() else ""
+                        textContent = encodedMeta
                     )
                     val newAnnotation = fromSpreadToPageAnnotation(
                         rawAnnotation,
@@ -4020,7 +4027,8 @@ fun PdfAnnotationCanvas(
                             opacity = activeOpacity.coerceIn(0.01f, 1.0f),
                             points = livePoints,
                             predictedTip = predictedLiveTipNorm,
-                            pencilGrade = activePencilGrade
+                            pencilGrade = activePencilGrade,
+                            gradientPreset = com.example.core.database.InkGradientPreset.fromId(activeGradientId)
                         )
                     }
 

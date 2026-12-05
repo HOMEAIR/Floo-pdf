@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingFlat
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Approval
+import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AutoStories
@@ -94,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -106,6 +108,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.AnnotationToolType
+import com.example.core.database.InkGradientPreset
 import com.example.core.database.PencilGrade
 import com.example.editor.AutoCleanLanguageMode
 import com.example.ui.theme.rememberSilkyFlingBehavior
@@ -432,8 +435,14 @@ fun LandscapeAnnotationSideRail(
     activePencilGrade: PencilGrade = PencilGrade.B2,
     onSelectPencilGrade: (PencilGrade) -> Unit = {},
     onLongPressTool: (AnnotationToolType) -> Unit = {},
+    activeGradientId: String? = null,
+    onSelectGradient: (String?) -> Unit = {},
+    rulerOverlayVisible: Boolean = false,
+    onToggleRuler: () -> Unit = {},
+    onOpenGeometryBox: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val activeGradientPreset = remember(activeGradientId) { InkGradientPreset.fromId(activeGradientId) }
     val sideInset = if (onRightSide) WindowInsetsSides.End else WindowInsetsSides.Start
     val railShape = if (onRightSide) {
         RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
@@ -831,6 +840,72 @@ fun LandscapeAnnotationSideRail(
                         }
                     }
 
+                    // Ruler & Geometry Box controls in landscape pen tray
+                    item(key = "pen_tray_ruler") {
+                        FolioGlassyPillButton(
+                            onClick = onToggleRuler,
+                            onLongClick = onOpenGeometryBox,
+                            selected = rulerOverlayVisible,
+                            shape = RoundedCornerShape(11.dp),
+                            unselectedColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("landscape_ruler_button")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Straighten,
+                                    contentDescription = "Ruler",
+                                    tint = if (rulerOverlayVisible) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Ruler",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "pen_tray_geometry_box") {
+                        Surface(
+                            onClick = onOpenGeometryBox,
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (rulerOverlayVisible) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            contentColor = if (rulerOverlayVisible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("landscape_geometry_box_button")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Architecture,
+                                    contentDescription = "Geometry Box",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "GeoBox",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
                     // Auto-Clean BN+EN Toggle AFTER Note at end of pen tray
                     item(key = "pen_tray_clean") {
                         Surface(
@@ -1050,11 +1125,32 @@ fun LandscapeAnnotationSideRail(
                             modifier = Modifier.fillMaxHeight().fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(7.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            contentPadding = PaddingValues(vertical = 6.dp)
+                            contentPadding = PaddingValues(vertical = 6.dp),
+                            flingBehavior = rememberSilkyFlingBehavior()
                         ) {
+                            items(InkGradientPreset.entries, key = { "grad_${it.name}" }) { preset ->
+                                val isGradSel = activeGradientPreset == preset
+                                val gradScale by rememberSpringSelectionScale(isGradSel, 1.18f)
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .graphicsLayer { scaleX = gradScale; scaleY = gradScale }
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(preset.colorsArgb.map { Color(it) }))
+                                        .border(
+                                            width = if (isGradSel) 2.5.dp else 1.2.dp,
+                                            color = if (isGradSel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            onSelectGradient(if (isGradSel) null else preset.name)
+                                        }
+                                        .testTag("landscape_gradient_${preset.name.lowercase()}")
+                                )
+                            }
                             items(PRO_ANNOTATION_PALETTE, key = { it.toArgb() }) { color ->
                                 val argb = color.toArgb()
-                                val isSelected = activeColorArgb == argb
+                                val isSelected = activeGradientPreset == null && activeColorArgb == argb
                                 val swatchScale by rememberSpringSelectionScale(isSelected, 1.18f)
                                 val borderCol by animateColorAsState(
                                     targetValue = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f),
@@ -1072,7 +1168,10 @@ fun LandscapeAnnotationSideRail(
                                             color = borderCol,
                                             shape = CircleShape
                                         )
-                                        .clickable { onSelectColor(argb) }
+                                        .clickable {
+                                            onSelectGradient(null)
+                                            onSelectColor(argb)
+                                        }
                                 )
                             }
                         }

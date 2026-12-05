@@ -301,6 +301,7 @@ fun ReaderEditorScreen(
     val rulerScale by viewModel.rulerScale.collectAsStateWithLifecycle()
     val laserPointerEnabled by viewModel.laserPointerEnabled.collectAsStateWithLifecycle()
     val activePencilGrade by viewModel.activePencilGrade.collectAsStateWithLifecycle()
+    val activeGradientId by viewModel.activeGradientId.collectAsStateWithLifecycle()
 
     // Universal PDF Region Selection & Cross-Page / Cross-Document Clipboard States
     val selectedPdfRegionRect by viewModel.selectedPdfRegionRect.collectAsStateWithLifecycle()
@@ -1083,6 +1084,7 @@ fun ReaderEditorScreen(
                         activeSplitPane = activeSplitPane,
                         activeTool = activeTool,
                         activeColorArgb = activeColorArgb,
+                        activeGradientId = activeGradientId,
                         activeStrokeWidth = activeStrokeWidth,
                         activeOpacity = activeOpacity,
                         activePencilGrade = activePencilGrade,
@@ -1202,6 +1204,7 @@ fun ReaderEditorScreen(
                                     positionedTextLines = if (page == currentPageIndex) positionedTextLines else emptyList(),
                                     activeTool = activeTool,
                                     activeColorArgb = activeColorArgb,
+                                    activeGradientId = activeGradientId,
                                     activeStrokeWidth = activeStrokeWidth,
                                     activeOpacity = activeOpacity,
                                     activePencilGrade = activePencilGrade,
@@ -1313,6 +1316,7 @@ fun ReaderEditorScreen(
                                     positionedTextLines = if (page == currentPageIndex) positionedTextLines else emptyList(),
                                     activeTool = activeTool,
                                     activeColorArgb = activeColorArgb,
+                                    activeGradientId = activeGradientId,
                                     activeStrokeWidth = activeStrokeWidth,
                                     activeOpacity = activeOpacity,
                                     activePencilGrade = activePencilGrade,
@@ -1400,6 +1404,7 @@ fun ReaderEditorScreen(
                                 positionedTextLines = spreadPositionedTextLines,
                                 activeTool = activeTool,
                                 activeColorArgb = activeColorArgb,
+                                activeGradientId = activeGradientId,
                                 activeStrokeWidth = activeStrokeWidth,
                                 activeOpacity = activeOpacity,
                                 activePencilGrade = activePencilGrade,
@@ -1699,6 +1704,7 @@ fun ReaderEditorScreen(
             FullScreenFloatingEditDock(
                 activeTool = activeTool,
                 activeColorArgb = activeColorArgb,
+                activeGradientId = activeGradientId,
                 activeStrokeWidth = activeStrokeWidth,
                 activeOpacity = activeOpacity,
                 autoCleanEnabled = autoCleanHandwritingEnabled,
@@ -1708,12 +1714,16 @@ fun ReaderEditorScreen(
                 canRedo = canRedo,
                 onSelectTool = { viewModel.setActiveTool(it) },
                 onSelectColor = { viewModel.setActiveColor(it) },
+                onSelectGradient = { viewModel.setActiveGradient(it) },
                 onStrokeWidthChange = { viewModel.setActiveStrokeWidth(it) },
                 onOpacityChange = { viewModel.setActiveOpacity(it) },
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraight = { viewModel.toggleAutoStraightHighlight() },
                 onToggleRuler = { viewModel.toggleRulerOverlay() },
-                onOpenGeometryEditor = { showGeometryEditorDialog = true },
+                onOpenGeometryEditor = {
+                    if (!rulerOverlayVisible) viewModel.toggleRulerOverlay()
+                    showGeometryEditorDialog = true
+                },
                 onOpenProPadSheet = { showNotepadProSheet = true },
                 onUndo = { viewModel.undoAnnotation() },
                 onRedo = { viewModel.redoAnnotation() },
@@ -1828,6 +1838,14 @@ fun ReaderEditorScreen(
                 activePencilGrade = activePencilGrade,
                 onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
                 onLongPressTool = { openToolEditorPlate(it) },
+                activeGradientId = activeGradientId,
+                onSelectGradient = { viewModel.setActiveGradient(it) },
+                rulerOverlayVisible = rulerOverlayVisible,
+                onToggleRuler = { viewModel.toggleRulerOverlay() },
+                onOpenGeometryBox = {
+                    if (!rulerOverlayVisible) viewModel.toggleRulerOverlay()
+                    showGeometryEditorDialog = true
+                },
                 onSelectTool = { tool -> handleToolButtonClick(tool) },
                 onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                 onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
@@ -2603,6 +2621,7 @@ fun ReaderEditorScreen(
                 AnnotationEditorDock(
                     activeTool = activeTool,
                     activeColorArgb = activeColorArgb,
+                    activeGradientId = activeGradientId,
                     activeStrokeWidth = activeStrokeWidth,
                     activeOpacity = activeOpacity,
                     showStrokeSliders = showStrokeSliders,
@@ -2614,17 +2633,24 @@ fun ReaderEditorScreen(
                     autoCleanEnabled = autoCleanHandwritingEnabled,
                     autoCleanLanguage = autoCleanLanguage,
                     autoStraightHighlight = autoStraightHighlightEnabled,
+                    rulerOverlayVisible = rulerOverlayVisible,
                     activePencilGrade = activePencilGrade,
                     onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
                     onLongPressTool = { openToolEditorPlate(it) },
                     onSelectTool = { tool -> handleToolButtonClick(tool) },
                     onToggleAutoClean = { viewModel.toggleAutoCleanHandwriting() },
                     onToggleAutoStraightHighlight = { viewModel.toggleAutoStraightHighlight() },
+                    onToggleRuler = { viewModel.toggleRulerOverlay() },
+                    onOpenGeometryBox = {
+                        if (!rulerOverlayVisible) viewModel.toggleRulerOverlay()
+                        showGeometryEditorDialog = true
+                    },
                     onOpenProPadSheet = { showNotepadProSheet = true },
                     onOpenPageLinesPicker = { showPageLinesPickerSheet = true },
                     onOpenStampConfig = { showStampConfigDialog = true },
                     onOpenSignaturePad = { showSignatureDialog = true },
                     onSelectColor = { viewModel.setActiveColor(it) },
+                    onSelectGradient = { viewModel.setActiveGradient(it) },
                     onStrokeWidthChange = { viewModel.setActiveStrokeWidth(it) },
                     onOpacityChange = { viewModel.setActiveOpacity(it) },
                     onToggleStrokeSliders = { showStrokeSliders = !showStrokeSliders },
@@ -3159,12 +3185,14 @@ fun ReaderEditorScreen(
         ToolEditorBottomPlate(
             activeTool = activeTool,
             activeColorArgb = activeColorArgb,
+            activeGradientId = activeGradientId,
             activeStrokeWidth = activeStrokeWidth,
             activeOpacity = activeOpacity,
             activePencilGrade = activePencilGrade,
             autoStraightHighlight = autoStraightHighlightEnabled,
             paletteColors = PRO_ANNOTATION_PALETTE,
             onSelectColor = { viewModel.setActiveColor(it) },
+            onSelectGradient = { viewModel.setActiveGradient(it) },
             onStrokeWidthChange = { viewModel.setActiveStrokeWidth(it) },
             onOpacityChange = { viewModel.setActiveOpacity(it) },
             onSelectPencilGrade = { viewModel.setActivePencilGrade(it) },
@@ -3934,6 +3962,7 @@ private fun ContinuousVerticalReader(
 private fun AnnotationEditorDock(
     activeTool: AnnotationToolType,
     activeColorArgb: Int,
+    activeGradientId: String? = null,
     activeStrokeWidth: Float,
     activeOpacity: Float,
     showStrokeSliders: Boolean,
@@ -3945,16 +3974,20 @@ private fun AnnotationEditorDock(
     autoCleanEnabled: Boolean,
     autoCleanLanguage: AutoCleanLanguageMode,
     autoStraightHighlight: Boolean,
+    rulerOverlayVisible: Boolean = false,
     activePencilGrade: PencilGrade = PencilGrade.B2,
     onSelectPencilGrade: (PencilGrade) -> Unit = {},
     onSelectTool: (AnnotationToolType) -> Unit,
     onToggleAutoClean: () -> Unit,
     onToggleAutoStraightHighlight: () -> Unit,
+    onToggleRuler: () -> Unit = {},
+    onOpenGeometryBox: () -> Unit = {},
     onOpenProPadSheet: () -> Unit,
     onOpenPageLinesPicker: () -> Unit,
     onOpenStampConfig: () -> Unit,
     onOpenSignaturePad: () -> Unit,
     onSelectColor: (Int) -> Unit,
+    onSelectGradient: (String?) -> Unit = {},
     onStrokeWidthChange: (Float) -> Unit,
     onOpacityChange: (Float) -> Unit,
     onToggleStrokeSliders: () -> Unit,
@@ -4078,6 +4111,11 @@ private fun AnnotationEditorDock(
             RedmiGoogleSwitchableStudioBar(
                 activeTool = activeTool,
                 activeColorArgb = activeColorArgb,
+                activeGradientId = activeGradientId,
+                onSelectGradient = onSelectGradient,
+                rulerOverlayVisible = rulerOverlayVisible,
+                onToggleRuler = onToggleRuler,
+                onOpenGeometryBox = onOpenGeometryBox,
                 isColorPickerMode = isColorPickerMode,
                 onToggleColorPickerMode = { isColorPickerMode = !isColorPickerMode },
                 onSelectTool = onSelectTool,

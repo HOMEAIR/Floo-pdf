@@ -85,9 +85,76 @@ enum class PencilGrade(
         const val PREFIX = "PENCIL_GRADE:"
 
         fun decodeFromAnnotation(raw: String): PencilGrade {
-            if (!raw.startsWith(PREFIX)) return B2
-            val name = raw.removePrefix(PREFIX).trim()
+            val token = raw.split('|').firstOrNull { it.startsWith(PREFIX) } ?: return B2
+            val name = token.removePrefix(PREFIX).trim()
             return runCatching { valueOf(name) }.getOrDefault(B2)
+        }
+    }
+}
+
+enum class InkGradientPreset(
+    val displayName: String,
+    val shortLabel: String,
+    val colorsArgb: IntArray
+) {
+    SUNSET(
+        displayName = "Sunset Gold-Rose",
+        shortLabel = "Sunset",
+        colorsArgb = intArrayOf(0xFFFF6B35.toInt(), 0xFFEC4899.toInt(), 0xFF7C3AED.toInt())
+    ),
+    OCEAN(
+        displayName = "Ocean Cyan-Cobalt",
+        shortLabel = "Ocean",
+        colorsArgb = intArrayOf(0xFF06B6D4.toInt(), 0xFF2563EB.toInt(), 0xFF4F46E5.toInt())
+    ),
+    AURORA(
+        displayName = "Aurora Emerald",
+        shortLabel = "Aurora",
+        colorsArgb = intArrayOf(0xFF10B981.toInt(), 0xFF14B8A6.toInt(), 0xFF8B5CF6.toInt())
+    ),
+    COSMIC(
+        displayName = "Cosmic Neon",
+        shortLabel = "Cosmic",
+        colorsArgb = intArrayOf(0xFFF43F5E.toInt(), 0xFFA855F7.toInt(), 0xFF06B6D4.toInt())
+    ),
+    EMBER(
+        displayName = "Fire Ember",
+        shortLabel = "Ember",
+        colorsArgb = intArrayOf(0xFFFACC15.toInt(), 0xFFF97316.toInt(), 0xFFDC2626.toInt())
+    ),
+    RAINBOW(
+        displayName = "Royal Rainbow",
+        shortLabel = "Rainbow",
+        colorsArgb = intArrayOf(
+            0xFFEF4444.toInt(),
+            0xFFF59E0B.toInt(),
+            0xFF10B981.toInt(),
+            0xFF3B82F6.toInt(),
+            0xFFA855F7.toInt()
+        )
+    );
+
+    val primaryColorArgb: Int get() = colorsArgb.first()
+
+    companion object {
+        const val PREFIX = "GRADIENT:"
+
+        fun fromId(id: String?): InkGradientPreset? {
+            if (id.isNullOrBlank()) return null
+            return entries.firstOrNull { it.name.equals(id.trim(), ignoreCase = true) }
+        }
+
+        fun decodeFromAnnotation(raw: String?): InkGradientPreset? {
+            if (raw.isNullOrBlank()) return null
+            val token = raw.split('|').firstOrNull { it.startsWith(PREFIX) } ?: return null
+            return fromId(token.removePrefix(PREFIX))
+        }
+
+        fun encodeAnnotationMeta(pencilGrade: PencilGrade?, gradientId: String?): String {
+            val parts = mutableListOf<String>()
+            if (pencilGrade != null) parts.add(pencilGrade.encodeTag())
+            if (fromId(gradientId) != null) parts.add("$PREFIX${gradientId!!.trim().uppercase(Locale.US)}")
+            return parts.joinToString("|")
         }
     }
 }

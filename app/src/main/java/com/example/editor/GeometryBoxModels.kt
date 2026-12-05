@@ -32,7 +32,8 @@ enum class GeometryToolShape(
     PROTRACTOR("Protractor (চাঁদা)", "Protractor", "180° degree & arc guide"),
     SET_SQUARE_45("Triangle 45° (সমকোণী)", "45° Triangle", "45°-45°-90° right set square"),
     SET_SQUARE_30_60("Triangle 30°-60°", "30-60° Tri", "30°-60°-90° right set square"),
-    COMPASS("Compass (কম্পাস)", "Compass", "Radius pivot & arc drawer")
+    COMPASS("Compass (কম্পাস)", "Compass", "Radius pivot & arc drawer"),
+    DIVIDER("Divider (ডিভাইডার)", "Divider", "Twin-needle length caliper")
 }
 
 /**
@@ -318,13 +319,14 @@ object GeometryBoxPhysics {
                 }
             }
 
-            GeometryToolShape.COMPASS -> {
+            GeometryToolShape.COMPASS,
+            GeometryToolShape.DIVIDER -> {
                 val r = m.compassRadius
                 // 1. Pivot center needle foot
                 if (hypot(lx, ly) <= tol * 1.05f) return GeometryHitTarget.COMPASS_PIVOT
-                // 2. Pencil / Drawing nib at (r, 0)
+                // 2. Drawing nib or secondary divider needle at (r, 0)
                 if (hypot(lx - r, ly) <= tol * 1.15f) {
-                    return if (isInkDrawingTool) GeometryHitTarget.COMPASS_DRAW_NIB
+                    return if (shape == GeometryToolShape.COMPASS && isInkDrawingTool) GeometryHitTarget.COMPASS_DRAW_NIB
                     else GeometryHitTarget.HANDLE_RESIZE_ROTATE_RIGHT
                 }
                 // 3. Dedicated radius adjust wheel / hinge head above the compass legs
@@ -499,7 +501,8 @@ object GeometryBoxPhysics {
                 )
             }
 
-            GeometryToolShape.COMPASS -> return null
+            GeometryToolShape.COMPASS,
+            GeometryToolShape.DIVIDER -> return null
         }
     }
 }
@@ -680,7 +683,21 @@ object GeometryBoxCanvasRenderer {
                 zoomScale = zoomScale,
                 isDoubleSpread = isDoubleSpread,
                 invScale = invScale,
-                opacityFraction = opacityFraction
+                opacityFraction = opacityFraction,
+                isDivider = false
+            )
+
+            GeometryToolShape.DIVIDER -> drawCompass3D(
+                canvas = canvas,
+                cache = cache,
+                m = m,
+                unit = unit,
+                pageWidthPx = pageWidthPx,
+                zoomScale = zoomScale,
+                isDoubleSpread = isDoubleSpread,
+                invScale = invScale,
+                opacityFraction = opacityFraction,
+                isDivider = true
             )
         }
 
@@ -693,7 +710,8 @@ object GeometryBoxCanvasRenderer {
             GeometryToolShape.PROTRACTOR -> m.cy - m.protractorRadius - 22f * invScale
             GeometryToolShape.SET_SQUARE_45,
             GeometryToolShape.SET_SQUARE_30_60 -> m.cy - max(abs(m.triCy), m.triAy) - 22f * invScale
-            GeometryToolShape.COMPASS -> m.cy - max(36f, m.compassRadius * 0.72f) - 24f * invScale
+            GeometryToolShape.COMPASS,
+            GeometryToolShape.DIVIDER -> m.cy - max(36f, m.compassRadius * 0.72f) - 24f * invScale
         }
         val angleBadge = String.format(Locale.US, "%.1f°", m.angleDeg)
         val sizeText = when (shape) {
@@ -702,6 +720,7 @@ object GeometryBoxCanvasRenderer {
             GeometryToolShape.SET_SQUARE_45 -> "45° · ${GeometryBoxPhysics.formatMeasurement(hypot(m.triBx - m.triAx, m.triBy - m.triAy), unit, pageWidthPx, isDoubleSpread)}"
             GeometryToolShape.SET_SQUARE_30_60 -> "30-60° · ${GeometryBoxPhysics.formatMeasurement(hypot(m.triCx - m.triAx, m.triCy - m.triAy), unit, pageWidthPx, isDoubleSpread)}"
             GeometryToolShape.COMPASS -> "r=${GeometryBoxPhysics.formatMeasurement(m.compassRadius, unit, pageWidthPx, isDoubleSpread)}"
+            GeometryToolShape.DIVIDER -> "d=${GeometryBoxPhysics.formatMeasurement(m.compassRadius, unit, pageWidthPx, isDoubleSpread)}"
         }
         val hudLabel = if (!liveMeasureBadgeText.isNullOrBlank()) {
             "$liveMeasureBadgeText  ·  $angleBadge"
@@ -1005,25 +1024,28 @@ object GeometryBoxCanvasRenderer {
         zoomScale: Float,
         isDoubleSpread: Boolean,
         invScale: Float,
-        opacityFraction: Float
+        opacityFraction: Float,
+        isDivider: Boolean = false
     ) {
         val r = m.compassRadius
         val hingeX = r * 0.50f
         val hingeY = -max(44f, r * 0.72f)
 
-        // Translucent dashed preview circle around pivot (0, 0) showing exact drawing orbit!
-        cache.guideDashPaint.color = Color.argb((opacityFraction * 165f).toInt().coerceIn(55, 190), 37, 99, 235)
-        cache.guideDashPaint.strokeWidth = 1.6f * invScale
-        cache.guideDashPaint.pathEffect = cache.ensureGuideDash(zoomScale)
-        canvas.drawCircle(0f, 0f, r, cache.guideDashPaint)
-        cache.guideDashPaint.pathEffect = null
+        // Translucent dashed preview circle only for Compass (Divider shows dashed span caliper line)
+        if (!isDivider) {
+            cache.guideDashPaint.color = Color.argb((opacityFraction * 165f).toInt().coerceIn(55, 190), 37, 99, 235)
+            cache.guideDashPaint.strokeWidth = 1.6f * invScale
+            cache.guideDashPaint.pathEffect = cache.ensureGuideDash(zoomScale)
+            canvas.drawCircle(0f, 0f, r, cache.guideDashPaint)
+            cache.guideDashPaint.pathEffect = null
+        }
 
-        // Radius line from pivot (0, 0) to drawing nib (r, 0)
-        cache.guideDashPaint.color = Color.argb(120, 14, 165, 233)
+        // Radius / Caliper span line from pivot (0, 0) to tip (r, 0)
+        cache.guideDashPaint.color = Color.argb(135, 14, 165, 233)
         cache.guideDashPaint.strokeWidth = 1.3f * invScale
         canvas.drawLine(0f, 0f, r, 0f, cache.guideDashPaint)
 
-        // 3D Shadow of Compass V-frame
+        // 3D Shadow of Compass / Divider V-frame
         cache.activeSnapHighlightPaint.color = Color.argb((opacityFraction * 60f).toInt().coerceIn(12, 65), 15, 23, 42)
         cache.activeSnapHighlightPaint.strokeWidth = 8f * invScale
         val sOff = 4f * invScale
@@ -1056,15 +1078,15 @@ object GeometryBoxCanvasRenderer {
         // Hinge / Radius Adjust Wheel
         drawGripHandle(canvas, cache, hingeX, hingeY, 9f * invScale, invScale, opacityFraction, isPrimary = false)
 
-        // Pencil Drawing Nib Handle at (r, 0)
-        cache.handleFillPaint.color = Color.argb(245, 37, 99, 235)
+        // Second point: Steel Needle (Divider) or Blue Ink Nib (Compass) at (r, 0)
+        cache.handleFillPaint.color = if (isDivider) Color.argb(245, 239, 68, 68) else Color.argb(245, 37, 99, 235)
         canvas.drawCircle(r, 0f, 9.5f * invScale, cache.handleFillPaint)
         canvas.drawCircle(r, 0f, 9.5f * invScale, cache.handleStrokePaint)
 
-        // Radius text label between the legs
+        // Span text label between the legs
         val rStr = GeometryBoxPhysics.formatMeasurement(r, unit, pageWidthPx, isDoubleSpread)
         cache.labelTextPaint.textSize = (11.5f * invScale).coerceIn(9f * invScale, 16f * invScale)
-        canvas.drawText("r = $rStr", hingeX, -12f * invScale, cache.labelTextPaint)
+        canvas.drawText(if (isDivider) "d = $rStr" else "r = $rStr", hingeX, -12f * invScale, cache.labelTextPaint)
     }
 
     private fun drawGripHandle(
