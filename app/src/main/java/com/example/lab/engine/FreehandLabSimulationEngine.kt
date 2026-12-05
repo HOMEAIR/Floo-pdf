@@ -335,10 +335,10 @@ class FreehandLabSimulationEngine(
     private val acousticEngine: LabAcousticEngine? = null
 ) {
     companion object {
-        const val BENCH_SURFACE_Y = 175f
+        const val BENCH_SURFACE_Y = 88f
         const val BENCH_FLOOR_TOP_Y = -220f
         const val GRAVITY_PX_PER_S2 = 960f
-        const val SNAP_DISTANCE_PX = 82f
+        const val SNAP_DISTANCE_PX = 105f
         const val HARD_DROP_BREAK_SPEED_PX = 580f
     }
 
@@ -540,9 +540,9 @@ class FreehandLabSimulationEngine(
             }
 
             "preset_heating_distill" -> {
-                val burner = LabBenchObject(specId = "chem_bunsen_burner", xPx = -140f, yPx = BENCH_SURFACE_Y, burnerOn = true, flameLevel = 0.65f, flameColorHex = 0xFF38BDF8)
+                val burner = LabBenchObject(specId = "chem_bunsen_burner", xPx = -150f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y, burnerOn = true, flameLevel = 0.72f, flameColorHex = 0xFF38BDF8)
                 val flask = LabBenchObject(
-                    specId = "chem_distillation_flask", xPx = -140f, yPx = BENCH_SURFACE_Y - 76f,
+                    specId = "chem_distillation_flask", xPx = -150f, yPx = BENCH_SURFACE_Y - 78f, dropPeakYPx = BENCH_SURFACE_Y - 78f,
                     liquidVolumeMl = 135f, tempC = 42.0,
                     chemicalLots = listOf(
                         ChemicalLot("H2O", "Water", 120.0, 6.66, 18.015, 0x660EA5E9, true),
@@ -551,12 +551,12 @@ class FreehandLabSimulationEngine(
                     solutionColorHex = 0xAA0284C7
                 )
                 val thermo = LabBenchObject(
-                    specId = "chem_thermometer", xPx = -140f, yPx = BENCH_SURFACE_Y - 120f,
+                    specId = "chem_thermometer", xPx = -142f, yPx = BENCH_SURFACE_Y - 118f, dropPeakYPx = BENCH_SURFACE_Y - 118f,
                     immersionDepthRatio = 0.65f, probeMeasuredTempC = 40.5
                 )
-                val condenser = LabBenchObject(specId = "chem_condenser", xPx = 0f, yPx = BENCH_SURFACE_Y - 82f)
+                val condenser = LabBenchObject(specId = "chem_condenser", xPx = 0f, yPx = BENCH_SURFACE_Y - 76f, dropPeakYPx = BENCH_SURFACE_Y - 76f)
                 val receiver = LabBenchObject(
-                    specId = "chem_beaker", xPx = 145f, yPx = BENCH_SURFACE_Y,
+                    specId = "chem_beaker", xPx = 155f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y,
                     liquidVolumeMl = 45f,
                     chemicalLots = listOf(ChemicalLot("H2O", "Pure Distillate", 45.0, 2.5, 18.015, 0x5538BDF8, true)),
                     solutionColorHex = 0x5538BDF8
@@ -566,62 +566,62 @@ class FreehandLabSimulationEngine(
                 conns += LabConnectionEdge(fromObjectId = thermo.id, toObjectId = flask.id, fromPort = ConnectionPortType.DIP_PROBE, toPort = ConnectionPortType.TOP_MOUTH, relationLabel = "Thermometer in Flask")
                 conns += LabConnectionEdge(fromObjectId = flask.id, toObjectId = condenser.id, fromPort = ConnectionPortType.DELIVERY_LINE, toPort = ConnectionPortType.DELIVERY_LINE, relationLabel = "Flask -> Liebig Condenser")
                 conns += LabConnectionEdge(fromObjectId = condenser.id, toObjectId = receiver.id, fromPort = ConnectionPortType.DELIVERY_LINE, toPort = ConnectionPortType.TOP_MOUTH, relationLabel = "Condenser -> Receiver Beaker")
-                banner = "Connected Distillation & Thermal Rig active! Adjust burner, stir, or drop elements."
+                banner = "Heating & Distillation Rig ready — drag apparatus or tap controls below."
             }
 
             "preset_metal_acid" -> {
                 val beaker = LabBenchObject(
-                    specId = "chem_beaker", xPx = -90f, yPx = BENCH_SURFACE_Y,
+                    specId = "chem_beaker", xPx = -100f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y,
                     liquidVolumeMl = 110f,
                     chemicalLots = listOf(ChemicalLot("HCl", "Hydrochloric Acid (2 M)", 7.3, 0.20, 36.46, 0x55BAE6FD, true, isAcid = true)),
                     phValue = 0.8, solutionColorHex = 0x55BAE6FD
                 )
-                val thermo = LabBenchObject(specId = "chem_thermometer", xPx = -65f, yPx = BENCH_SURFACE_Y - 35f, immersionDepthRatio = 0.7f)
-                val rod = LabBenchObject(specId = "chem_glass_rod", xPx = -112f, yPx = BENCH_SURFACE_Y - 25f, immersionDepthRatio = 0.65f)
+                val thermo = LabBenchObject(specId = "chem_thermometer", xPx = -75f, yPx = BENCH_SURFACE_Y - 35f, dropPeakYPx = BENCH_SURFACE_Y - 35f, immersionDepthRatio = 0.7f)
+                val rod = LabBenchObject(specId = "chem_glass_rod", xPx = -122f, yPx = BENCH_SURFACE_Y - 25f, dropPeakYPx = BENCH_SURFACE_Y - 25f, immersionDepthRatio = 0.65f)
                 val tube = LabBenchObject(
-                    specId = "chem_test_tube", xPx = 110f, yPx = BENCH_SURFACE_Y,
+                    specId = "chem_test_tube", xPx = 95f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y,
                     liquidVolumeMl = 15f,
                     chemicalLots = listOf(ChemicalLot("AgNO3", "Silver Nitrate", 1.7, 0.01, 169.87, 0x55E2E8F0, true)),
                     solutionColorHex = 0x55E2E8F0
                 )
-                val burner = LabBenchObject(specId = "chem_bunsen_burner", xPx = 210f, yPx = BENCH_SURFACE_Y, burnerOn = false, flameLevel = 0f)
+                val burner = LabBenchObject(specId = "chem_bunsen_burner", xPx = 205f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y, burnerOn = false, flameLevel = 0f)
                 objs += listOf(beaker, thermo, rod, tube, burner)
                 conns += LabConnectionEdge(fromObjectId = thermo.id, toObjectId = beaker.id, fromPort = ConnectionPortType.DIP_PROBE, toPort = ConnectionPortType.TOP_MOUTH, relationLabel = "Thermometer in Beaker")
                 conns += LabConnectionEdge(fromObjectId = rod.id, toObjectId = beaker.id, fromPort = ConnectionPortType.DIP_PROBE, toPort = ConnectionPortType.TOP_MOUTH, relationLabel = "Glass Rod in Beaker")
-                banner = "Drop Zn, Mg, Na or NaCl from the Periodic Table / Reagents into the Beaker or Tube!"
+                banner = "Drop Zn, Mg, Na or NaCl from the Left Rail into Beaker or Tube."
             }
 
             "preset_circuit" -> {
-                val battery = LabBenchObject(specId = "phys_battery_pack", xPx = -190f, yPx = BENCH_SURFACE_Y, voltageSettingV = 12.0)
-                val key = LabBenchObject(specId = "phys_plug_key", xPx = -95f, yPx = BENCH_SURFACE_Y, switchClosed = true)
-                val ammeter = LabBenchObject(specId = "phys_ammeter", xPx = 0f, yPx = BENCH_SURFACE_Y)
-                val rheostat = LabBenchObject(specId = "phys_rheostat", xPx = 100f, yPx = BENCH_SURFACE_Y, resistanceSettingOhm = 12.0)
-                val bulb = LabBenchObject(specId = "phys_light_bulb", xPx = 200f, yPx = BENCH_SURFACE_Y, resistanceSettingOhm = 12.0)
-                val voltmeter = LabBenchObject(specId = "phys_voltmeter", xPx = 200f, yPx = BENCH_SURFACE_Y - 90f)
+                val battery = LabBenchObject(specId = "phys_battery_pack", xPx = -205f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y, voltageSettingV = 12.0)
+                val key = LabBenchObject(specId = "phys_plug_key", xPx = -105f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y, switchClosed = true)
+                val ammeter = LabBenchObject(specId = "phys_ammeter", xPx = -5f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y)
+                val rheostat = LabBenchObject(specId = "phys_rheostat", xPx = 95f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y, resistanceSettingOhm = 12.0)
+                val bulb = LabBenchObject(specId = "phys_light_bulb", xPx = 200f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y, resistanceSettingOhm = 12.0)
+                val voltmeter = LabBenchObject(specId = "phys_voltmeter", xPx = 200f, yPx = BENCH_SURFACE_Y - 92f, dropPeakYPx = BENCH_SURFACE_Y - 92f)
                 objs += listOf(battery, key, ammeter, rheostat, bulb, voltmeter)
                 conns += LabConnectionEdge(fromObjectId = battery.id, toObjectId = key.id, fromPort = ConnectionPortType.ELECTRICAL_POS, toPort = ConnectionPortType.ELECTRICAL_NEG, relationLabel = "Wire: Battery -> Key")
                 conns += LabConnectionEdge(fromObjectId = key.id, toObjectId = ammeter.id, fromPort = ConnectionPortType.ELECTRICAL_POS, toPort = ConnectionPortType.ELECTRICAL_NEG, relationLabel = "Wire: Key -> Ammeter")
                 conns += LabConnectionEdge(fromObjectId = ammeter.id, toObjectId = rheostat.id, fromPort = ConnectionPortType.ELECTRICAL_POS, toPort = ConnectionPortType.ELECTRICAL_NEG, relationLabel = "Wire: Ammeter -> Rheostat")
                 conns += LabConnectionEdge(fromObjectId = rheostat.id, toObjectId = bulb.id, fromPort = ConnectionPortType.ELECTRICAL_POS, toPort = ConnectionPortType.ELECTRICAL_NEG, relationLabel = "Wire: Rheostat -> Lamp")
                 conns += LabConnectionEdge(fromObjectId = bulb.id, toObjectId = voltmeter.id, fromPort = ConnectionPortType.ELECTRICAL_POS, toPort = ConnectionPortType.ELECTRICAL_NEG, relationLabel = "Voltmeter across Lamp")
-                banner = "Circuit Loop connected! Toggle Switch, adjust Voltage/Rheostat & observe I = V/R!"
+                banner = "Circuit Loop live! Adjust Battery Voltage, Rheostat or Switch."
             }
 
             "preset_optics" -> {
-                val bench = LabBenchObject(specId = "phys_optical_bench", xPx = 0f, yPx = BENCH_SURFACE_Y)
-                val rayBox = LabBenchObject(specId = "phys_ray_box", xPx = -170f, yPx = BENCH_SURFACE_Y - 26f, burnerOn = true)
-                val lens = LabBenchObject(specId = "phys_convex_lens", xPx = -10f, yPx = BENCH_SURFACE_Y - 26f, focalLengthCm = 15.0)
-                val prism = LabBenchObject(specId = "phys_glass_prism", xPx = 155f, yPx = BENCH_SURFACE_Y - 26f)
+                val bench = LabBenchObject(specId = "phys_optical_bench", xPx = 0f, yPx = BENCH_SURFACE_Y, dropPeakYPx = BENCH_SURFACE_Y)
+                val rayBox = LabBenchObject(specId = "phys_ray_box", xPx = -175f, yPx = BENCH_SURFACE_Y - 26f, dropPeakYPx = BENCH_SURFACE_Y - 26f, burnerOn = true)
+                val lens = LabBenchObject(specId = "phys_convex_lens", xPx = -10f, yPx = BENCH_SURFACE_Y - 26f, dropPeakYPx = BENCH_SURFACE_Y - 26f, focalLengthCm = 15.0)
+                val prism = LabBenchObject(specId = "phys_glass_prism", xPx = 155f, yPx = BENCH_SURFACE_Y - 26f, dropPeakYPx = BENCH_SURFACE_Y - 26f)
                 objs += listOf(bench, rayBox, lens, prism)
                 conns += LabConnectionEdge(fromObjectId = bench.id, toObjectId = rayBox.id, fromPort = ConnectionPortType.OPTIC_AXIS, toPort = ConnectionPortType.OPTIC_AXIS, relationLabel = "Ray Box mounted")
                 conns += LabConnectionEdge(fromObjectId = bench.id, toObjectId = lens.id, fromPort = ConnectionPortType.OPTIC_AXIS, toPort = ConnectionPortType.OPTIC_AXIS, relationLabel = "Convex Lens mounted")
                 conns += LabConnectionEdge(fromObjectId = bench.id, toObjectId = prism.id, fromPort = ConnectionPortType.OPTIC_AXIS, toPort = ConnectionPortType.OPTIC_AXIS, relationLabel = "Prism on Axis")
-                banner = "Optical Bench aligned! Slide Convex Lens or Prism along the beam to track focal distance v."
+                banner = "Optical Bench aligned! Slide Convex Lens or Prism along the beam."
             }
         }
 
         state = LabSimulationState(
-            objects = objs,
+            objects = objs.map { it.copy(dropPeakYPx = it.yPx) },
             connections = conns,
             selectedObjectId = objs.firstOrNull()?.id,
             temperatureScale = state.temperatureScale,
@@ -993,6 +993,39 @@ class FreehandLabSimulationEngine(
         } else {
             acousticEngine?.play(LabSoundEffect.SWITCH_CLICK, intensity = 0.65f)
         }
+    }
+
+    fun coolVessel(vesselId: String, deltaC: Double = 15.0) {
+        val target = state.objects.firstOrNull { it.id == vesselId } ?: return
+        if (target.isBroken) return
+        val nextTemp = (target.tempC - abs(deltaC)).coerceAtLeast(4.0)
+        state = state.copy(
+            objects = state.objects.map {
+                if (it.id == vesselId) it.copy(tempC = nextTemp, vesselWallTempC = (it.vesselWallTempC - abs(deltaC) * 0.7).coerceAtLeast(4.0)) else it
+            },
+            statusBanner = "Ice bath applied to ${target.label}: ${formatTemperature(nextTemp)}."
+        )
+        acousticEngine?.play(LabSoundEffect.WATER_SPLASH, intensity = 0.45f)
+    }
+
+    fun quickConnectNearest(objectId: String): Boolean {
+        val src = state.objects.firstOrNull { it.id == objectId } ?: return false
+        val candidates = state.objects
+            .filter { it.id != objectId && !it.isBroken }
+            .filter { other ->
+                state.connections.none {
+                    (it.fromObjectId == objectId && it.toObjectId == other.id) ||
+                        (it.fromObjectId == other.id && it.toObjectId == objectId)
+                }
+            }
+            .mapNotNull { other ->
+                findCompatiblePortPair(src, other)?.let { pair ->
+                    other to hypot(src.xPx - other.xPx, src.yPx - other.yPx)
+                }
+            }
+            .sortedBy { it.second }
+        val nearest = candidates.firstOrNull()?.first ?: return false
+        return connectObjects(src.id, nearest.id, autoAlign = true)
     }
 
     fun stirVessel(vesselId: String, strength: Float = 1.0f) {
@@ -1754,14 +1787,22 @@ class FreehandLabSimulationEngine(
             var o = objs[i]
             val spec = o.spec
 
-            // Check if supported by a stand/clamp/burner so it doesn't fall if mounted
+            // Check if supported by a stand/clamp/burner/probe/delivery line so mounted instruments never fall!
             val isMounted = (adj[o.id]?.any {
                 it.fromPort == ConnectionPortType.SIDE_CLAMP ||
                     it.toPort == ConnectionPortType.SIDE_CLAMP ||
                     it.fromPort == ConnectionPortType.OPTIC_AXIS ||
                     it.toPort == ConnectionPortType.OPTIC_AXIS ||
                     it.fromPort == ConnectionPortType.BOTTOM_HEAT ||
-                    it.toPort == ConnectionPortType.BOTTOM_HEAT
+                    it.toPort == ConnectionPortType.BOTTOM_HEAT ||
+                    it.fromPort == ConnectionPortType.DIP_PROBE ||
+                    it.toPort == ConnectionPortType.DIP_PROBE ||
+                    it.fromPort == ConnectionPortType.DELIVERY_LINE ||
+                    it.toPort == ConnectionPortType.DELIVERY_LINE ||
+                    it.fromPort == ConnectionPortType.SUPPORT_MOUNT ||
+                    it.toPort == ConnectionPortType.SUPPORT_MOUNT ||
+                    it.fromPort == ConnectionPortType.HOOK_LOAD ||
+                    it.toPort == ConnectionPortType.HOOK_LOAD
             } == true)
 
             if (!o.isHeld && !isMounted && o.yPx < BENCH_SURFACE_Y) {
