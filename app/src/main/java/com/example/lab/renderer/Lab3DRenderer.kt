@@ -164,7 +164,17 @@ fun Rocket3DCanvas(
                 }
             }
         }
-        val activeSample = telemetry[activeIndex]
+        // Blend neighbouring telemetry samples so the rocket glides instead of hopping
+        val exactIndex = (telemetry.size - 1) * playbackFraction.coerceIn(0f, 1f)
+        val fromSample = telemetry[activeIndex]
+        val toSample = telemetry[min(activeIndex + 1, telemetry.lastIndex)]
+        val blend = (exactIndex - activeIndex).coerceIn(0f, 1f).toDouble()
+        fun mix(a: Double, b: Double) = a + (b - a) * blend
+        val activeSample = fromSample.copy(
+            downrangeX_m = mix(fromSample.downrangeX_m, toSample.downrangeX_m),
+            altitudeY_m = mix(fromSample.altitudeY_m, toSample.altitudeY_m),
+            pitchDegFromHorizon = mix(fromSample.pitchDegFromHorizon, toSample.pitchDegFromHorizon)
+        )
         val rocketBase3D = Vec3D(
             x = -1.8f + (activeSample.downrangeX_m.toFloat() * normScaleX),
             y = -1.5f + (activeSample.altitudeY_m.toFloat() * normScaleY),

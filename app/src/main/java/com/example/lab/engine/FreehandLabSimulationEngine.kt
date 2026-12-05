@@ -340,6 +340,9 @@ class FreehandLabSimulationEngine(
         const val GRAVITY_PX_PER_S2 = 960f
         const val SNAP_DISTANCE_PX = 105f
         const val HARD_DROP_BREAK_SPEED_PX = 580f
+        private const val PENDULUM_DAMPING_PER_S = 0.045
+        private const val SHARD_AIR_DRAG_PER_S = 0.45f
+        private const val WATER_LATENT_HEAT_J_PER_G = 2257.0
     }
 
     var state: LabSimulationState = LabSimulationState()
@@ -1772,6 +1775,7 @@ class FreehandLabSimulationEngine(
         val objs = state.objects.toMutableList()
         val conns = state.connections
         val newlyBrokenIds = mutableListOf<Pair<String, BreakageCause>>()
+        val gravityPx = GRAVITY_PX_PER_S2 * (state.gravityMps2 / PhysicalConstants.G0_STANDARD).toFloat()
         val nextBubbles = state.bubbles.toMutableList()
         val nextSteam = state.steamPlumes.toMutableList()
 
@@ -1806,9 +1810,11 @@ class FreehandLabSimulationEngine(
             } == true)
 
             if (!o.isHeld && !isMounted && o.yPx < BENCH_SURFACE_Y) {
-                val newVy = o.vyPx + GRAVITY_PX_PER_S2 * dt
-                val nextY = o.yPx + newVy * dt
+                var newVy = o.vyPx + gravityPx * dt
+                val nextY = o.yPx + o.vyPx * dt + 0.5f * gravityPx * dt * dt
                 if (nextY >= BENCH_SURFACE_Y) {
+                    // Exact speed at the bench surface (v^2 = u^2 + 2gs), independent of step size
+                    newVy = sqrt(o.vyPx * o.vyPx + 2f * gravityPx * (BENCH_SURFACE_Y - o.yPx))
                     // Impact on chemical-resistant bench!
                     val dropHeightPx = (BENCH_SURFACE_Y - o.dropPeakYPx).coerceAtLeast(0f)
                     val impactEnergyApprox = 0.0028f * newVy * (1f + dropHeightPx * 0.004f)
@@ -1852,9 +1858,9 @@ class FreehandLabSimulationEngine(
             // Pendulum SHM angular step
             if (spec?.id == "phys_pendulum_bob" || spec?.id == "phys_air_track") {
                 val alpha = -(state.gravityMps2 / o.pendulumLengthM.coerceAtLeast(0.2)) * sin(o.pendulumAngleRad)
-                val nextOmega = (o.pendulumOmegaRad + alpha * dt) * 0.9992
+                val nextOmega = (o.pendulumOmegaRad + alpha * dt) * kotlin.math.exp(-PENDULUM_DAMPING_PER_S * dt)
                 val nextTheta = o.pendulumAngleRad + nextOmega * dt
-                val periodT = 2.0 * PI * sqrt(o.pendulumLengthM / state.gravityMps2)
+                val periodT = LabMotion.pendulumPeriodSec(o.pendulumLengthM, state.gravityMps2, nextTheta, nextOmega)
                 o = o.copy(
                     pendulumOmegaRad = nextOmega,
                     pendulumAngleRad = nextTheta,
@@ -1898,13 +1904,15 @@ class FreehandLabSimulationEngine(
                 // Boiling evaporation + Condenser distillation recovery
                 var nextVol = o.liquidVolumeMl
                 if (nextVol > 1f && nextTemp >= o.boilingPointC - 1.5 && powerW > 50.0) {
-                    val evap = (0.35f * dt).coerceAtMost(nextVol - 0.5f)
+                    // Surplus heat boils off water: dm = Q / latent heat (about 1 g per mL)
+                    val surplusW = (powerW - coolingW).coerceAtLeast(0.0)
+                    val evap = (surplusW / WATER_LATENT_HEAT_J_PER_G * dt).toFloat().coerceAtMost(nextVol - 0.5f)
                     nextVol -= evap
                     if (o.waveVel.isNotEmpty()) {
                         val bIdx = ((state.simTimeSec * 27.0).toInt()) % o.waveVel.size
                         o.waveVel[bIdx] = (o.waveVel[bIdx] + 0.35f).coerceAtMost(3.5f)
                     }
-                    if (nextBubbles.size < 32 && ((state.simTimeSec * 60.0).toInt() % 6 == 0)) {
+                    if (nextBubbles.size < 32 && LabMotion.isEventDue(state.simTimeSec, dt, 10.0)) {
                         nextBubbles.add(
                             FluidBubble(
                                 id = UUID.randomUUID().toString(),
@@ -1917,7 +1925,7 @@ class FreehandLabSimulationEngine(
                             )
                         )
                     }
-                    if (nextSteam.size < 18 && ((state.simTimeSec * 60.0).toInt() % 10 == 0)) {
+                    if (nextSteam.size < 18 && LabMotion.isEventDue(state.simTimeSec, dt, 6.0)) {
                         nextSteam.add(
                             SteamPlume(
                                 id = UUID.randomUUID().toString(),
@@ -1962,13 +1970,13 @@ class FreehandLabSimulationEngine(
                 }
                 val mediumTemp = hostVessel?.tempC ?: 25.0
                 val tau = if (hostVessel != null) 0.85 else 2.4 // immersed equilibrates faster than air!
-                val nextProbeTemp = o.probeMeasuredTempC + (mediumTemp - o.probeMeasuredTempC) * (dt / tau).coerceIn(0.0, 1.0)
+                val nextProbeTemp = o.probeMeasuredTempC + (mediumTemp - o.probeMeasuredTempC) * (1.0 - kotlin.math.exp(-dt / tau))
                 objs[i] = o.copy(
                     probeMeasuredTempC = nextProbeTemp,
                     readingDisplay = formatTemperature(nextProbeTemp)
                 )
             } else if (spec.role == EquipmentRole.VESSEL && o.gasLabel.isNotBlank() && !o.isBroken) {
-                if (nextBubbles.size < 32 && ((state.simTimeSec * 60.0).toInt() % 8 == 0)) {
+                if (nextBubbles.size < 32 && LabMotion.isEventDue(state.simTimeSec, dt, 7.5)) {
                     nextBubbles.add(
                         FluidBubble(
                             id = UUID.randomUUID().toString(),
@@ -2007,8 +2015,8 @@ class FreehandLabSimulationEngine(
         val nextFrags = state.glassFragments.map { f ->
             var nx = f.x + f.vx * dt
             var ny = f.y + f.vy * dt
-            var nvx = f.vx * 0.992f
-            var nvy = f.vy + GRAVITY_PX_PER_S2 * dt
+            var nvx = f.vx * kotlin.math.exp(-SHARD_AIR_DRAG_PER_S * dt)
+            var nvy = f.vy + gravityPx * dt
             var nAngle = f.angleDeg + f.omegaDegPerSec * dt
             if (ny >= BENCH_SURFACE_Y) {
                 ny = BENCH_SURFACE_Y
