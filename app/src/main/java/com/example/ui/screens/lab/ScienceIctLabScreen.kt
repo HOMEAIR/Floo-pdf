@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -104,6 +105,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.core.database.DocumentCategory
 import com.example.core.database.DocumentEntity
+import com.example.lab.engine.FixedStepClock
 import com.example.lab.engine.FreehandLabSimulationEngine
 import com.example.lab.engine.LabAcousticEngine
 import com.example.lab.engine.LabBenchObject
@@ -129,11 +131,8 @@ import com.example.lab.renderer.LabWorkbench3DRenderer
 import com.example.lab.renderer.MathSurface3DCanvas
 import com.example.lab.renderer.Rocket3DCanvas
 import com.example.lab.renderer.orbit3DGesture
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private enum class LabStudioMode(val label: String) {
@@ -259,16 +258,17 @@ fun ScienceIctLabWorkspace(
         var showWorkspacesDialog by remember { mutableStateOf(false) }
         var showAttachNoteSheet by remember { mutableStateOf(false) }
 
-        // Background fixed-timestep physics loop
+        // Frame-synced loop with equal physics steps. Runs on the main thread so that
+        // simulation steps and drag gestures never overwrite each other's state.
         LaunchedEffect(studioMode, lowRamMode) {
             if (studioMode == LabStudioMode.PRACTICAL_BENCH) {
-                val tickMs = if (lowRamMode) 36L else 18L
+                val clock = FixedStepClock(stepSec = if (lowRamMode) 1f / 60f else 1f / 120f)
                 while (isActive) {
-                    delay(tickMs)
-                    withContext(Dispatchers.Default) {
-                        benchEngine.stepSimulation(tickMs / 1000f)
+                    val steps = withInfiniteAnimationFrameNanos { clock.stepsFor(it) }
+                    if (steps > 0) {
+                        repeat(steps) { benchEngine.stepSimulation(clock.stepSec) }
+                        benchState = benchEngine.getSnapshotState()
                     }
-                    benchState = benchEngine.getSnapshotState()
                 }
             }
         }
@@ -350,22 +350,25 @@ fun ScienceIctLabWorkspace(
         }
 
         LaunchedEffect(studioMode, isRocketPlaying, lowRamMode) {
-            if (studioMode != LabStudioMode.PRACTICAL_BENCH) {
-                val frameMs = if (lowRamMode) 75L else 33L
+            val isAnimating = when (studioMode) {
+                LabStudioMode.PHYSICS_ROCKET -> isRocketPlaying
+                LabStudioMode.CHEM_KINETICS -> true
+                LabStudioMode.ICT_SYSTEMS -> !lowRamMode
+                else -> false
+            }
+            if (isAnimating) {
+                var lastNanos = withInfiniteAnimationFrameNanos { it }
                 while (isActive) {
-                    delay(frameMs)
+                    val now = withInfiniteAnimationFrameNanos { it }
+                    val elapsed = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    lastNanos = now
                     when (studioMode) {
                         LabStudioMode.PHYSICS_ROCKET -> {
-                            if (isRocketPlaying) {
-                                val next = rocketPlayback + (if (lowRamMode) 0.015f else 0.007f)
-                                if (next >= 1f) {
-                                    rocketPlayback = 1f
-                                    isRocketPlaying = false
-                                } else rocketPlayback = next
-                            }
+                            rocketPlayback = (rocketPlayback + 0.21f * elapsed).coerceAtMost(1f)
+                            if (rocketPlayback >= 1f) isRocketPlaying = false
                         }
-                        LabStudioMode.CHEM_KINETICS -> chemAnimPhase = (chemAnimPhase + 0.012f) % 1f
-                        LabStudioMode.ICT_SYSTEMS -> if (!lowRamMode) ictPacketPhase = (ictPacketPhase + 0.018f) % 1f
+                        LabStudioMode.CHEM_KINETICS -> chemAnimPhase = (chemAnimPhase + 0.36f * elapsed) % 1f
+                        LabStudioMode.ICT_SYSTEMS -> ictPacketPhase = (ictPacketPhase + 0.54f * elapsed) % 1f
                         else -> Unit
                     }
                 }
